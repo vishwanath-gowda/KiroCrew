@@ -985,7 +985,7 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
     # peer's or app's never does. Consumed means what the settle released:
     # registered before, gone after.
     _consumed = [_s for _s in _steers_before_settle if _s not in slot._pending_steers]
-    turn._user_authority_text, _ = extend_user_authority(
+    turn._user_authority_text = extend_user_authority(
         turn._user_authority_text, (_s for _s in _user_steers if _s in _consumed)
     )
     if _refusal_notices:
