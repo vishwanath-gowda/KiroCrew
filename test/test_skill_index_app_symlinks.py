@@ -319,6 +319,83 @@ class TestOutsideRootLinkIsReported:
         ], "a link whose target is under an extra-path root must not warn"
 
 
+class _NtNameOs:
+    """Delegate everything to the real ``os`` except ``name``.
+
+    Patched through the ``kiro_crew.skills`` facade, which sets it on every module
+    of the family, so ``skills_discovery``'s Windows-only branch runs here while
+    ``os.path`` and ``pathlib`` keep the host's own semantics.
+    """
+
+    name = "nt"
+
+    def __getattr__(self, attr):
+        return getattr(os, attr)
+
+
+@requires_symlinks
+class TestWindowsContainmentDiagnostic:
+    """The Windows-only containment diagnostic repeats no line and skips extra paths.
+
+    A child of the skills base that resolves outside every allowed root is
+    refused on every platform; on Windows the walk also logs the rejected
+    (candidate, roots) pair. That line is said once per candidate per process,
+    and a target under a configured ``skills.extra_paths`` root is not logged,
+    since it loads through the extra-path walk. The refusal itself is unchanged.
+    """
+
+    _LINE = "_within_any rejected a child of base"
+
+    @pytest.fixture(autouse=True)
+    def _reset_dedup(self):
+        skills_disc._CHAIN_REFUSALS_WARNED.clear()
+        yield
+        skills_disc._CHAIN_REFUSALS_WARNED.clear()
+
+    def _linked_base(self, tmp_path: Path) -> tuple[Path, Path]:
+        outsider = tmp_path / "repo" / "my-skill"
+        _write_skill(outsider)
+        base = tmp_path / "skills"
+        base.mkdir()
+        os.symlink(str(outsider), str(base / "my-skill"))
+        return base, outsider
+
+    def test_a_target_under_an_extra_path_root_is_not_logged(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        base, _ = self._linked_base(tmp_path)
+        extra_root = os.path.realpath(str(tmp_path / "repo"))
+        monkeypatch.setattr(skills_mod, "os", _NtNameOs())
+
+        with caplog.at_level("WARNING", logger="kiro_crew.skills"):
+            for _ in range(3):
+                names = {
+                    name
+                    for name, _ in _iter_skill_files(
+                        base, warn_outside_links=True, extra_path_roots=(extra_root,)
+                    )
+                }
+                assert "my-skill" not in names, "the base walk still refuses the link"
+
+        lines = [r.getMessage() for r in caplog.records if self._LINE in r.getMessage()]
+        assert lines == [], f"a target under an extra-path root must not be logged, got {lines}"
+
+    def test_a_refused_child_is_logged_once_per_process(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        base, outsider = self._linked_base(tmp_path)
+        monkeypatch.setattr(skills_mod, "os", _NtNameOs())
+
+        with caplog.at_level("WARNING", logger="kiro_crew.skills"):
+            for _ in range(3):
+                names = {name for name, _ in _iter_skill_files(base)}
+                assert "my-skill" not in names, "the containment boundary must still refuse it"
+
+        lines = [r.getMessage() for r in caplog.records if self._LINE in r.getMessage()]
+        assert len(lines) == 1, f"expected one line over three walks, got {lines}"
+        assert repr(os.path.realpath(str(outsider))) in lines[0]
+
+
 class TestPreExistingBehaviourPreserved:
     def test_plain_in_base_skill_still_found(self, tmp_path: Path) -> None:
         base = tmp_path / "skills"
