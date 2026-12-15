@@ -228,6 +228,43 @@ broker stops, cancels the host, which stops every server
 registers that stop with `pre_exec_stops` (`channel-host`), so the in-place restart's
 exec, which skips `_shutdown`, does not leave a server holding its state lock.
 
+## The Bots page
+
+While the preview is on, a Bot's Profile card has a Channels group
+(`website/src/pages/members/BotChannelsSection.tsx`). It adds, edits and removes
+one connection per chat app per Bot, through the one writer for those entries:
+
+| Route | Who | Does |
+|---|---|---|
+| `GET /api/members/{slug}/channels?member=<name>` | owner | the Bot's connections, and whether the preview is on |
+| `PUT /api/members/{slug}/channels/{kind}` | owner, from the gateway's own machine | add (`create: true`) or edit one |
+| `DELETE /api/members/{slug}/channels/{kind}?member=<name>` | owner, from the gateway's own machine | remove one, and its tokens |
+
+`handlers/bot_channels.py` serves them; `kiro_crew/bot_channels.py` is the catalog
+(`CHANNEL_TYPES`, one row per chat app the package ships a server for, Slack today)
+and builds the entry, which the host's own `parse_server` must accept. For Bot
+`momo` on Slack the entry is `slack-momo`: `command` is the gateway's Python with
+`-P -m kirocrew_channel_slack`, `env` holds `CHANNEL_REAL=1`, `PYTHONPATH` set to
+the folder holding that package (found with `importlib.util.find_spec`, never
+imported, so a gateway run from a source checkout starts it too) and
+`secret://channel-slack-momo-bot_token` / `-app_token` references (the server reads
+the bot's own user id from `auth.test`, so the page does not ask for it), and
+`bots.momo` is `{"bot": "momo", "allow_senders": [...]}`. The tokens go to the vault
+before the entry is written; a read returns only `has_bot_token` / `has_app_token`,
+never a value. The entry carries `managed_by: "bots_page"` and `updated_at`; one
+without that mark is hand-written, listed read-only, and never edited or removed
+from the page. A write from anywhere but the gateway's own machine is refused
+(`403 local_only`), as every channel settings save is. Each row says
+`restart_needed` until the host's key file for that Bot is newer than the last save.
+
+A bot entry that names a Bot (`"bot": <name>`, never together with `session`) is
+given to that Bot (`channel_host/bot_grant.py`): at start, `resolve_grants` sets its
+session to the Bot's own chat (its pinned thread, else the derived one), and
+`granted_servers` adds the facade to that chat's MCP servers through
+`bot_chat_app_tools.conductor_session_spec`, under the entry's `channel_type` as
+the alias. So the Bot's tools read `slack/...`. Only harnesses that carry a Bot
+chat's extra servers (`bot_chat_app_tools.carries_app_tools`) mount it.
+
 ## Settings
 
 The on/off switch is the Feature Preview above (default off); the section has no
@@ -247,7 +284,8 @@ bad entry is skipped with a warning that names the field, never a value.
 ## Tests
 
 `test/test_channel_host.py` (settings, cursor rules, delivery, boot, connect, the
-upload gate command) and `test/test_channel_host_runtime.py` (the CLI, the MCP
-client, the server process loop, boot wiring, delivery lookups);
+upload gate command), `test/test_channel_host_runtime.py` (the CLI, the MCP
+client, the server process loop, boot wiring, delivery lookups) and
+`test/test_bot_channels.py` (the Bots page catalog, the grant and the routes);
 `test/channel_slack/` for the Slack server. The `scripts/channel_slack/e2e_*.py`
 runs start real processes and are not pytest tests.

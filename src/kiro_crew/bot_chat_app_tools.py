@@ -43,6 +43,7 @@ from kiro_crew.agent_sdk import close_handles as _closes
 from kiro_crew.bot_chat_app_entries import _rendered_entry
 from kiro_crew.bot_chat_ending_fence import start_in_flight
 from kiro_crew.bot_chat_held_offers import fence_holds, reconcile_view
+from kiro_crew.channel_host.bot_grant import granted_servers
 
 logger = logging.getLogger(__name__)
 
@@ -903,7 +904,7 @@ def conductor_session_spec(spec: dict[str, Any], session_key: str) -> dict[str, 
         gen_snapshot_map = _copy.copy(_APP_GENERATIONS)
         epoch_snapshot = _CHANGE_EPOCH
         ident = member_identity_for_session(session_key)
-        servers = bot_servers(ident["slug"]) if ident else {}
+        servers = {**granted_servers(ident["slug"]), **bot_servers(ident["slug"])} if ident else {}
     except Exception:  # noqa: BLE001 - see the docstring
         logger.warning("bot chat tools for %s unreadable", session_key, exc_info=True)
         return spec

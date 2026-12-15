@@ -55,13 +55,14 @@ async def start_channel_host(orch: Any, permitted: Callable[[str], bool]) -> Non
     # orchestrator, which config_watch cannot today.
     if cfg is None or not started_with_preview:
         return
+    from kiro_crew.channel_host.bot_grant import resolve_grants
     from kiro_crew.channel_host.deliver import deliver_to_session, event_text, stop_session
     from kiro_crew.channel_host.host import DROPPED, ChannelHost
     from kiro_crew.channel_host.settings import parse_servers
     from kiro_crew.config.paths import data_home
     from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris
 
-    specs = parse_servers(cfg.servers)
+    specs = await asyncio.to_thread(resolve_grants, parse_servers(cfg.servers), root)
     allowed = await asyncio.to_thread(lambda: [s for s in specs if permitted(s.policy_member)])
     for s in specs:
         if s not in allowed:

@@ -37,6 +37,10 @@ class BotSpec:
     name: str
     session: str
     allow_senders: tuple[str, ...]
+    #: The Bot record (an ``agents`` key) this entry is given to. When set, the
+    #: gateway resolves ``session`` to that Bot's own chat and mounts the facade
+    #: there (:mod:`kiro_crew.channel_host.bot_grant`); the entry names no session.
+    crew_bot: str = ""
 
 
 @dataclass(frozen=True)
@@ -64,9 +68,18 @@ def _bot(server: str, name: object, raw: object) -> BotSpec | None:
         _bad(server, "a bot name must be a plain name and its entry an object")
         return None
     assert isinstance(name, str)
-    session = raw.get("session")
-    if not isinstance(session, str) or not session.strip() or len(session) > 300:
-        _bad(server, f"bot {name!r} needs a session key")
+    crew_bot = raw.get("bot", "")
+    if not isinstance(crew_bot, str) or len(crew_bot) > 200:
+        _bad(server, f"bot {name!r}: bot must name a Bot")
+        return None
+    session = raw.get("session", "")
+    if crew_bot.strip() and session:
+        _bad(server, f"bot {name!r}: name a Bot or a session key, not both")
+        return None
+    if not crew_bot.strip() and (
+        not isinstance(session, str) or not session.strip() or len(session) > 300
+    ):
+        _bad(server, f"bot {name!r} needs a session key or a Bot")
         return None
     senders = raw.get("allow_senders", [])
     if not isinstance(senders, list) or not all(
@@ -78,7 +91,7 @@ def _bot(server: str, name: object, raw: object) -> BotSpec | None:
     if len(senders) > _MAX_ALLOW:
         _bad(server, f"bot {name!r}: allow_senders lists {len(senders)} ids, over {_MAX_ALLOW}")
         return None
-    return BotSpec(name, session.strip(), tuple(senders))
+    return BotSpec(name, str(session).strip(), tuple(senders), crew_bot.strip())
 
 
 def parse_server(name: str, raw: dict[str, Any]) -> ServerSpec | None:
