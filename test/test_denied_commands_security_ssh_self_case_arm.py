@@ -72,6 +72,14 @@ def _every_host_unclassified(request, _floor_monkeypatch):
         pytest.param('case "$t" in a | b) true ;; *) exit 0 ;; esac', id="spaced-alternation"),
         pytest.param('case "$t" in a) true ;; *) exit 0\nesac', id="last-arm-no-double-semi"),
         pytest.param("x=1; case x in *) exit 0 ;; esac", id="case-after-command"),
+        # A double-quoted ``$( )`` ends at its ``)``: the case after it stays plain.
+        pytest.param(
+            'echo "$(date)"; case "$s" in *) break;; esac\necho 0', id="after-quoted-substitution"
+        ),
+        pytest.param(
+            'echo "$(date)"\ncase "$s" in *) break;; esac\necho localhost',
+            id="after-quoted-substitution-own-line",
+        ),
     ],
 )
 def test_a_case_pattern_is_not_an_ssh_verb(text):
@@ -144,6 +152,14 @@ def test_a_case_pattern_is_not_an_ssh_verb(text):
         ),
         pytest.param('case x in "a)" ssh localhost ;; esac', id="quoted-pattern"),
         pytest.param("case x in *) /usr/bin/s?h localhost ;; esac", id="glob-verb-in-body"),
+        pytest.param(
+            'echo "$(date)"; case "$s" in *) ssh localhost;; esac\necho 0',
+            id="arm-body-after-quoted-substitution",
+        ),
+        pytest.param(
+            'echo "$(date)"; case "$s" in *) break;; esac\necho "$(true\nssh localhost)"',
+            id="later-substitution-after-quoted-substitution",
+        ),
     ],
 )
 def test_an_ssh_the_shell_runs_is_still_refused(text):

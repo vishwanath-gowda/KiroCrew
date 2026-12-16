@@ -338,19 +338,18 @@ def _reaches_self_over_ssh(
             and not any("<<" in ln and ln.endswith("\\") for ln in text_lower.split("\n"))
         ):
             view = _heredoc_data_view(cased, python_programs=True).lower()
-        # Body bounds are found on the words as written (bash closes a heredoc only on its
-        # tag with case); a message line's body is read to its ``)`` when the flag cuts text.
+        # A double-quoted ``$( )`` body ends at its own ``)``, as bash ends it; the text
+        # after it is the line's, read above. Its close is found on the words as written
+        # (bash closes a heredoc only on its tag with case).
         same = cased if cased is not None and len(cased) == len(text_lower) else None
         spans = _double_quoted_substitution_spans(same) if same else []
-        message = bool(spans) and _is_message_line(text_lower, [(a, e) for a, e, _p in spans])
-        bounds = {a + 2: e - p for a, e, p in spans if message}
+        closes = {a + 2: e - 1 for a, e, proven in spans if proven}
         for source in _shell_payload_sources(view):
+            at = len(text_lower) - len(source)
+            if at in closes and text_lower.endswith(source):
+                source = text_lower[at : closes[at]]
             if source == view or "\n" not in source:
                 continue
-            at = len(text_lower) - len(source)
-            body = text_lower[at : bounds.get(at, at)] if text_lower.endswith(source) else ""
-            if _without_quoted_heredoc_text(body, True) != _without_quoted_heredoc_text(body):
-                source = body
             payload_cased = _cased_payload(cased, text_lower, source)
             if payload_cased is not None:
                 payload_cased = _without_quoted_heredoc_text(payload_cased)

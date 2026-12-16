@@ -490,6 +490,8 @@ def test_both_readings_walk_every_nested_payload(cmd, rule):
         # A payload whose later line, after a data body or a plain command, dials here.
         "bash -c 'cat <<EOF\nx\nEOF\nssh -p 22 localhost id'",
         "bash -c 'true\nssh -p 22 localhost id'",
+        # A double-quoted substitution's body is read to its own ``)``, later lines too.
+        'echo "$(date)" "$(true\nssh -p 22 localhost id)"',
     ],
     ids=[
         "bash-c-sq-heredoc",
@@ -499,6 +501,7 @@ def test_both_readings_walk_every_nested_payload(cmd, rule):
         "proc-subst-heredoc",
         "later-line-after-data-body",
         "later-line-after-command",
+        "dq-cmd-subst-later-line",
     ],
 )
 def test_ssh_on_a_later_line_of_a_nested_payload_is_refused(cmd):

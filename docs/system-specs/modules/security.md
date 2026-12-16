@@ -2205,10 +2205,9 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   line where bash ends it, and in the ssh floor's `_HEREDOC_RESET` reading only on
   an own line that reading left as written, since a body and closing line it removed
   leave a heredoc bash never reads. The multi-line nested-payload pass of
-  `_reaches_self_over_ssh` reads a message line's double-quoted body only to its own
-  `)` (`_double_quoted_substitution_spans`, found on the words as written), and only
-  when that `cat -`, `cat --` or `cat -n` rule would cut text from it; it then cuts
-  the body as a bare `cat`'s.
+  `_reaches_self_over_ssh` reads a double-quoted body only to its own `)`
+  (`_double_quoted_substitution_spans`, found on the words as written), as bash ends
+  it; the text after that `)` is the line's, which the line's own readings judge.
   A heredoc that a shell reads
   (`bash <<'EOF'`, `cat <<'EOF' | sh`, a `cat` that writes a file), or one with an
   unquoted tag, keeps its text, so it is read as at the top level.

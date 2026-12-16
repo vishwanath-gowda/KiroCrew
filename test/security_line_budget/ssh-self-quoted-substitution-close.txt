@@ -1,0 +1,4 @@
+-1
+The multi-line nested-payload pass of `_reaches_self_over_ssh` reads each double-quoted
+`$( )` body only to its own `)`, as bash ends it, instead of to the end of the command.
+That one rule replaces the message-line bound, so the pass loses a line net.
