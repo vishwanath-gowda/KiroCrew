@@ -9,10 +9,10 @@ dashboard click can send the two allow decisions (:data:`DENY_OVERRIDE_ACTIONS`,
 checked by the slot approve route, or for a spawned sub-agent's card by the
 coordinator decide route: ``child_deny_override``); any other answer to the card, including a
 later trust or YOLO sweep, is read as a refusal (:func:`override_decision`). The
-one other way past the rule is the turn's own: when a live YOLO or the chat's
-"Trust all tools" covers the turn (Trust only for the agent's own call on the
-owner's own turn and a rule not held for a person; a live YOLO answers every
-call above, a held rule included), no card is drawn and the call is allowed once
+one other way past the rule is the turn's own: when the chat's mode is above the
+rule's scope stop (``security.deny_scope``; Trust and Approve for me only for the
+agent's own call on the owner's own turn, a live YOLO for every call above), no
+card is drawn and the call is allowed once
 (``grant_answers.override_answered_by``, ``chat_turn/grant_override.py``).
 
 An allow does not approve the call by itself. The turn judges it again with the
@@ -50,6 +50,7 @@ from typing import Any
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard.source_providers.adf import _md_inline_code
+from kiro_crew.security import deny_scope
 from kiro_crew.security.denied_rules import _rule_id_for_pattern
 from kiro_crew.security.deny_waiver import (
     deny_key_is_overlay,
@@ -84,13 +85,15 @@ class DenyOverrideOffer:
     already redacted for display; ``detail`` is a plain sentence on what the rule
     blocks (``deny_waiver.deny_key_description``), empty when none is known;
     ``scope`` is set from the answer (``"once"`` / ``"session"``) and empty until
-    then.
+    then. ``stop`` is the rule's scope stop (``deny_scope.rule_stop``), which
+    decides which chat modes answer the card; YOLO, the tightest, until read.
     """
 
     key: str
     reason: str
     detail: str = ""
     scope: str = ""
+    stop: str = deny_scope.STOP_YOLO
 
 
 #: Rules whose prefix family would misdescribe them, read before the prefixes.
@@ -462,6 +465,15 @@ def override_offer_key(tool_result: Any, slot: Any, event: Any) -> str | None:
     return unlocked_deny_key(getattr(tool_result, "tier", ""), getattr(tool_result, "reason", ""))
 
 
+def override_offer_scoped(tool_result: Any, slot: Any, event: Any) -> tuple[str, str] | None:
+    """:func:`override_offer_key` with the rule's scope stop: ``(key, stop)``, else ``None``.
+
+    Blocking: it reads governance pins and the keystone, so it runs off the loop.
+    """
+    key = override_offer_key(tool_result, slot, event)
+    return None if key is None else (key, deny_scope.rule_stop(key))
+
+
 def unlocked_deny_key(tier: str, reason: str) -> str | None:
     """The key of the unlocked deny rule a refusal (*tier*, *reason*) names, else ``None``.
 
@@ -558,8 +570,9 @@ def spawned_child_yolo_waivers(
     spawn tree started from (*root_session_key*): with a live YOLO that reaches
     that chat, a chat a person created and drives from the dashboard where no other
     work has run (``_others_wrote``), an unlocked deny rule (:func:`unlocked_deny_key`)
-    is passed. Under Normal and Trust the chat shows its override card instead
-    (``child_deny_override``). Blocking: it reads config and governance pins.
+    is passed, unless the rule's scope stop is YOLO (``deny_scope``). Under every
+    other mode the chat shows its override card instead (``child_deny_override``).
+    Blocking: it reads config, governance pins and the keystone.
     """
     if not root_session_key.startswith("dashboard:"):
         return frozenset()
@@ -578,6 +591,9 @@ def spawned_child_yolo_waivers(
         return frozenset()
     key = unlocked_deny_key(tier, reason)
     if key is None or not deny_override_enabled():
+        return frozenset()
+    # A rule whose scope stop is YOLO applies under YOLO too: the card shows.
+    if deny_scope.applies_in(deny_scope.rule_stop(key), deny_scope.STOP_YOLO):
         return frozenset()
     return frozenset({key})
 
