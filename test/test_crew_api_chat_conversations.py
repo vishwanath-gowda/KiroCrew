@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from test_crew_api_approvals import _native
 from test_crew_api_grant_turn import (  # noqa: F401 -- the autouse fixture registers by import
     AS_OWNER,
     BOT,
@@ -25,10 +26,11 @@ from test_crew_api_grant_turn import (  # noqa: F401 -- the autouse fixture regi
 )
 from test_crew_api_grant_turn import client as _grant_turn_client
 from test_crew_api_grant_turn import grants as _grants_fixture
+from test_crew_api_response_cancel_app import _Held
 from test_slot_metadata_codec import _read_back, _slot_folds, _state
 
-from kiro_crew.dashboard import crew_api_chat_conversations as work_chats
 from kiro_crew.dashboard import create_rate_limit
+from kiro_crew.dashboard import crew_api_chat_conversations as work_chats
 from kiro_crew.dashboard.crew_api_conversations import CONVERSATIONS_KEY, Caller
 from kiro_crew.dashboard.slot_persistence import metadata_codec as codec
 
@@ -44,9 +46,7 @@ PATH = "/v1/conversations"
 def grants(_base_grants) -> Mock:
     """The harness's grant store, which also answers :meth:`grant` for the label."""
     store = _base_grants
-    store.grant = Mock(
-        side_effect=lambda grant_id: {"grant_id": grant_id, "client_name": "Notely"}
-    )
+    store.grant = Mock(side_effect=lambda grant_id: {"grant_id": grant_id, "client_name": "Notely"})
     return store
 
 
@@ -222,7 +222,9 @@ async def test_after_the_owner_closed_the_chat_a_turn_is_409_and_it_reads_closed
 
     response, body = await _turn(client, opened["id"])
     _contract_error(response, body, 409, "chat_closed")
-    read = await client.get(f"{PATH}/{opened['id']}", headers=_as_grant(scopes=WRITE + " conversations:read"))
+    read = await client.get(
+        f"{PATH}/{opened['id']}", headers=_as_grant(scopes=WRITE + " conversations:read")
+    )
     assert (await read.json())["crew"]["chat"]["state"] == "closed"
 
 
@@ -315,6 +317,35 @@ async def test_a_conversation_record_without_a_chat_still_reads(client) -> None:
     assert response.status == 200 and "chat" not in body["crew"]
     store = client.app[CONVERSATIONS_KEY]
     assert "chat" not in await asyncio.to_thread(store.load, body["id"], Caller(GRANT))
+
+
+@pytest.mark.asyncio
+async def test_an_app_reads_the_approval_its_chat_turn_waits_on_and_cannot_answer_it(
+    client,
+) -> None:
+    _r, opened = await _open(client, {"title": "Work"})
+    held = _Held(client)
+    reader = _as_grant(scopes=WRITE + " conversations:read")
+    running = await held.start(
+        reader, {"model": BOT, "input": "run a tool", "conversation": opened["id"]}
+    )
+    slot = held.live[running]["slot"]
+    assert slot is _slot_of(client, opened["id"])
+    _native(client.state, "rid-" + running, slot_key=slot.key)
+
+    listed = await client.get("/v1/crew/approvals", headers=reader)
+    (row,) = (await listed.json())["data"]
+    assert (row["response"], row["conversation"], row["state"]) == (
+        running,
+        opened["id"],
+        "pending",
+    )
+    assert row["answerable_by_you"] is False
+    answered = await client.post(
+        f"/v1/crew/owner/approvals/{row['id']}/decision", json={"decision": "allow"}, headers=reader
+    )
+    _contract_error(answered, await answered.json(), 403, "owner_only")
+    await held.end()
 
 
 # ── the label on the metadata line ──────────────────────────────────────────
