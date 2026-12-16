@@ -224,8 +224,11 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
 
             # Ask the session's spec PreToolUse hooks only where ``_hb``'s governance lets a
             # script hook run; by default it resolves deny-all and the allowlist alone decides.
+            # Asked for the agent whose spec the gate reads, as ``run_script_hook`` asks it.
             hooks_off = await asyncio.to_thread(
-                hooks_mod._script_hooks_capability_denied, session_key
+                hooks_mod._script_hooks_capability_denied,
+                session_key,
+                read_effective_agent(client) or "kirocrew-heartbeat",
             )
             spec_gate = None if hooks_off else SessionSpecGate(client, session_key)
 

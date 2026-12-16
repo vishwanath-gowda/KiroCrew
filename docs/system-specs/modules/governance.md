@@ -2243,6 +2243,26 @@ every browser op (`browser_ops.run_browser_op`) asks the same agents the same wa
 browse check); a refusal there ends that op only, and the browser goes on serving other
 chats.
 
+`capabilities.script_hooks` (the gate and its `events`, `hooks` and `commands`
+lists) is asked for the agent the hook belongs to, not the session's.
+`hook_event_governance.hook_agent` reads it from an agent spec's own hook
+(`spec_origin` `user` or `project`, id `spec:<agent>:<Event>:<n>`), so a
+sub-agent's hook names the sub-agent even when it is judged on its parent's key. A
+Hooks-page hook, a `~/.kiro/hooks` or project hook file's hook, and a `hooks.json`
+entry whose id copies that shape belong to no agent and are judged by the app or
+surface profile alone. With an agent, its `task` profile answers in place of the
+surface's, as for that agent's tool calls, so an owner can let one agent's hooks run
+on an unattended surface, or keep them off, without changing the surface profile for
+every agent. A `task` profile that does not name the row permits that agent's
+hooks, as it permits the tool calls it does not name; the policy ceiling still
+bounds both. Every place a hook is judged asks with the same agent:
+`run_script_hook`, the skills-only path in `ScriptHookStore.fire`, KAS's
+`executeHook` gates (`kas_wire._gate_hook_command`, `event_refusal`,
+`hook_refusal`), the sub-agent hook projection (`kas_target_hooks._policy_permitted`)
+and the heartbeat turn's pre-check, which names the session's agent. The host-wide
+kiro-cli hook materialization (`kiro_hooks._user_kiro_hooks_locked`) is built for no
+one agent and keeps the host key alone. The audit rows of these checks name the agent.
+
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
 resolves to `None` (policy-ceiling-only), **not** `deny_all_profile`; only `_bg`
