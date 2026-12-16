@@ -1324,6 +1324,7 @@ async def _run_chat(
         # The prefixes added after assembly made the prompt a plain string again;
         # re-apply build_message's provenance so only the user's text is upgraded.
         if _agent_started:
+            _note_kas_wake(state, slot, turn, client)
             event_stream = turn._agent_turn_stream = client.stream_unsolicited()
         elif turn._kas_observe:
             # Reads the turn KAS started on this session itself; sends nothing.
@@ -1752,3 +1753,29 @@ async def _run_chat(
 # ``kiro_crew.dashboard.chat_runner.<name>`` reaches it wherever it now lives; see
 # ``kiro_crew.dashboard.chat_turn``. Run once, after this body has bound every name.
 _chat_turn.compose(globals(), _chat_turn.owner_modules())
+
+
+def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:
+    """Mark an agent-started turn KAS began for a background job, and hold it to the cap.
+
+    Only on a KAS session that started with background jobs on: its reply row names why (``slot._turn_kas_wake_sid``), its approvals follow
+    the background-turn mode rule (``turn._kas_wake``), and past the wake cap the
+    turn is stopped at its first event as a Stop pressed during its preparation
+    is (``turn._agent_cancel_owed``).
+    """
+    from kiro_crew.agent_sdk import background_tasks as _bg
+    from kiro_crew.dashboard import background_tasks as _bg_dash
+
+    try:
+        session_id, backend = _bg.provider_session(client)
+        # The session's own start decided it, not the preview's value now.
+        if backend != _bg.BACKEND_KAS or not session_id or not _bg.provider_jobs_on(client):
+            return
+        turn._kas_wake = True
+        slot._turn_kas_wake_sid = session_id
+        # This turn reads the oldest wake queued on the session; its rows name that one.
+        _bg.STORE.take_wake(session_id)
+        if not _bg_dash.wake_allowed(state, slot.key):
+            turn._agent_cancel_owed = True
+    except Exception:  # noqa: BLE001 -- the turn still reads as an agent-started one
+        logger.debug("KAS wake turn not marked", exc_info=True)
