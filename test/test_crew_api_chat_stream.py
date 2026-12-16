@@ -1173,12 +1173,20 @@ def test_every_turn_start_is_in_the_table() -> None:
     assert _calls("_run_chat") == set(TURN_STARTS)
 
 
-def test_a_record_opens_where_the_crew_log_turn_opens_and_nowhere_else() -> None:
+#: The scheduler's run of a cron-born tab, which opens, feeds and closes the tab's
+#: record itself: the run's own turn opens nowhere in the slot.
+CRON_RUN = ("slack/gateway_runtime/cron_turn.py", "_cron_run_single")
+CRON_FEED = "slack/gateway_runtime/cron_dispatch.py"
+
+
+def test_a_record_opens_where_the_crew_log_turn_opens_or_a_cron_run_starts() -> None:
     gate = {("dashboard/chat_turn/turn_dispatch_gates.py", "_turn_dispatch_gates")}
     assert _calls("on_turn_started") == gate
     assert _calls("open_turn", "crew_api_chat_stream") == gate
+    assert _calls("open_run", "crew_api_chat_stream") == {CRON_RUN}
     assert _calls("close_turn", "crew_api_chat_stream") == {
-        ("dashboard/chat_turn/queue_cycle.py", "_end_turn_tail")
+        ("dashboard/chat_turn/queue_cycle.py", "_end_turn_tail"),
+        CRON_RUN,
     }
 
 
@@ -1202,8 +1210,13 @@ def test_every_text_site_is_in_the_table() -> None:
         ("dashboard/chat_turn/session_events.py", "_restore_refused_text"),
         ("dashboard/chat_turn/turn_reply_seams.py", "_drop_wire_tail"),
     }
-    assert _calls("note_text", owner) | _calls("note_given_back", owner) == fed | restored
-    assert _calls("cut", owner) == {("dashboard/chat_turn/segment_flush.py", "_flush_segment")}
+    cron = {(CRON_FEED, "_live")}
+    assert _calls("note_text", owner) | _calls("note_given_back", owner) == fed | restored | cron
+    assert _calls("cut", owner) == {
+        ("dashboard/chat_turn/segment_flush.py", "_flush_segment"),
+        (CRON_FEED, "_on_event"),
+        (CRON_FEED, "_live_resumed"),
+    }
 
 
 #: Every place a turn drops the live tail (``_drop_wire_tail``), and whether the
@@ -1231,10 +1244,123 @@ WITHDRAW_SITES = {
 def test_every_withdrawal_is_in_the_table() -> None:
     assert _calls("_drop_wire_tail") == set(WITHDRAW_SITES)
     dropped = {site for site, verdict in WITHDRAW_SITES.items() if verdict.startswith("drop")}
-    assert _calls("drop", "_live_stream") == dropped
+    # And a cron run's refusal hop, which withdraws the segment its delivered text cuts.
+    assert _calls("drop", "_live_stream") == dropped | {(CRON_FEED, "_on_event")}
 
 
-# A cron-born tab: the scheduler runs its turns on the tab's ``cron:<id>`` session,
-# outside the slot, so no record opens and the stream is 404 turn_not_running while
-# the list may say running. A known limit, tracked as a follow-up; not asserted here
-# as intended behaviour.
+# ── a cron-born tab: the scheduler's run, outside the slot ───────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_cron_born_tabs_scheduled_run_streams_the_text_it_delivers(monkeypatch) -> None:
+    # The scheduler runs the job on the tab's ``cron:<id>`` session, outside the slot,
+    # through the real cron callback: no turn opens in the slot, so the run opens the
+    # tab's record itself. A refused segment is withdrawn as the delivered text is.
+    from cron_gateway_integration_helpers import _make_llm_job
+    from test_gateway_cron_turn import _Fire
+
+    from kiro_crew.slack import gateway as gw_mod
+
+    fire = _Fire(monkeypatch)
+    state = fire.gw.dashboard_state
+    state.owner_id = OWNER
+    tab = SimpleNamespace(
+        key="cron-lj1",
+        agent="kirocrew",
+        linked_session_key="cron:lj1",
+        running=False,
+        messages=[{"role": "user"}, {"role": "assistant"}],
+        workspace="",
+    )
+    state.get_slot = lambda name: tab if name == tab.key else None
+    row = {"key": tab.key, "history_key": f"dashboard:{tab.key}"}
+    ctx = SimpleNamespace(is_owner=lambda: (lambda _p: True), shared=False)
+
+    async def _find(_state: Any, chat: str):
+        return (dict(row), tab, ctx) if chat == CHAT else None
+
+    monkeypatch.setattr(route, "_find", _find)
+    monkeypatch.setattr(route, "_still_listed", lambda *_a: True)
+    seen: dict[str, Any] = {}
+    async with TestClient(TestServer(_app(state))) as client:
+        idle = await client.get(f"/v1/crew/chats/{CHAT}/stream")
+        assert (idle.status, (await idle.json())["error"]["code"]) == (404, "turn_not_running")
+
+        async def _stream(_client: Any, _msg: str, *, on_chunk, on_event, on_complete, **_kw):
+            on_chunk("Checking the ")
+            on_chunk("logs.")
+            await on_event(_tool(1))
+            on_chunk(_REFUSED)
+            await on_event(_refusal_hop())
+            seen["resp"] = await client.get(f"/v1/crew/chats/{CHAT}/stream")
+            if seen["resp"].status == 200:
+                seen["head"] = await _first(seen["resp"], 2)
+            on_chunk(_ANSWER)
+            on_complete(SimpleNamespace(stop_reason=STOP_REASON_END_TURN))
+            return "Checking the logs." + _ANSWER
+
+        monkeypatch.setattr(gw_mod, "stream_and_collect", _stream)
+        assert await fire.fire(_make_llm_job()) == "Checking the logs." + _ANSWER
+        assert seen["resp"].status == 200
+        events = seen["head"] + await _read(seen["resp"])
+    assert [e["sequence_number"] for e in events] == list(range(len(events)))
+    assert events[0]["response"]["metadata"] == {"chat": CHAT, "turn": "3"}
+    done = [e["item"] for e in events if e["type"] == "response.output_item.done"]
+    assert [(i["status"], i["content"][0]["text"]) for i in done] == [
+        ("completed", "Checking the logs."),
+        ("incomplete", _REFUSED),
+        ("completed", _ANSWER),
+    ]
+    assert events[-1]["type"] == "response.completed"
+    output = events[-1]["response"]["output"]
+    assert [i["content"][0]["text"] for i in output] == ["Checking the logs.", _ANSWER]
+    assert stream.running(state, tab.key) is None
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_hop_after_a_cron_runs_continue_keeps_the_text_before_it(
+    monkeypatch,
+) -> None:
+    # A transient error after text: the run's one continue starts a fold of its own,
+    # and the record starts a segment with it, so a refusal hop in the continue
+    # withdraws only the continue's own text, as the delivered text does.
+    from kiro_crew.acp.client import AcpError
+    from kiro_crew.slack import gateway as gw_mod
+    from kiro_crew.slack.gateway import _cron_stream_with_posttoken_resume
+
+    state = _State("cron-lj1")
+    record = _open(state, 3)
+    calls: list[str] = []
+
+    async def _stream(_client: Any, msg: str, *, on_chunk, on_event, **_kw):
+        calls.append(msg)
+        if len(calls) == 1:
+            on_chunk("Read the logs. ")
+            error = AcpError("backend 500 upstream error")
+            error.transient = True
+            raise error
+        on_chunk(_REFUSED)
+        await on_event(_refusal_hop())
+        on_chunk(_ANSWER)
+        return _ANSWER
+
+    monkeypatch.setattr(gw_mod, "stream_and_collect", _stream)
+    monkeypatch.setattr(gw_mod, "transient_retry_delay", lambda _n: 0.0)
+    text, _ = await _cron_stream_with_posttoken_resume(
+        SimpleNamespace(),
+        "sweep the logs",
+        job_name="lj1",
+        directive_refusals=[],
+        live_tab=(state, state.slot.key),
+    )
+    assert len(calls) == 2 and text == "Read the logs. " + _ANSWER
+    stream.close_turn(state, state.slot.key, 3, "completed")
+    events = _events(record)
+    done = [e["item"] for e in events if e["type"] == "response.output_item.done"]
+    assert [(i["status"], i["content"][0]["text"]) for i in done] == [
+        ("completed", "Read the logs. "),
+        ("incomplete", _REFUSED),
+        ("completed", _ANSWER),
+    ]
+    output = events[-1]["response"]["output"]
+    assert "".join(i["content"][0]["text"] for i in output) == text
