@@ -42,6 +42,14 @@ Python server ignores that variable. `channel-slack-rs.yml` checks the crate's
 format, lint and tests on every change to it; the e2e scripts run it when
 `SERVER_COMMAND` holds its argv as a JSON list.
 
+Each platform wheel (`build-platform-wheels.yml`: Linux x86_64 and aarch64, macOS
+arm64 and x86_64) carries the Rust build at
+`kirocrew_channel_slack/bin/kirocrew-channel-slack`
+(`scripts/kas_platform_wheel.py --channel-slack-bin`), and `python -m
+kirocrew_channel_slack` execs it when it is there and executable. Where none ships
+(the pure wheel, Windows, a source checkout) or `CHANNEL_SLACK_PYTHON=1` is set, the
+Python server runs, so an entry's `command` is the same everywhere.
+
 ## What the bot sees
 
 A bot gets a channel's tools only when its agent spec lists the stdio facade for
