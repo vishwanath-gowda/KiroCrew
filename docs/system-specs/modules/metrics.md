@@ -1395,6 +1395,14 @@ egresses the host. Written by `dashboard/handlers/usage.py::persist_token_record
 on-loop, offloads the append via `asyncio.to_thread`); both are best-effort
 (exceptions swallowed, no fsync). Aggregated for the dashboard by
 `_parse_token_history` (30-day window, shard-fingerprint + 120s-TTL cache).
+The Wrapped year totals (`usage_wrapped.year_totals`) read each shard once:
+its rows are summed into fixed 15-minute UTC buckets, kept in memory under the
+shard's (size, mtime_ns), and past days' buckets are kept in
+`<data home>/usage/wrapped-YYYY.json` (`CACHE_VERSION` in the file; a
+different version is a miss), so a restarted gateway reads only the shards that
+changed. Nothing cached depends on the local zone: each ask folds the buckets
+into local days and weeks. The dashboard asks for the totals only while the
+Wrapped banner shows or Wrapped is open.
 
 Each row (`_build_token_record`) carries:
 
