@@ -423,6 +423,24 @@ async def flush_for_exit() -> None:
         logger.warning("trace spans did not fully flush before exit")
 
 
+def flush_for_exit_blocking() -> None:
+    """:func:`flush_for_exit` for a thread that cannot await; bounded, never raises.
+
+    The flush runs on a daemon thread of its own, waited for up to
+    :data:`EXIT_FLUSH_SECS`, so an exporter that hangs is left behind.
+    """
+    if _built is None:
+        return
+    flusher = threading.Thread(target=shutdown, name="kc-trace-exit-flush", daemon=True)
+    try:
+        flusher.start()
+    except RuntimeError:
+        return  # no thread can start: the spans go with the exit
+    flusher.join(EXIT_FLUSH_SECS)
+    if flusher.is_alive():
+        logger.warning("trace spans did not fully flush before exit")
+
+
 def reset_for_testing() -> None:
     """Shut down and forget the tracer, so a test starts from the switch."""
     global _conductor_mode_shape, _accept_traceparent

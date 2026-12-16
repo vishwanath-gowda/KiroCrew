@@ -2180,7 +2180,9 @@ writer per shard and loses nothing a streaming turn records. Only `shutdown()` s
 it: the gateway's exit path (`slack/gateway_runtime/exit_path.py::_shutdown_and_exit`),
 its in-place restart and the owner's `/kirocrew restart` call `flush_for_exit()`, a
 bounded off-loop shutdown, through `pre_exec_stops.drain_queued_writes()`, because
-`os._exit` and the exec skip the SDK's atexit flush. A build that fails constructs no export
+`os._exit` and the exec skip the SDK's atexit flush. The second-signal force exit,
+which cannot await, calls `flush_for_exit_blocking()`: the same shutdown on a daemon
+thread, waited for up to `EXIT_FLUSH_SECS`. A build that fails constructs no export
 thread: the namespace and key are read before the processor exists. Off means no
 `opentelemetry.sdk.trace` import, no `TracerProvider` and no thread: each hook
 costs one call returning `None`, pinned by
