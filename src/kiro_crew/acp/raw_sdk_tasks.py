@@ -100,6 +100,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
     JsonRpcMessage,
 )
+from kiro_crew.agent_sdk import background_tasks
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_RAW_SDK_TASKS
 
 if TYPE_CHECKING:
@@ -260,8 +261,64 @@ def take(client: AcpClient, msg: JsonRpcMessage) -> bool:
     own = bool(client._session_id) and params.get("sessionId") == client._session_id
     message = sdk_message(params) if own else None
     if message is not None:
+        # A frame of an earlier run of the task is read as nothing (``_late``), so
+        # it must not reach the background-task record either.
+        task_id = _task_id(message)
+        late = task_id is not None and _late(client._raw_sdk.tasks.get(task_id), _run_id(message))
         _read(client._raw_sdk, message)
+        if not late:
+            _publish(str(client._session_id), client._raw_sdk, message)
     return True
+
+
+#: How a shell task's end reads in the background-task record.
+_RECORD_ENDS = {
+    END_COMPLETED: background_tasks.STATUS_COMPLETED,
+    END_FAILED: background_tasks.STATUS_FAILED,
+    END_STOPPED: background_tasks.STATUS_STOPPED,
+}
+
+
+def _publish(session_id: str, state: RawSdkState, message: dict[str, Any]) -> None:
+    """Put a backgrounded shell task of *session_id* into the background-task record.
+
+    The Claude adapter of ``agent_sdk.background_tasks``: a shell the main thread ran
+    in the background (not housekeeping, not an agent's) is ``launched`` from its
+    start or the patch that moved it, and ends with its ``task_notification``. Claude
+    Code offers a client no cancel, move or output call, so the record offers none.
+    """
+    task_id = _task_id(message)
+    record = state.tasks.get(task_id) if task_id else None
+    if (
+        task_id is None
+        or record is None
+        or record.task_type != TASK_TYPE_SHELL
+        or not record.backgrounded
+        or record.housekeeping
+    ):
+        return
+    fields: dict[str, Any] = {
+        "kind": background_tasks.KIND_SHELL,
+        "description": background_tasks.one_line(
+            record.description, background_tasks.DESCRIPTION_MAX
+        )
+        or None,
+        "tool_call_id": background_tasks.plain_id(message.get("tool_use_id")),
+    }
+    ended = _RECORD_ENDS.get(record.ended) if record.notified else None
+    if ended is not None:
+        fields["status"] = ended
+        summary = _plain(message.get("summary"), SUMMARY_MAX + 1)
+        # Only the exit code the summary reports after the task's own name: a name
+        # can hold words such as "exit 7" itself (``_detail``).
+        detail = _detail(summary, record.description or summary[:TASK_NAME_MAX])
+        code = _EXIT_PART.fullmatch(detail) if detail else None
+        if code is not None:
+            fields["exit_code"] = int(code.group(0).rsplit(" ", 1)[-1])
+    else:
+        fields["status"] = background_tasks.STATUS_LAUNCHED
+        fields["resumed"] = message.get("subtype") == SUBTYPE_TASK_STARTED
+    background_tasks.STORE.upsert(session_id, background_tasks.BACKEND_CLAUDE, task_id, **fields)
 
 
 def _read(state: RawSdkState, message: dict[str, Any]) -> None:
@@ -330,6 +387,10 @@ def forget_tasks(client: Any) -> None:
     if not isinstance(lost, RawSdkState):
         return
     client._raw_sdk = RawSdkState(dashboard_turn=lost.dashboard_turn, seen_cards=lost.seen_cards)
+    session_id = getattr(client, "_session_id", "")
+    if isinstance(session_id, str) and session_id:
+        # Its background shells died with it, unreported.
+        background_tasks.STORE.end_running(session_id, background_tasks.STATUS_OUTCOME_UNKNOWN)
     if lost.on_lost is None:
         return
     try:

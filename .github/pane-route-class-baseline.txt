@@ -639,3 +639,7 @@ PUT /api/members/{slug}/goals/schedules
 PUT /api/members/{slug}/rules
 PUT /api/memory/provider
 PUT /api/projects/{id}
+GET /api/chat/slots/{slot}/background-tasks
+GET /api/chat/slots/{slot}/background-tasks/{task_id}/output
+POST /api/chat/slots/{slot}/background-tasks/move
+POST /api/chat/slots/{slot}/background-tasks/{task_id}/cancel
