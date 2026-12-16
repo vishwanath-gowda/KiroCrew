@@ -213,8 +213,8 @@ describe('LTS: Feature Previews off', () => {
     expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
   })
 
-  it('Settings search offers no Pages read through the Crew API card', () => {
-    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.pages-read-through-the-crew-api')
+  it('Settings search offers no Artifact versions from the Crew API card', () => {
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.artifact-versions-from-the-crew-api')
     expect(entry).toBeDefined()
     lockLts()
     expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
