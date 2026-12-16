@@ -112,6 +112,8 @@ import '../surfaces/builtins'
 import { turnOffCrewModeAsLts } from './crewModeOff'
 import { pressMouse } from './mousePress'
 import { isComposerSendHeld, takeComposerArrivals } from '../utils/composerSendHolds'
+import { loadDrafts } from '../utils/chatDrafts'
+import { keepInComposer } from '../utils/composerRestore'
 
 type Slot = {
   messages: Msg[]; mode?: string; agent?: string; agentKind?: string; origin?: string; memoryMode?: string; slotKeys?: string[]
@@ -364,7 +366,7 @@ describe('Conductor mode on ChatPage', () => {
     deleteChatSlot.mockClear()
     try {
       const store = await renderWith({ messages: [] })
-      // The main chat's own draft, kept apart from the pane's (empty) one while the split is open.
+      // The main chat's own draft, which the pane showing this chat opens with.
       fireEvent.change(within(screen.getByTestId('composer-dock')).getByRole('textbox'), { target: { value: 'plan the release' } })
       await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
       const row = await screen.findByTestId('chat-pane-chip-row')
@@ -381,6 +383,115 @@ describe('Conductor mode on ChatPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
       await waitFor(() => expect(within(screen.getByTestId('composer-dock')).getByRole('textbox')).toHaveValue('plan the release'))
     } finally {
+      dashboardConfig.mockResolvedValue({})
+    }
+  })
+
+  it('in Split View, the pane holding this chat opens with its unsent draft, keeps the saved copy current, and closing the split leaves it in the page once', async () => {
+    dashboardConfig.mockResolvedValue({ session_grid: true })
+    try {
+      await renderWith({ messages: [{ role: 'user', content: 'first test message' }], connected: true })
+      const pageBox = () => within(screen.getByTestId('composer-dock')).getByRole('textbox') as HTMLTextAreaElement
+      // A typed draft and a 60-line paste, which the composer collapses to a chip.
+      fireEvent.change(pageBox(), { target: { value: 'teh recieve ' } })
+      const lines = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join('\n')
+      await act(async () => { fireEvent.paste(pageBox(), { clipboardData: { types: ['text/plain'], items: [], files: [], getData: () => lines } }) })
+      const draft = pageBox().value
+      expect(draft).toMatch(/^teh recieve [\s\S]*\[ Paste #1(?:\u2063[\u200b\u200c]+\u2063)? · 60 lines \]/)
+      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      // The left pane shows this chat with the same draft, ready to send.
+      const pane = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
+        if (!el) throw new Error('no pane for slot-a yet')
+        return el
+      })
+      const paneBox = () => within(pane).getByRole('textbox') as HTMLTextAreaElement
+      await waitFor(() => expect(paneBox()).toHaveValue(draft))
+      expect(within(pane).getAllByLabelText('Send')[0]).toBeEnabled()
+      // The page's saved copy, the one a closed tab or a crash keeps, still holds the draft and follows the pane.
+      await waitFor(() => expect(loadDrafts()['slot-a']).toBe(draft))
+      fireEvent.change(paneBox(), { target: { value: `${draft} and more` } })
+      await waitFor(() => expect(loadDrafts()['slot-a']).toBe(`${draft} and more`), { timeout: 3000 })
+      // A palette prompt goes in front of the page's copy; the pane's next keep shows it there, and the draft once.
+      const withPrompt = `@review\n\n${draft} and more!`
+      act(() => { keepInComposer('slot-a', '@review', 'first') })
+      fireEvent.change(paneBox(), { target: { value: `${draft} and more!` } })
+      await waitFor(() => expect(paneBox()).toHaveValue(withPrompt), { timeout: 3000 })
+      await waitFor(() => expect(loadDrafts()['slot-a']).toBe(withPrompt), { timeout: 3000 })
+      // Closing the empty cell beside it leaves the split: the page composer has the draft, once.
+      fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
+      await waitFor(() => expect(pageBox()).toHaveValue(withPrompt))
+    } finally {
+      dashboardConfig.mockResolvedValue({})
+    }
+  })
+
+  it("in Split View, the pane's memory switch hands its replacement the draft it holds once, with a palette prompt the page put in front", async () => {
+    dashboardConfig.mockResolvedValue({ session_grid: true })
+    createChatSlot.mockClear()
+    createChatSlot.mockResolvedValueOnce({ key: 'slot-b', messages: 0, running: false, memory_mode: 'temporary' })
+    deleteChatSlot.mockClear()
+    try {
+      await renderWith({ messages: [] })
+      const pageBox = () => within(screen.getByTestId('composer-dock')).getByRole('textbox')
+      const paneBox = (slot: string) => within(document.querySelector<HTMLElement>(`[data-split-slot="${slot}"]`)!).getByRole('textbox')
+      fireEvent.change(pageBox(), { target: { value: 'plan the release' } })
+      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await waitFor(() => expect(paneBox('slot-a')).toHaveValue('plan the release'))
+      // The pane's words reach the page's saved copy, so no keep is pending when that copy gains a prompt in front.
+      fireEvent.change(paneBox('slot-a'), { target: { value: 'plan the release today' } })
+      await waitFor(() => expect(loadDrafts()['slot-a']).toBe('plan the release today'), { timeout: 3000 })
+      act(() => { keepInComposer('slot-a', '@review', 'first') })
+      fireEvent.click(within(screen.getByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip'))
+      fireEvent.click(screen.getByText('Temporary').closest('button')!)
+      await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), { timeout: 5000 })
+      const once = '@review\n\nplan the release today'
+      await waitFor(() => expect(paneBox('slot-b')).toHaveValue(once))
+      fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
+      await waitFor(() => expect(pageBox()).toHaveValue(once))
+    } finally {
+      dashboardConfig.mockResolvedValue({})
+    }
+  })
+
+  it("in Split View, a native screenshot finishing while the pane's memory switch moves the main chat lands in the replacement", async () => {
+    dashboardConfig.mockResolvedValue({ session_grid: true })
+    createChatSlot.mockClear()
+    createChatSlot.mockResolvedValueOnce({ key: 'slot-b', messages: 0, running: false, memory_mode: 'temporary' })
+    deleteChatSlot.mockClear()
+    let finishShot: (result: { path: string }) => void = () => {}
+    screenshot.mockImplementationOnce(() => new Promise(resolve => { finishShot = resolve }))
+    // The switch's read of its replacement is held until the capture has finished.
+    const detailRead = vi.mocked(api.chatSlotDetail)
+    const readDetail = detailRead.getMockImplementation()!
+    let releaseSwitch: () => void = () => {}
+    const switchHeld = new Promise<void>(resolve => { releaseSwitch = resolve })
+    detailRead.mockImplementation((key, ...rest) => key === 'slot-b' ? switchHeld.then(() => readDetail(key, ...rest)) : readDetail(key, ...rest))
+    let getState: { mockRestore: () => void } | undefined
+    try {
+      const store = await renderWith({ messages: [] })
+      getState = vi.spyOn(appStore, 'getState').mockImplementation(store.getState)
+      await act(async () => { store.dispatch(sseStatus({ platform: 'darwin' } as never)) })
+      await act(async () => { fireEvent.click(within(screen.getByTestId('composer-dock')).getByTitle('Add files & options')) })
+      await act(async () => { fireEvent.click(screen.getByText('Screenshot')) })
+      await waitFor(() => expect(screenshot).toHaveBeenCalled())
+      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      fireEvent.click(within(await screen.findByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip'))
+      fireEvent.click(within(screen.getByTestId('memory-mode-popover')).getByText('Temporary').closest('button')!)
+      // The main chat moves to slot-b while the pane still shows slot-a; the capture lands in the pane then.
+      await waitFor(() => expect(store.getState().chat.activeSlot).toBe('slot-b'), { timeout: 5000 })
+      await act(async () => { finishShot({ path: '/shots/pane-held.png' }) })
+      await act(async () => { releaseSwitch() })
+      await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), { timeout: 5000 })
+      const replacement = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>('[data-split-slot="slot-b"]')
+        if (!el) throw new Error('no pane for slot-b yet')
+        return el
+      })
+      expect(await within(replacement).findByRole('group', { name: '/shots/pane-held.png' })).toBeInTheDocument()
+    } finally {
+      detailRead.mockImplementation(readDetail)
+      getState?.mockRestore()
       dashboardConfig.mockResolvedValue({})
     }
   })

@@ -1,8 +1,8 @@
 import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
-import { hasPaneListener, readPaneDraft, takePaneDraft, takePaneDraftSwap, takePaneDraftReply, writePaneDraft, mergePaneDraft, subscribePaneDraft } from '../utils/chatPaneDrafts'
+import { type PaneDraft, type PaneDraftHost, hasPaneListener, readPaneDraft, takePaneDraft, takePaneDraftSwap, takePaneDraftReply, writePaneDraft, mergePaneDraft, subscribePaneDraft } from '../utils/chatPaneDrafts'
 import { forgetSendRecovery } from '../utils/sendRecoveryStore'
 import type { RecoveredSends } from './useDeliveryWarningStrip'
-import { mergeReplyIntoDraft } from '../utils/chatDrafts'
+import { DRAFT_SAVE_DEBOUNCE_MS, mergeReplyIntoDraft } from '../utils/chatDrafts'
 import { type PasteBlock, mergeCarriedDraft } from '../utils/pasteTokens'
 import { useComposerPastes } from '../chat-core/composer/composerPastes'
 import { parseDirTokens } from '../utils/fileTokens'
@@ -18,7 +18,7 @@ import { useComposerArrivals } from '../utils/composerSendHolds'
  * pane's send, upload and queue paths read after an await.
  */
 
-export function useChatPaneDraft(slotKey: string) {
+export function useChatPaneDraft(slotKey: string, host?: PaneDraftHost) {
   const [input, setInput] = useState('')
   const [pendingFiles, setPendingFiles] = useState<string[]>([])
   const pendingDirs = useMemo(() => parseDirTokens(input).map(t => t.rel), [input])
@@ -51,17 +51,62 @@ export function useChatPaneDraft(slotKey: string) {
   // unmount has no composer to write to (a setState on an unmounted component
   // is a silent no-op), so it goes to the store instead.
   const mountedRef = useRef(false)
+  // Read at mount, keep and park time only, so a new host object each render re-runs nothing.
+  const hostRef = useRef(host)
+  hostRef.current = host
+  // The slot whose draft the host lent this pane, and whether the composer's
+  // state holds the loan yet: until a render after the loan's merge was
+  // queued, the composer has nothing newer to hand back (StrictMode's re-run
+  // of the layout effect below comes first). Set in render, as `inputRef` is:
+  // React may run a state updater as soon as it is queued.
+  const hostedRef = useRef<string | null>(null)
+  const loanQueuedRef = useRef(false)
+  const shownRef = useRef(false)
   // Recovered sends in the live composer, parked with the text so a reload does not append it again.
   const appliedRef = useRef(new Set<string>())
+  // A parked or lent draft joins whatever the composer holds: its blocks
+  // re-numbered past the held ones, its files added once.
+  const mergeIn = useCallback((d: PaneDraft) => {
+    if (d.text) {
+      for (const id of d.applied ?? []) appliedRef.current.add(id)
+      const carried = carryIntoComposer(d.text, d.pastes)
+      setInput(cur => mergeCarriedDraft(cur, carried))
+    }
+    if (d.files.length) setPendingFiles(cur => [...cur, ...d.files.filter(f => !cur.includes(f))])
+  }, [carryIntoComposer])
+  // Hand the live composer back to the host as the lent slot's draft. False when no loan is live.
+  const keepLent = useCallback((done: boolean): boolean => {
+    const slot = hostedRef.current
+    const h = hostRef.current
+    if (!slot || !h) return false
+    if (!shownRef.current) return true
+    const next = h.keep(slot, { text: inputRef.current, files: pendingFilesRef.current, pastes: readPastes() }, done)
+    if (done) hostedRef.current = null
+    else if (next && mountedRef.current) {
+      inputRef.current = next.text
+      pendingFilesRef.current = next.files
+      setInput(next.text)
+      setPendingFiles(next.files)
+      installPastes(next.pastes)
+    }
+    return true
+  }, [readPastes, installPastes])
   // A stored park holds exactly these sends' text, or the user cleared it: their records retire.
-  const parkLive = useCallback((slot: string) => {
+  // A lent slot's draft goes back to the host, whose saved copy then holds them.
+  const parkLive = useCallback((slot: string, done = true) => {
     const held = [...appliedRef.current]
-    if (!writePaneDraft(slot, { text: inputRef.current, files: pendingFilesRef.current, pastes: readPastes(), applied: inputRef.current ? held : [] })) return
+    if (hostedRef.current === slot && keepLent(done)) {
+      if (!shownRef.current) return
+    } else if (!writePaneDraft(slot, { text: inputRef.current, files: pendingFilesRef.current, pastes: readPastes(), applied: inputRef.current ? held : [] })) return
     for (const id of held) forgetSendRecovery(slot, id)
     if (!inputRef.current) appliedRef.current.clear()
-  }, [readPastes])
+  }, [readPastes, keepLent])
   inputRef.current = input
   pendingFilesRef.current = pendingFiles
+  if (loanQueuedRef.current) {
+    loanQueuedRef.current = false
+    shownRef.current = true
+  }
   // A LAYOUT effect, not a passive one: `slotKeyRef` and the park/take below
   // must move in the same commit as the `slotKey` prop. With a passive effect
   // there is a gap between the commit and the effect in which the ref still
@@ -89,16 +134,18 @@ export function useChatPaneDraft(slotKey: string) {
       installPastes(incoming.pastes)
     } else {
       // First mount: pick up whatever this slot parked before (a page the user
-      // left mid-draft, a recovery that landed while the pane was gone). The
-      // parked blocks come in with their text, re-numbered past any the
-      // composer already holds so no two tokens share a number.
-      const parked = takePaneDraft(slotKey)
-      if (parked.text) {
-        for (const id of parked.applied ?? []) appliedRef.current.add(id)
-        const carried = carryIntoComposer(parked.text, parked.pastes)
-        setInput(cur => mergeCarriedDraft(cur, carried))
-      }
-      if (parked.files.length) setPendingFiles(cur => [...cur, ...parked.files.filter(f => !cur.includes(f))])
+      // left mid-draft, a recovery that landed while the pane was gone).
+      mergeIn(takePaneDraft(slotKey))
+    }
+    // A Split View pane shows the host page's draft of the chat too, so the
+    // chat opens in the pane with what was typed in the page. A loan whose
+    // merge is still queued (StrictMode's re-run) is not taken twice.
+    if (hostRef.current && !(hostedRef.current === slotKey && !shownRef.current)) {
+      const lent = hostRef.current.lend(slotKey)
+      hostedRef.current = lent ? slotKey : null
+      shownRef.current = false
+      loanQueuedRef.current = !!lent
+      if (lent) mergeIn(lent)
     }
     // While this slot is on screen, a late arrival for it (a recovery or upload
     // result from a PREVIOUS pane instance that showed the same slot, then
@@ -127,7 +174,14 @@ export function useChatPaneDraft(slotKey: string) {
       mountedRef.current = false
       parkLive(slotKeyRef.current)
     }
-  }, [slotKey, carryIntoComposer, installPastes, parkLive])
+  }, [slotKey, carryIntoComposer, installPastes, parkLive, mergeIn])
+  // While the host lends this slot's draft, its saved copy follows the
+  // composer: a crash or a closed tab keeps what was typed here.
+  useEffect(() => {
+    if (!hostedRef.current || !shownRef.current) return
+    const timer = setTimeout(() => keepLent(false), DRAFT_SAVE_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [input, pendingFiles, pasteBlocks, keepLent])
   // A page reload never unmounts the pane, so the park in the cleanup above
   // never runs and the unsent text would be gone (an update's gateway restart
   // reloads every open tab). Park it on `pagehide` too: sessionStorage outlives
@@ -135,7 +189,7 @@ export function useChatPaneDraft(slotKey: string) {
   // page restored from the back/forward cache still shows that text, so the
   // parked copy is taken back to keep the live composer the single copy.
   useEffect(() => {
-    const park = () => parkLive(slotKeyRef.current)
+    const park = () => parkLive(slotKeyRef.current, false)
     const unpark = (e: PageTransitionEvent) => { if (e.persisted) takePaneDraft(slotKeyRef.current) }
     window.addEventListener('pagehide', park)
     window.addEventListener('pageshow', unpark)
@@ -191,9 +245,32 @@ export function useChatPaneDraft(slotKey: string) {
     ? !!inputRef.current && appliedRef.current.has(sendId) : !!readPaneDraft(slot).applied?.includes(sendId)), [])
   /** For a send taking the composer: the recovered sends leaving with it, handed back again if the send comes back. */
   const takeRecovered = useCallback((): RecoveredSends => { const ids = [...appliedRef.current]; appliedRef.current.clear(); return { ids, applied: false } }, [])
+  // A memory switch's hand-over (runPaneMemorySwitch: `carryHostDraft`, then
+  // `readDraft`). A lent draft moves in the page's copy, brought up to date
+  // just before the page carries it, and the replacement pane borrows that
+  // copy; the pane's own then hands over only what reached it after the carry
+  // (an upload landing while the switch runs), or the draft would land twice.
+  const carriedRef = useRef<PaneDraft | null>(null)
+  const handOver = useCallback((carry: (from: string, next: string) => void) => (from: string, next: string) => {
+    carriedRef.current = keepLent(false) ? { text: inputRef.current, files: pendingFilesRef.current, pastes: readPastes() } : null
+    carry(from, next)
+  }, [keepLent, readPastes])
+  const readDraft = useCallback((): PaneDraft => {
+    const cur = { text: inputRef.current, files: pendingFilesRef.current, pastes: readPastes() }
+    const carried = carriedRef.current
+    carriedRef.current = null
+    if (!carried) return cur
+    const appended = cur.text.startsWith(carried.text)
+    const held = new Set(carried.pastes.map(b => b.id))
+    return {
+      text: appended ? cur.text.slice(carried.text.length).replace(/^\n+/, '') : cur.text,
+      files: cur.files.filter(f => !carried.files.includes(f)),
+      pastes: appended ? cur.pastes.filter(b => !held.has(b.id)) : cur.pastes,
+    }
+  }, [readPastes])
 
   return {
     isApplied, takeRecovered, input, setInput, pendingFiles, setPendingFiles, pendingDirs, composerPastes, pasteBlocks, setPasteBlocks,
-    readPastes, carryIntoComposer, slotKeyRef, inputRef, pendingFilesRef, mountedRef, restoreIntoComposer,
+    readPastes, carryIntoComposer, slotKeyRef, inputRef, pendingFilesRef, mountedRef, restoreIntoComposer, handOver, readDraft,
   }
 }

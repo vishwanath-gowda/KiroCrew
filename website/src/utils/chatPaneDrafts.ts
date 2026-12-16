@@ -62,6 +62,18 @@ export interface PaneDraft {
   applied?: string[]
 }
 
+/** The page a Split View pane sits in (ChatPage), which keeps the saved copy
+ *  of a chat's unsent draft while the pane shows it. `lend` hands the pane the
+ *  page's draft of a chat (null: the page keeps it, and the pane runs on its
+ *  own store as anywhere else); `keep` writes the pane's draft back as the
+ *  page's, ending the loan when `done`. When the page gained something on its
+ *  own since the last keep, `keep` returns the pane's draft with it merged in,
+ *  for the pane to show; otherwise null. */
+export interface PaneDraftHost {
+  lend: (slot: string) => PaneDraft | null
+  keep: (slot: string, draft: PaneDraft, done?: boolean) => PaneDraft | null
+}
+
 /** Corruption guard, emptiness predicate and defensive copier for one parked
  *  draft. Anything that is not an object with a string `text` is dropped; a
  *  non-array `files` / `pastes` reads as none; an invalid block is dropped by
