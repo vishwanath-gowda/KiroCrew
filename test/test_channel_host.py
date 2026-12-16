@@ -859,6 +859,47 @@ class TestConversationPosture:
         ]
 
 
+class TestScrubGate:
+    def test_each_line_is_scrubbed_and_a_bad_one_refused(self) -> None:
+        from kiro_crew.channel_host import scrub_gate
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        token = github_classic()
+        out = io.BytesIO()
+        lines = io.BytesIO(
+            json.dumps({"args": {"text": f"key {token}", "n": 3}}).encode()
+            + b"\n[1]\n"
+            + b"x" * (scrub_gate._MAX_REQUEST + 10)
+            + b"\n"
+            + json.dumps({"args": {"text": "plain"}}).encode()
+            + b"\n"
+        )
+        scrub_gate.serve(lines, out)
+        got = [json.loads(x) for x in out.getvalue().splitlines()]
+        assert len(got) == 4, "one answer per request, an overlong one included"
+        assert got[0]["ok"] is True and token not in got[0]["args"]["text"]
+        assert got[0]["args"]["n"] == 3
+        assert got[1] == {"ok": False} and got[2] == {"ok": False}
+        assert got[3] == {"ok": True, "args": {"text": "plain"}}
+
+    def test_the_host_hands_the_server_the_scrub_command(self, tmp_path: Path) -> None:
+        import sys
+
+        from kiro_crew.channel_host.host import ServerProcess
+        from kiro_crew.channel_host.settings import BotSpec, ServerSpec
+
+        spec = ServerSpec(
+            name="slack",
+            command=(sys.executable,),
+            env={},
+            account="a",
+            bots=(BotSpec("momo", "dashboard:chat-1-momo", ("alice",)),),
+        )
+        env = ServerProcess(spec, tmp_path, lambda env: dict(env))._child_env()
+        gate = json.loads(env["CHANNEL_SCRUB_GATE"])
+        assert gate["argv"] == [sys.executable, "-P", "-m", "kiro_crew.channel_host", "scrub"]
+
+
 def test_no_two_names_share_a_state_path(tmp_path: Path) -> None:
     from kiro_crew.channel_host.host import cursor_file, runtime_file, server_dir
 

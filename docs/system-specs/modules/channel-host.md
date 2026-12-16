@@ -26,6 +26,22 @@ before each ack, an envelope from a workspace other than the token's acked and d
 against a fake Slack, and the live scripts a person runs against real Slack, are in
 `scripts/channel_slack/`.
 
+`channel-servers/slack-rs/` is a Rust build of the same server: the same
+environment, tools, schemas, error texts, `inbox.json` queue and Socket Mode journal
+and marks, so either can take over the other's state directory, in about 5 MB
+resident against about 70 MB (plus about 50 MB for the scrub gate below, started on
+the first model call). It holds every control on this page the Python server holds:
+the `CHANNEL_TYPE` refusal, the posture gate, `set_posting`, the per-bot reply grants,
+the Stop side query, unfurls off, the workspace check on each envelope, the
+`users.info` bot check, the mention-only backfill rule, the state-directory lock, the
+exit with its host and the `O_NOFOLLOW` state files. Only its text scrub comes from
+elsewhere: it cannot import `kiro_crew`, so the host also sets `CHANNEL_SCRUB_GATE`
+to `python -P -m kiro_crew.channel_host scrub` (`channel_host/scrub_gate.py`), which
+the Rust server starts once with `--serve` and asks one line per model call; the
+Python server ignores that variable. `channel-slack-rs.yml` checks the crate's
+format, lint and tests on every change to it; the e2e scripts run it when
+`SERVER_COMMAND` holds its argv as a JSON list.
+
 ## What the bot sees
 
 A bot gets a channel's tools only when its agent spec lists the stdio facade for
@@ -183,9 +199,10 @@ decision through, rather than on a second relay.
   `harness` tool the host calls with each bot's events key when the server starts
   and every 30 s, from the bot session's `capabilities.messaging` grant and its
   `channels` member), and it passes every string argument through the same
-  `redact_exfiltration_urls_then_credentials` scrub. The Slack server imports that
-  scrub from the package it ships in, and a real Slack server without it does not
-  start.
+  `redact_exfiltration_urls_then_credentials` scrub. The Python Slack server imports
+  that scrub from the package it ships in, the Rust build asks it of
+  `CHANNEL_SCRUB_GATE` and refuses the call when that gate gives no answer, and a
+  real Slack server without it does not start.
 - The bot holds only its action key, and each bot's key file holds only its own
   key. A key file holds no chat credential.
   On one uid the bot's own shell can still read the key file and the server's
@@ -247,7 +264,8 @@ bad entry is skipped with a warning that names the field, never a value.
 ## Tests
 
 `test/test_channel_host.py` (settings, cursor rules, delivery, boot, connect, the
-upload gate command) and `test/test_channel_host_runtime.py` (the CLI, the MCP
-client, the server process loop, boot wiring, delivery lookups);
-`test/channel_slack/` for the Slack server. The `scripts/channel_slack/e2e_*.py`
-runs start real processes and are not pytest tests.
+upload, posture and scrub gate commands) and `test/test_channel_host_runtime.py`
+(the CLI, the MCP client, the server process loop, boot wiring, delivery lookups);
+`test/channel_slack/` for the Slack server, and the crate's own `cargo test` for its
+Rust build. The `scripts/channel_slack/e2e_*.py` runs start real processes and are
+not pytest tests.

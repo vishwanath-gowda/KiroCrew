@@ -1,4 +1,4 @@
-"""``python -m kiro_crew.channel_host``: ``connect``, ``gate-file`` and ``posture``."""
+"""``python -m kiro_crew.channel_host``: ``connect``, ``gate-file``, ``posture`` and ``scrub``."""
 
 from __future__ import annotations
 
@@ -19,7 +19,13 @@ def main(argv: list[str] | None = None) -> int:
     posture = sub.add_parser("posture", help="ask the policy's account ceiling for a chat app")
     posture.add_argument("--member", required=True)
     posture.add_argument("--serve", action="store_true", help="answer one request per line")
+    scrub = sub.add_parser("scrub", help="scrub a channel server's tool arguments")
+    scrub.add_argument("--serve", action="store_true", help="answer one request per line")
     args = parser.parse_args(argv)
+    if args.command == "scrub":
+        from kiro_crew.channel_host.scrub_gate import main as scrub_gate
+
+        return scrub_gate(args.serve)
     if args.command == "posture":
         from kiro_crew.channel_host.posture_gate import main as posture_gate
 

@@ -227,6 +227,14 @@ class ServerProcess:
                         "env": gate_env,
                     }
                 ),
+                # Kiro Crew's text scrub as a command, for a server that cannot
+                # import it (the Rust build); the Python server imports it instead.
+                "CHANNEL_SCRUB_GATE": json.dumps(
+                    {
+                        "argv": [sys.executable, "-P", "-m", "kiro_crew.channel_host", "scrub"],
+                        "env": gate_env,
+                    }
+                ),
             }
         )
         return env
