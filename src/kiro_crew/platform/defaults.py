@@ -403,6 +403,9 @@ class DefaultMcpToolingProvider:
     def folder_free_mcp_servers(self) -> FrozenSet[str]:
         return frozenset()
 
+    def per_chat_mcp_servers(self) -> FrozenSet[str]:
+        return frozenset()
+
 
 class DefaultAgentCatalogProvider:
     """No edition agent-catalog rows — discovery is the on-disk scan only."""
