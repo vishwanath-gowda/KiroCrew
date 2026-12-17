@@ -448,8 +448,9 @@ def append(
     *,
     home: Path | None = None,
     now: float | None = None,
-    check: Callable[[list[dict[str, Any]]], dict[str, Any] | list[dict[str, Any]] | None]
-    | None = None,
+    check: (
+        Callable[[list[dict[str, Any]]], dict[str, Any] | list[dict[str, Any]] | None] | None
+    ) = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Append *event* (and any follow-ups) under the board lock.
 
@@ -533,9 +534,7 @@ def run_state(events: list[dict[str, Any]], now: float | None = None) -> str:
             if state == STATE_VERIFYING:
                 state = STATE_ACCEPTED if ev.get("result") == "pass" else STATE_RUNNING
             if state == STATE_BUDGET:
-                before_budget = (
-                    STATE_ACCEPTED if ev.get("result") == "pass" else STATE_RUNNING
-                )
+                before_budget = STATE_ACCEPTED if ev.get("result") == "pass" else STATE_RUNNING
         elif kind == "budget_reached":
             if state != STATE_BUDGET:
                 before_budget = state
@@ -643,9 +642,7 @@ def finding_versions(events: Iterable[dict[str, Any]]) -> dict[str, int]:
     return out
 
 
-def evaluate_proposals(
-    events: list[dict[str, Any]], now: float
-) -> dict[str, dict[str, Any]]:
+def evaluate_proposals(events: list[dict[str, Any]], now: float) -> dict[str, dict[str, Any]]:
     """The completion rule (5.5) for every proposal: ``{proposal id: row}``.
 
     Status is one of ``open``, ``challenged``, ``stale``, ``accepted`` (passes the
@@ -913,7 +910,9 @@ def _relevant(ev: dict[str, Any], slot: str, before: list[dict[str, Any]]) -> tu
         return f"{who} proposed {ev.get('proposal')}: endorse, challenge or leave it", False
     if kind == "challenge":
         mine = any(
-            e.get("kind") == "propose" and e.get("proposal") == ev.get("proposal") and e.get("who") == slot
+            e.get("kind") == "propose"
+            and e.get("proposal") == ev.get("proposal")
+            and e.get("who") == slot
             for e in before
         )
         if mine:
@@ -921,7 +920,9 @@ def _relevant(ev: dict[str, Any], slot: str, before: list[dict[str, Any]]) -> tu
     return "", False
 
 
-def wake_targets(events: list[dict[str, Any]], written: dict[str, Any]) -> dict[str, tuple[str, bool]]:
+def wake_targets(
+    events: list[dict[str, Any]], written: dict[str, Any]
+) -> dict[str, tuple[str, bool]]:
     """``{slot: (reason, exempt)}`` for every joined member the *written* event concerns."""
     seq = written.get("seq")
     before = [e for e in events if e.get("seq") != seq and (e.get("seq") or 0) < (seq or 0)]
@@ -1026,7 +1027,9 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
                 }
             )
         elif kind == "spend":
-            spend = {k: ev.get(k) for k in ("settled", "in_flight", "reserve", "margin", "rate", "over")}
+            spend = {
+                k: ev.get(k) for k in ("settled", "in_flight", "reserve", "margin", "rate", "over")
+            }
         elif kind in TERMINAL_STATES or kind in ("stopped", "expired"):
             outcome = {"kind": kind, "reason": ev.get("reason", ""), "proposal": ev.get("proposal")}
     for row in findings.values():
@@ -1049,22 +1052,40 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
         "members_planned": sum(1 for s in slots if s["role"] == ROLE_MEMBER),
         "threads": list(threads.values()),
         "findings": list(findings.values()),
-        "proposals": list(evaluate_proposals(events, now).values()),
+        "proposals": _with_check_status(evaluate_proposals(events, now), state, events),
         "recruits": recruits,
         "asks": asks,
         "notes": notes,
         "refusals": refusals[-20:],
         "checks": checks,
         "check": open_check(events),
-        "checks_left": max(0, int(brief.get("max_checks", DEFAULT_MAX_CHECKS)) - checks_used(events))
-        if brief.get("style") == STYLE_RESEARCH
-        else None,
+        "checks_left": (
+            max(0, int(brief.get("max_checks", DEFAULT_MAX_CHECKS)) - checks_used(events))
+            if brief.get("style") == STYLE_RESEARCH
+            else None
+        ),
         "budget": budget_of(events),
         "spend": spend,
         "allowance": start.get("allowance"),
         "outcome": outcome,
         "events": len(events),
     }
+
+
+def _with_check_status(
+    rows: dict[str, dict[str, Any]], state: str, events: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Proposals for the view; the one under an open check reads ``verifying``."""
+    cur = open_check(events) if state == STATE_VERIFYING else None
+    out = list(rows.values())
+    for row in out:
+        if (
+            cur is not None
+            and row["proposal"] == cur.get("proposal")
+            and row["status"] == "accepted"
+        ):
+            row["status"] = "verifying"
+    return out
 
 
 # ── writes ────────────────────────────────────────────────────────────────
@@ -1094,7 +1115,15 @@ def record_brief(
 
 def plan_slot_event(slot: str, role: str, by: str, **extra: Any) -> dict[str, Any]:
     """The event that plans one slot."""
-    return {"kind": "slot", "who": KIRO_CREW, "slot": slot, "role": role, "to": SLOT_PLANNED, "by": by, **extra}
+    return {
+        "kind": "slot",
+        "who": KIRO_CREW,
+        "slot": slot,
+        "role": role,
+        "to": SLOT_PLANNED,
+        "by": by,
+        **extra,
+    }
 
 
 def start(
@@ -1187,7 +1216,11 @@ def system(
 
     try:
         written, _ = append(
-            root_key, {"kind": kind, "who": fields.pop("who", KIRO_CREW), **fields}, home=home, now=now, check=check
+            root_key,
+            {"kind": kind, "who": fields.pop("who", KIRO_CREW), **fields},
+            home=home,
+            now=now,
+            check=check,
         )
     except _NoWrite:
         return None
@@ -1223,7 +1256,9 @@ def _cites(value: Any) -> dict[str, int]:
     if value is None:
         return {}
     if not isinstance(value, dict) or len(value) > MAX_CITES:
-        raise SwarmError("invalid_value", f"cites must map up to {MAX_CITES} finding ids to versions")
+        raise SwarmError(
+            "invalid_value", f"cites must map up to {MAX_CITES} finding ids to versions"
+        )
     out: dict[str, int] = {}
     for fid, ver in value.items():
         if not isinstance(fid, str) or not _ID_RE.match(fid):
@@ -1247,7 +1282,9 @@ def _require_writable(events: list[dict[str, Any]], now: float) -> str:
     if not state or state == STATE_PROPOSED:
         raise SwarmError("not_started", "this swarm has not started")
     if state == STATE_BUDGET:
-        raise SwarmError("run_budget_reached", "the swarm is at its budget; board writes are refused")
+        raise SwarmError(
+            "run_budget_reached", "the swarm is at its budget; board writes are refused"
+        )
     if state in TERMINAL_STATES:
         raise SwarmError(f"run_{state}", f"the swarm is {state}; nothing more can be posted")
     return state
@@ -1278,12 +1315,16 @@ def member_event(kind: str, args: dict[str, Any]) -> dict[str, Any]:
         event["text"] = _text(args.get("text"), "text", MAX_TEXT_CHARS)
         event["cites"] = _cites(args.get("cites"))
         if not event["cites"]:
-            raise SwarmError("invalid_value", "a proposal must cite the finding versions it rests on")
+            raise SwarmError(
+                "invalid_value", "a proposal must cite the finding versions it rests on"
+            )
         if args.get("answers") is not None:
             event["answers"] = _ident(args.get("answers"), "answers")
     elif kind in ("endorse", "challenge", "withdraw"):
         event["proposal"] = _ident(args.get("proposal"), "proposal")
-        event["text"] = _text(args.get("text"), "text", MAX_TEXT_CHARS, required=kind == "challenge")
+        event["text"] = _text(
+            args.get("text"), "text", MAX_TEXT_CHARS, required=kind == "challenge"
+        )
     elif kind in ("recruit", "ask"):
         event["text"] = _text(args.get("text"), "text", MAX_TEXT_CHARS)
     elif kind == "check":
@@ -1331,7 +1372,9 @@ def post(
                 or cur["attempt"] != row["attempt"]
                 or args.get("verification") not in (None, cur["verification"])
             ):
-                raise SwarmError("stale_check", "this checker is not the one doing the current check")
+                raise SwarmError(
+                    "stale_check", "this checker is not the one doing the current check"
+                )
             extra.update(proposal=cur["proposal"], verification=cur["verification"])
             return extra
         if kind == "check":
@@ -1354,14 +1397,14 @@ def post(
         if kind == "finding":
             newest = finding_versions(events)
             if body["finding"] not in newest and len(newest) >= MAX_FINDINGS:
-                raise SwarmError("board_full", f"the board holds its cap of {MAX_FINDINGS} findings")
+                raise SwarmError(
+                    "board_full", f"the board holds its cap of {MAX_FINDINGS} findings"
+                )
             extra["version"] = newest.get(body["finding"], 0) + 1
         if kind == "propose":
             voters = voting_members(events)
             if len(voters) < 2:
-                raise SwarmError(
-                    "too_few_members", "a proposal needs at least two joined members"
-                )
+                raise SwarmError("too_few_members", "a proposal needs at least two joined members")
             count = sum(1 for ev in events if ev.get("kind") == "propose")
             extra["proposal"] = f"p{count + 1}"
             extra["voters"] = [v for v in voters if v != slot]
@@ -1472,7 +1515,9 @@ def member_prompt(brief: dict[str, Any], slot: str) -> str:
     return "\n".join(lines)
 
 
-def checker_prompt(events: list[dict[str, Any]], proposal: str, slot: str, verification: int) -> str:
+def checker_prompt(
+    events: list[dict[str, Any]], proposal: str, slot: str, verification: int
+) -> str:
     """The seed of a research-mode checker: the proposal and the findings it cites."""
     rows = evaluate_proposals(events, time.time())
     row = rows.get(proposal) or {}

@@ -10,8 +10,9 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import agent_state, crew_mode, hooks, member_goals, swarm_mode
+from kiro_crew import agent_state, crew_mode, hooks, member_goals
 from kiro_crew import members as members_mod
+from kiro_crew import swarm_mode
 from kiro_crew.acp_backends import (
     ACP_BACKENDS_KNOWN,
     ACP_BACKENDS_MARKDOWN_AGENT_SPECS,

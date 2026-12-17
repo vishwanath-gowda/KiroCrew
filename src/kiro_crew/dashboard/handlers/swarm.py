@@ -45,9 +45,19 @@ def _refuse(code: str, message: str, status: int = 400) -> web.Response:
 
 
 def _swarm_error(exc: sb.SwarmError) -> web.Response:
-    status = 409 if exc.code.startswith("run_") or exc.code in (
-        "already_started", "not_proposed", "member_cap", "board_corrupt", "stale_check",
-    ) else 400
+    status = (
+        409
+        if exc.code.startswith("run_")
+        or exc.code
+        in (
+            "already_started",
+            "not_proposed",
+            "member_cap",
+            "board_corrupt",
+            "stale_check",
+        )
+        else 400
+    )
     return _refuse(exc.code, exc.message, status)
 
 
@@ -75,7 +85,9 @@ async def _body(request: web.Request) -> dict[str, Any] | web.Response:
     return raw
 
 
-def _view(rt: swarm_runtime.SwarmRuntime, root: str, events: list[dict[str, Any]]) -> dict[str, Any]:
+def _view(
+    rt: swarm_runtime.SwarmRuntime, root: str, events: list[dict[str, Any]]
+) -> dict[str, Any]:
     view = sb.board_view(events, rt.clock())
     ledger = rt.budgets.get(root)
     if ledger is not None:
@@ -90,7 +102,10 @@ def _view(rt: swarm_runtime.SwarmRuntime, root: str, events: list[dict[str, Any]
         }
     view["start_enabled"] = swarm_runtime.START_ENABLED
     rec = swarm_runtime.swarm_hold.record(root)
-    view["hold"] = {"reasons": sorted((rec or {}).get("reasons") or {}), "owed": len((rec or {}).get("owed") or [])}
+    view["hold"] = {
+        "reasons": sorted((rec or {}).get("reasons") or {}),
+        "owed": len((rec or {}).get("owed") or []),
+    }
     for row in view.get("slots", []):
         row["dispatch_note"] = rt.dispatch_refusals.get((root, row["slot"]), "")
     return view
@@ -140,7 +155,13 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             note = body.get("note")
             if note:
                 written, events = await rt.call(
-                    root, sb.append, {"kind": "note", "who": sb.FACILITATOR, "text": sb._text(note, "note", sb.MAX_TEXT_CHARS)},
+                    root,
+                    sb.append,
+                    {
+                        "kind": "note",
+                        "who": sb.FACILITATOR,
+                        "text": sb._text(note, "note", sb.MAX_TEXT_CHARS),
+                    },
                     check=lambda ev: sb._require_writable(ev, rt.clock()) and None,
                 )
                 if written:
@@ -227,7 +248,9 @@ async def api_swarm_member(request: web.Request) -> web.Response:
         audit(root, f"member_{op or 'call'}", "denied", f"{exc.code}")
         try:
             if exc.code not in ("not_a_swarm", "board_corrupt"):
-                await rt.call(root, sb.system, "refused", what=f"{op} by {skey[-8:]}", reason=exc.code)
+                await rt.call(
+                    root, sb.system, "refused", what=f"{op} by {skey[-8:]}", reason=exc.code
+                )
         except sb.SwarmError:
             pass
         return _swarm_error(exc)

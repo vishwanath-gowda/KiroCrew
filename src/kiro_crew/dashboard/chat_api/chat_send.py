@@ -940,7 +940,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
 
     # Conductor mode "Pause all" holds this session: a send is queued, not started,
     # and waits for Resume all (or the session's own Continue).
-    _crew_paused = (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot))
+    _crew_paused = crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)
     _responsive_eligible = False
     # The responsive path records its send as the person's own
     # (`directive_user_origin=True`), so only a person's send may take it.
@@ -1618,7 +1618,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # A Pause all that landed during the admission awaits holds this session.
         # Nothing is recorded yet, so the send is refused whole and the sender
         # can send it again after Resume all.
-        if (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)):
+        if crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot):
             slot._has_reader = False
             await turn_admission.abandon()
             from kiro_crew.bot_pause import paused_text
@@ -1734,7 +1734,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # not start, and the row stays a message that was stopped unanswered.
             # The paused prompt is owed to Resume all (as at the dispatch gate);
             # a pause lifted before that is recorded lets the turn start.
-            held = (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot))
+            held = crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)
             if held and slot._stop_generation == _stop_gen_before_hold:
                 try:
                     held = await asyncio.to_thread(crew_pause.owe_turn, slot.key)

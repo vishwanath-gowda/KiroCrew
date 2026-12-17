@@ -239,7 +239,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
             )
         from kiro_crew import bot_pause, crew_pause, swarm_hold
 
-        if (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)):
+        if crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot):
             # Nothing is truncated: a rewind whose replacement turn cannot run
             # while the crew is paused would leave a rewritten chat unanswered.
             text = bot_pause.paused_text(slot, "turn")

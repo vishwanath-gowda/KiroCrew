@@ -367,9 +367,6 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         create_first_crewmate_once,
         first_crewmate_was_created,
     )
-    from kiro_crew.agent_materialization.swarm_agents import (  # noqa: F401
-        install_swarm_agents,
-    )
     from kiro_crew.agent_materialization.fork_refresh import (  # noqa: F401
         _FORK_REFRESH_WAIT_SECS,
         SharedTemplateOverCeiling,
@@ -550,6 +547,9 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
     from kiro_crew.agent_materialization.skill_resources import (  # noqa: F401
         map_prompt_skills,
         prompt_skill_uris,
+    )
+    from kiro_crew.agent_materialization.swarm_agents import (  # noqa: F401
+        install_swarm_agents,
     )
     from kiro_crew.agent_materialization.worker_agent import (  # noqa: F401
         _DEFAULT_SPEC_OBSERVATION_ATTEMPTS,

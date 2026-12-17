@@ -21,6 +21,7 @@ FACILITATOR_TOOLS: tuple[str, ...] = ("swarm_start", "swarm_status", "swarm_stop
 MEMBER_TOOLS: tuple[str, ...] = ("swarm_read", "swarm_post")
 SWARM_TOOLS: tuple[str, ...] = FACILITATOR_TOOLS + MEMBER_TOOLS
 
+
 def _id(what: str) -> dict[str, Any]:
     return {
         "type": "string",
@@ -28,6 +29,7 @@ def _id(what: str) -> dict[str, Any]:
         "maxLength": 40,
         "description": f"{what}: lower-case letters, digits and dashes, at most 40 characters.",
     }
+
 
 _TOOLS: list[dict[str, Any]] = [
     {
@@ -48,18 +50,56 @@ _TOOLS: list[dict[str, Any]] = [
                     "description": "free (default, self-organizing) or research (checked deliverable).",
                 },
                 "style_reason": {"type": "string", "description": "One line: why this style."},
-                "members_at_start": {"type": "integer", "minimum": 2, "maximum": 12, "description": "Members opened at Start (default 3)."},
-                "member_cap": {"type": "integer", "minimum": 2, "maximum": 12, "description": "Most members the run may plan (default 5)."},
-                "time_limit_min": {"type": "integer", "minimum": 1, "maximum": 1440, "description": "Minutes from Start (default 30)."},
+                "members_at_start": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 12,
+                    "description": "Members opened at Start (default 3).",
+                },
+                "member_cap": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 12,
+                    "description": "Most members the run may plan (default 5).",
+                },
+                "time_limit_min": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1440,
+                    "description": "Minutes from Start (default 30).",
+                },
                 "budget_credits": {
                     "type": "number",
                     "description": "Best-effort credit budget; omit for none (then no recruits).",
                 },
-                "memory": {"type": "string", "enum": ["none", "chat"], "description": "none (default) or chat: members read this chat's memory."},
-                "tools": {"type": "string", "enum": ["read-only", "open"], "description": "read-only (default) or open (file writes and commands under the person's approval rules)."},
-                "quiet_secs": {"type": "integer", "minimum": 30, "maximum": 3600, "description": "Quiet period before a proposal with a third of its voters' endorsements passes (default 300)."},
-                "max_checks": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Research mode: checker attempts (default 2)."},
-                "check_limit_min": {"type": "integer", "minimum": 1, "maximum": 120, "description": "Research mode: minutes per check (default 10)."},
+                "memory": {
+                    "type": "string",
+                    "enum": ["none", "chat"],
+                    "description": "none (default) or chat: members read this chat's memory.",
+                },
+                "tools": {
+                    "type": "string",
+                    "enum": ["read-only", "open"],
+                    "description": "read-only (default) or open (file writes and commands under the person's approval rules).",
+                },
+                "quiet_secs": {
+                    "type": "integer",
+                    "minimum": 30,
+                    "maximum": 3600,
+                    "description": "Quiet period before a proposal with a third of its voters' endorsements passes (default 300).",
+                },
+                "max_checks": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 5,
+                    "description": "Research mode: checker attempts (default 2).",
+                },
+                "check_limit_min": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 120,
+                    "description": "Research mode: minutes per check (default 10).",
+                },
             },
             "required": ["objective", "done_when"],
             "additionalProperties": False,
@@ -74,7 +114,13 @@ _TOOLS: list[dict[str, Any]] = [
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"note": {"type": "string", "maxLength": 4000, "description": "The person's words to post as a note every member reads."}},
+            "properties": {
+                "note": {
+                    "type": "string",
+                    "maxLength": 4000,
+                    "description": "The person's words to post as a note every member reads.",
+                }
+            },
             "additionalProperties": False,
         },
     },
@@ -83,7 +129,9 @@ _TOOLS: list[dict[str, Any]] = [
         "description": "End the swarm run now. Cannot be undone; members are closed.",
         "inputSchema": {
             "type": "object",
-            "properties": {"reason": {"type": "string", "maxLength": 480, "description": "Why the run stops."}},
+            "properties": {
+                "reason": {"type": "string", "maxLength": 480, "description": "Why the run stops."}
+            },
             "additionalProperties": False,
         },
     },
@@ -122,7 +170,11 @@ _TOOLS: list[dict[str, Any]] = [
                     ],
                 },
                 "thread": _id("The thread id (kind=post)"),
-                "title": {"type": "string", "maxLength": 120, "description": "A thread title (kind=post)."},
+                "title": {
+                    "type": "string",
+                    "maxLength": 120,
+                    "description": "A thread title (kind=post).",
+                },
                 "text": {"type": "string", "maxLength": 4000, "description": "The write's text."},
                 "finding": _id("The finding id; the same id again is a new version (kind=finding)"),
                 "sources": {
@@ -137,7 +189,9 @@ _TOOLS: list[dict[str, Any]] = [
                     "additionalProperties": {"type": "integer", "minimum": 1},
                 },
                 "proposal": _id("The proposal answered (endorse, challenge, withdraw)"),
-                "answers": _id("The challenged proposal this new proposal replies to (kind=propose)"),
+                "answers": _id(
+                    "The challenged proposal this new proposal replies to (kind=propose)"
+                ),
                 "result": {
                     "type": "string",
                     "enum": ["pass", "fail"],

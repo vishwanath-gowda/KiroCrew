@@ -983,7 +983,11 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         except Exception:
             logger.warning("swarm hold: could not record the turn owed to %s", slot.key)
         crew_log_emit.on_turn_refused(
-            _crew_log_sid, _crew_log_turn_no, "swarm_held", turn._crew_log_actor, depth=_prompt_depth
+            _crew_log_sid,
+            _crew_log_turn_no,
+            "swarm_held",
+            turn._crew_log_actor,
+            depth=_prompt_depth,
         )
         return _Flow.END
     _swarm_refusal = swarm_runtime.admit_turn(slot)
@@ -991,7 +995,11 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         logger.info("Aborting dispatch for %s: %s", session_key, _swarm_refusal)
         slot.append("notice", f"Swarm: {_swarm_refusal}", "msg msg-info")
         crew_log_emit.on_turn_refused(
-            _crew_log_sid, _crew_log_turn_no, "swarm_refused", turn._crew_log_actor, depth=_prompt_depth
+            _crew_log_sid,
+            _crew_log_turn_no,
+            "swarm_refused",
+            turn._crew_log_actor,
+            depth=_prompt_depth,
         )
         return _Flow.END
     # The consume-seam supersession check ran at turn ENTRY, but the whole

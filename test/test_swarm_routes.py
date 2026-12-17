@@ -33,7 +33,10 @@ class _Slot:
 
 class _State:
     def __init__(self) -> None:
-        self.slots = {ROOT: _Slot(ROOT, "kirocrew-swarm"), "dashboard_plain": _Slot("dashboard_plain", "kirocrew")}
+        self.slots = {
+            ROOT: _Slot(ROOT, "kirocrew-swarm"),
+            "dashboard_plain": _Slot("dashboard_plain", "kirocrew"),
+        }
         self.sessions = None
 
     def get_slot(self, key: str) -> Any:
@@ -73,7 +76,9 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     swarm_hold.set_home(None)
 
 
-def _req(app: Any, method: str, path: str, body: dict[str, Any] | None = None, slot: str = ROOT) -> Any:
+def _req(
+    app: Any, method: str, path: str, body: dict[str, Any] | None = None, slot: str = ROOT
+) -> Any:
     payload = json.dumps(body or {}).encode()
     req = make_mocked_request(method, path, app=app, match_info={"slot": slot}, payload=None)
 
@@ -90,8 +95,21 @@ def _call(handler: Any, req: Any) -> tuple[int, dict[str, Any]]:
 
 
 def test_swarm_start_tool_only_records_a_proposed_brief(app: dict[str, Any]) -> None:
-    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/api/swarm/facilitator", {
-        "op": "start", "objective": "o", "done_when": "d", "style": "research", "style_reason": "checked"}))
+    status, body = _call(
+        routes.api_swarm_facilitator,
+        _req(
+            app["app"],
+            "POST",
+            "/api/swarm/facilitator",
+            {
+                "op": "start",
+                "objective": "o",
+                "done_when": "d",
+                "style": "research",
+                "style_reason": "checked",
+            },
+        ),
+    )
     assert status == 200 and body["state"] == "proposed"
     ev = sb.read_events(ROOT)
     assert sb.run_state(ev) == "proposed" and sb.slots_of(ev) == {}
@@ -100,29 +118,45 @@ def test_swarm_start_tool_only_records_a_proposed_brief(app: dict[str, Any]) -> 
 
 def test_non_swarm_caller_gets_not_a_swarm(app: dict[str, Any]) -> None:
     app["caller"]["key"] = "dashboard_plain"
-    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/api/swarm/facilitator", {"op": "status"}))
+    status, body = _call(
+        routes.api_swarm_facilitator,
+        _req(app["app"], "POST", "/api/swarm/facilitator", {"op": "status"}),
+    )
     assert status == 403 and body["code"] == "not_a_swarm"
-    status, body = _call(routes.api_swarm_member, _req(app["app"], "POST", "/api/swarm/member", {"op": "read"}))
+    status, body = _call(
+        routes.api_swarm_member, _req(app["app"], "POST", "/api/swarm/member", {"op": "read"})
+    )
     assert status == 403 and body["code"] == "not_a_swarm"
 
 
-def test_member_verbs_refuse_the_facilitator_and_facilitator_verbs_refuse_a_member(app: dict[str, Any]) -> None:
+def test_member_verbs_refuse_the_facilitator_and_facilitator_verbs_refuse_a_member(
+    app: dict[str, Any],
+) -> None:
     sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
     sb.start(ROOT)
     sb.transition(ROOT, "m1", sb.SLOT_DISPATCHING, attempt="a")
     sb.transition(ROOT, "m1", sb.SLOT_DISPATCHED, session="dashboard_m1")
     app["state"].slots["dashboard_m1"] = _Slot("dashboard_m1", "kirocrew-swarm-member-read")
-    status, body = _call(routes.api_swarm_member, _req(app["app"], "POST", "/api/swarm/member", {"op": "read"}))
+    status, body = _call(
+        routes.api_swarm_member, _req(app["app"], "POST", "/api/swarm/member", {"op": "read"})
+    )
     assert status == 403  # the facilitator is not a member
     app["caller"]["key"] = "dashboard_m1"
     for op in ("start", "stop"):
-        status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/api/swarm/facilitator", {"op": op}))
+        status, body = _call(
+            routes.api_swarm_facilitator,
+            _req(app["app"], "POST", "/api/swarm/facilitator", {"op": op}),
+        )
         assert status == 403 and body["code"] == "not_a_swarm"
-    status, body = _call(routes.api_swarm_member, _req(app["app"], "POST", "/api/swarm/member", {"op": "read"}))
+    status, body = _call(
+        routes.api_swarm_member, _req(app["app"], "POST", "/api/swarm/member", {"op": "read"})
+    )
     assert status == 200 and body["you"] == "m1"
 
 
-def test_start_is_refused_while_not_enabled(app: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_start_is_refused_while_not_enabled(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
     monkeypatch.setattr(srt, "START_ENABLED", False)
     status, body = _call(routes.api_chat_swarm_start, _req(app["app"], "POST", "/start"))
@@ -130,7 +164,9 @@ def test_start_is_refused_while_not_enabled(app: dict[str, Any], monkeypatch: py
     assert sb.run_state(sb.read_events(ROOT)) == "proposed"
 
 
-def test_start_with_session_control_off_creates_nothing(app: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_start_with_session_control_off_creates_nothing(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     from kiro_crew.dashboard import session_control as sc
 
     sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
@@ -146,7 +182,9 @@ def test_start_with_session_control_off_creates_nothing(app: dict[str, Any], mon
     assert sb.slots_of(sb.read_events(ROOT)) == {}
 
 
-def test_start_applies_the_edited_style_and_plans_members(app: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_start_applies_the_edited_style_and_plans_members(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     from kiro_crew.dashboard import session_control as sc
 
     sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
@@ -163,23 +201,35 @@ def test_start_applies_the_edited_style_and_plans_members(app: dict[str, Any], m
     monkeypatch.setattr(srt, "backend_refusal", lambda state, slot: "")
     monkeypatch.setattr(app["rt"], "tick_root", _tick)
     monkeypatch.setattr(routes, "_allowance", lambda root: 1.0)
-    status, body = _call(routes.api_chat_swarm_start, _req(app["app"], "POST", "/start", {"brief": {"style": "research", "members_at_start": 2}}))
+    status, body = _call(
+        routes.api_chat_swarm_start,
+        _req(app["app"], "POST", "/start", {"brief": {"style": "research", "members_at_start": 2}}),
+    )
     assert status == 200, body
     ev = sb.read_events(ROOT)
     assert sb.run_state(ev) == "running" and sb.brief_of(ev)["style"] == "research"
     assert list(sb.slots_of(ev)) == ["m1", "m2"]
 
 
-def test_routes_refused_with_the_preview_off(app: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_routes_refused_with_the_preview_off(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(routes.swarm_mode, "preview_on", lambda cfg=None: False)
     status, body = _call(routes.api_chat_swarm, _req(app["app"], "GET", "/swarm"))
     assert status == 404 and body["code"] == "preview_off"
-    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/api/swarm/facilitator", {"op": "status"}))
+    status, body = _call(
+        routes.api_swarm_facilitator,
+        _req(app["app"], "POST", "/api/swarm/facilitator", {"op": "status"}),
+    )
     assert status == 404
 
 
 def test_research_add_member_is_refused_in_free_mode(app: dict[str, Any]) -> None:
-    sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d", "budget_credits": 50}))
+    sb.record_brief(
+        ROOT, sb.parse_brief({"objective": "o", "done_when": "d", "budget_credits": 50})
+    )
     sb.start(ROOT)
-    status, body = _call(routes.api_chat_swarm_recruit, _req(app["app"], "POST", "/recruit", {"recruit": 1}))
+    status, body = _call(
+        routes.api_chat_swarm_recruit, _req(app["app"], "POST", "/recruit", {"recruit": 1})
+    )
     assert status == 409 and body["code"] == "free_mode"

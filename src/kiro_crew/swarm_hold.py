@@ -173,7 +173,12 @@ def remove_reason(root: str, reason: str, started: dict[str, int]) -> dict[str, 
 
 def _settle(holds: dict[str, Any], root: str) -> None:
     rec = holds.get(root)
-    if isinstance(rec, dict) and not rec.get("reasons") and not rec.get("owed") and not rec.get("pending"):
+    if (
+        isinstance(rec, dict)
+        and not rec.get("reasons")
+        and not rec.get("owed")
+        and not rec.get("pending")
+    ):
         holds.pop(root, None)
 
 

@@ -412,21 +412,36 @@ class SwarmRuntime:
             return
         brief = sb.brief_of(events) or {}
         if brief.get("style") != sb.STYLE_RESEARCH:
-            await self.finish(root, sb.STATE_ACCEPTED, f"proposal {pid} passed the completion rule", proposal=pid)
+            await self.finish(
+                root, sb.STATE_ACCEPTED, f"proposal {pid} passed the completion rule", proposal=pid
+            )
             return
         used = sb.checks_used(events)
         if used >= int(brief.get("max_checks", sb.DEFAULT_MAX_CHECKS)):
             await self.call(
-                root, sb.system, "unverified", proposal=pid, reason="no checks left", result="unverified"
+                root,
+                sb.system,
+                "unverified",
+                proposal=pid,
+                reason="no checks left",
+                result="unverified",
             )
             audit(root, "unverified", "ok", pid)
-            await self._wake_all(root, f"proposal {pid} stands unverified: no checks left", exempt=True)
+            await self._wake_all(
+                root, f"proposal {pid} stands unverified: no checks left", exempt=True
+            )
             await self.wake_facilitator(root, f"proposal {pid} passed but no checks are left")
             return
         verification = sum(1 for e in events if e.get("kind") == "verifying") + 1
         async with self.lock(root):
-            await self.call(root, sb.system, "verifying", proposal=pid, verification=verification,
-                            when=lambda ev: sb.run_state(ev) == sb.STATE_RUNNING)
+            await self.call(
+                root,
+                sb.system,
+                "verifying",
+                proposal=pid,
+                verification=verification,
+                when=lambda ev: sb.run_state(ev) == sb.STATE_RUNNING,
+            )
         audit(root, "verifying", "ok", pid)
         await self._open_checker(root, pid, verification)
 
@@ -438,9 +453,19 @@ class SwarmRuntime:
         await self.call(
             root,
             sb.append,
-            sb.plan_slot_event(sid, sb.ROLE_CHECKER, sb.KIRO_CREW, verification=verification, proposal=pid),
+            sb.plan_slot_event(
+                sid, sb.ROLE_CHECKER, sb.KIRO_CREW, verification=verification, proposal=pid
+            ),
         )
-        await self.call(root, sb.system, "check_open", proposal=pid, slot=sid, verification=verification, deadline=deadline)
+        await self.call(
+            root,
+            sb.system,
+            "check_open",
+            proposal=pid,
+            slot=sid,
+            verification=verification,
+            deadline=deadline,
+        )
 
     async def _verification(self, root: str, events: list[dict[str, Any]], now: float) -> None:
         cur = sb.open_check(events)
@@ -450,24 +475,40 @@ class SwarmRuntime:
         # A checker post settles the check.
         for ev in reversed(events):
             if ev.get("kind") == "check" and ev.get("verification") == cur["verification"]:
-                await self._check_result(root, cur, str(ev.get("result")), str(ev.get("text", "")), events)
+                await self._check_result(
+                    root, cur, str(ev.get("result")), str(ev.get("text", "")), events
+                )
                 return
         deadline = cur.get("deadline")
         slot_row = sb.slots_of(events).get(str(cur["slot"])) or {}
         failed = slot_row.get("state") in (sb.SLOT_FAILED, sb.SLOT_CLOSED)
         if failed or (isinstance(deadline, (int, float)) and now >= deadline):
-            await self.call(root, sb.system, "check_settled", proposal=cur["proposal"],
-                            verification=cur["verification"], slot=cur["slot"],
-                            reason="checker failed" if failed else "check limit reached")
+            await self.call(
+                root,
+                sb.system,
+                "check_settled",
+                proposal=cur["proposal"],
+                verification=cur["verification"],
+                slot=cur["slot"],
+                reason="checker failed" if failed else "check limit reached",
+            )
             audit(root, "check_timeout", "ok", f"{cur['slot']}")
             await self._close_session(root, str(slot_row.get("session") or ""))
             await self.call(root, sb.transition, str(cur["slot"]), sb.SLOT_CLOSED)
             events = await self.events(root)
             if sb.checks_used(events) >= int(brief.get("max_checks", sb.DEFAULT_MAX_CHECKS)):
-                await self.call(root, sb.system, "unverified", proposal=cur["proposal"],
-                                verification=cur["verification"], result="unverified",
-                                reason="no checks left")
-                await self._wake_all(root, f"proposal {cur['proposal']} stands unverified", exempt=True)
+                await self.call(
+                    root,
+                    sb.system,
+                    "unverified",
+                    proposal=cur["proposal"],
+                    verification=cur["verification"],
+                    result="unverified",
+                    reason="no checks left",
+                )
+                await self._wake_all(
+                    root, f"proposal {cur['proposal']} stands unverified", exempt=True
+                )
                 await self.wake_facilitator(root, "no checks are left")
             else:
                 await self._open_checker(root, str(cur["proposal"]), int(cur["verification"]))
@@ -475,17 +516,32 @@ class SwarmRuntime:
     async def _check_result(
         self, root: str, cur: dict[str, Any], result: str, text: str, events: list[dict[str, Any]]
     ) -> None:
-        await self.call(root, sb.system, "check_result", proposal=cur["proposal"],
-                        verification=cur["verification"], slot=cur["slot"], result=result, text=text)
+        await self.call(
+            root,
+            sb.system,
+            "check_result",
+            proposal=cur["proposal"],
+            verification=cur["verification"],
+            slot=cur["slot"],
+            result=result,
+            text=text,
+        )
         audit(root, "check_result", "ok", f"{cur['proposal']} {result}")
         slot_row = sb.slots_of(events).get(str(cur["slot"])) or {}
         await self._close_session(root, str(slot_row.get("session") or ""))
         await self.call(root, sb.transition, str(cur["slot"]), sb.SLOT_CLOSED)
         if result == "pass":
-            await self.finish(root, sb.STATE_ACCEPTED, f"proposal {cur['proposal']} passed its check",
-                              proposal=str(cur["proposal"]), already=True)
+            await self.finish(
+                root,
+                sb.STATE_ACCEPTED,
+                f"proposal {cur['proposal']} passed its check",
+                proposal=str(cur["proposal"]),
+                already=True,
+            )
         else:
-            await self._wake_all(root, f"the check of proposal {cur['proposal']} ended: fail", exempt=True)
+            await self._wake_all(
+                root, f"the check of proposal {cur['proposal']} ended: fail", exempt=True
+            )
             await self.wake_facilitator(root, f"the check of proposal {cur['proposal']} failed")
 
     # ── dispatcher (5.3 step 4, 5.3a) ─────────────────────────────────────
@@ -516,7 +572,9 @@ class SwarmRuntime:
         self._retry_at[(root, sid)] = self.clock() + DISPATCH_RETRY_SECS
         if self.dispatch_refusals.get((root, sid)) != reason:
             self.dispatch_refusals[(root, sid)] = reason
-            await self.call(root, sb.transition, sid, sb.SLOT_PLANNED, expect=[sb.SLOT_PLANNED], reason=reason)
+            await self.call(
+                root, sb.transition, sid, sb.SLOT_PLANNED, expect=[sb.SLOT_PLANNED], reason=reason
+            )
             audit(root, "dispatch_refused", "denied", f"{sid}: {reason}")
 
     async def _dispatch(self, root: str, sid: str) -> None:
@@ -526,18 +584,24 @@ class SwarmRuntime:
         state = self.state
         fac = state.get_slot(root)
         if fac is None:
-            await self._refuse_dispatch(root, sid, "the facilitator's chat is closed; reopen it to continue")
+            await self._refuse_dispatch(
+                root, sid, "the facilitator's chat is closed; reopen it to continue"
+            )
             return
         backend, why = resolved_backend(state, fac)
         if backend is None or backend not in ACCEPTED_BACKENDS:
-            await self._refuse_dispatch(root, sid, why or f"backend {backend!r} is not Kiro CLI or KAS")
+            await self._refuse_dispatch(
+                root, sid, why or f"backend {backend!r} is not Kiro CLI or KAS"
+            )
             return
         try:
             probe = await asyncio.to_thread(backend_install.probe_backend, backend or "kiro")
             from kiro_crew import acp_failover_chain
 
             if not acp_failover_chain.can_start(probe):
-                await self._refuse_dispatch(root, sid, f"backend {backend or 'kiro'} cannot start; no failover")
+                await self._refuse_dispatch(
+                    root, sid, f"backend {backend or 'kiro'} cannot start; no failover"
+                )
                 return
         except Exception:
             logger.debug("swarm: backend probe failed for %s", backend, exc_info=True)
@@ -548,8 +612,14 @@ class SwarmRuntime:
         title = f"swarm {root[-6:]} {sid} attempt {row.get('attempts', 0) + 1}"
         async with self.lock(root):
             claimed = await self.call(
-                root, sb.transition, sid, sb.SLOT_DISPATCHING, expect=[sb.SLOT_PLANNED],
-                attempt=attempt, title=title, reason="",
+                root,
+                sb.transition,
+                sid,
+                sb.SLOT_DISPATCHING,
+                expect=[sb.SLOT_PLANNED],
+                attempt=attempt,
+                title=title,
+                reason="",
             )
         if claimed is None:
             return
@@ -562,7 +632,9 @@ class SwarmRuntime:
         if brief.get("memory", sb.MEMORY_NONE) == sb.MEMORY_NONE:
             from kiro_crew import session_context_scope
 
-            withheld = session_context_scope.withheld_from({"include_memory": False, "include_lessons": False})
+            withheld = session_context_scope.withheld_from(
+                {"include_memory": False, "include_lessons": False}
+            )
         try:
             await sc.prewarm_enabled_check()
             created = await sc.create_session(
@@ -575,18 +647,37 @@ class SwarmRuntime:
                 context_withheld=withheld,
             )
         except sc.SessionControlError as exc:
-            await self.call(root, sb.transition, sid, sb.SLOT_PLANNED, expect=[sb.SLOT_DISPATCHING],
-                            reason=f"{exc.code}: {exc.message}")
+            await self.call(
+                root,
+                sb.transition,
+                sid,
+                sb.SLOT_PLANNED,
+                expect=[sb.SLOT_DISPATCHING],
+                reason=f"{exc.code}: {exc.message}",
+            )
             self._retry_at[(root, sid)] = self.clock() + DISPATCH_RETRY_SECS
             audit(root, "dispatch_refused", "denied", f"{sid}: {exc.code}")
             return
         key = str((created or {}).get("target") or "")
         if not key:
-            await self.call(root, sb.transition, sid, sb.SLOT_PLANNED, expect=[sb.SLOT_DISPATCHING],
-                            reason="create_session returned no session")
+            await self.call(
+                root,
+                sb.transition,
+                sid,
+                sb.SLOT_PLANNED,
+                expect=[sb.SLOT_DISPATCHING],
+                reason="create_session returned no session",
+            )
             return
-        await self.call(root, sb.transition, sid, sb.SLOT_DISPATCHED, expect=[sb.SLOT_DISPATCHING],
-                        session=key, attempt=attempt)
+        await self.call(
+            root,
+            sb.transition,
+            sid,
+            sb.SLOT_DISPATCHED,
+            expect=[sb.SLOT_DISPATCHING],
+            session=key,
+            attempt=attempt,
+        )
         self.dispatch_refusals.pop((root, sid), None)
         audit(root, "dispatched", "ok", f"{sid} -> {key} by swarm dispatcher")
         rec = swarm_hold.record(root)
@@ -608,12 +699,18 @@ class SwarmRuntime:
             return
         brief = sb.brief_of(events) or {}
         if row.get("role") == sb.ROLE_CHECKER:
-            text = sb.checker_prompt(events, str(row.get("proposal") or (sb.open_check(events) or {}).get("proposal")),
-                                     sid, int(row.get("verification") or 1))
+            text = sb.checker_prompt(
+                events,
+                str(row.get("proposal") or (sb.open_check(events) or {}).get("proposal")),
+                sid,
+                int(row.get("verification") or 1),
+            )
         else:
             text = sb.member_prompt(brief, sid)
         async with self.lock(root):
-            moved = await self.call(root, sb.transition, sid, sb.SLOT_SEEDING, expect=[sb.SLOT_DISPATCHED])
+            moved = await self.call(
+                root, sb.transition, sid, sb.SLOT_SEEDING, expect=[sb.SLOT_DISPATCHED]
+            )
         if moved is None:
             return
         await self._deliver(root, key, text, seed=True)
@@ -636,17 +733,34 @@ class SwarmRuntime:
                 continue
             for sid, row in sb.slots_of(events).items():
                 if row["state"] == sb.SLOT_DISPATCHING:
-                    await self.call(root, sb.transition, sid, sb.SLOT_PLANNED,
-                                    interrupted={"attempt": row["attempt"], "title": row.get("title", "")},
-                                    reason="interrupted by a restart")
+                    await self.call(
+                        root,
+                        sb.transition,
+                        sid,
+                        sb.SLOT_PLANNED,
+                        interrupted={"attempt": row["attempt"], "title": row.get("title", "")},
+                        reason="interrupted by a restart",
+                    )
                     audit(root, "dispatch_interrupted", "ok", f"{sid} {row.get('title', '')}")
                 elif row["state"] == sb.SLOT_SEEDING:
                     await self._close_session(root, row["session"])
                     if row["replaced"]:
-                        await self.call(root, sb.transition, sid, sb.SLOT_FAILED, reason="seed interrupted; replacement used")
+                        await self.call(
+                            root,
+                            sb.transition,
+                            sid,
+                            sb.SLOT_FAILED,
+                            reason="seed interrupted; replacement used",
+                        )
                     else:
-                        await self.call(root, sb.transition, sid, sb.SLOT_PLANNED, replacement=True,
-                                        reason="seed interrupted by a restart")
+                        await self.call(
+                            root,
+                            sb.transition,
+                            sid,
+                            sb.SLOT_PLANNED,
+                            replacement=True,
+                            reason="seed interrupted by a restart",
+                        )
             # Boot debts: no valid snapshot survives a restart, so settle each with one wake.
             rec = swarm_hold.record(root)
             if rec and not rec.get("reasons"):
@@ -667,14 +781,28 @@ class SwarmRuntime:
             if self.state.get_slot(row["session"]) is not None:
                 continue
             if row["role"] == sb.ROLE_CHECKER:
-                await self.call(root, sb.transition, sid, sb.SLOT_FAILED, reason="checker session closed")
+                await self.call(
+                    root, sb.transition, sid, sb.SLOT_FAILED, reason="checker session closed"
+                )
                 continue
             if row["replaced"]:
-                await self.call(root, sb.transition, sid, sb.SLOT_FAILED, reason="session closed; replacement used")
+                await self.call(
+                    root,
+                    sb.transition,
+                    sid,
+                    sb.SLOT_FAILED,
+                    reason="session closed; replacement used",
+                )
             else:
                 await self.call(root, sb.transition, sid, sb.SLOT_FAILED, reason="session closed")
-                await self.call(root, sb.transition, sid, sb.SLOT_PLANNED, replacement=True,
-                                reason="replacing a closed session")
+                await self.call(
+                    root,
+                    sb.transition,
+                    sid,
+                    sb.SLOT_PLANNED,
+                    replacement=True,
+                    reason="replacing a closed session",
+                )
             audit(root, "member_failed", "ok", sid)
 
     async def recruit(self, root: str, recruit_seq: int, by: str) -> dict[str, Any]:
@@ -699,16 +827,31 @@ class SwarmRuntime:
                         in_flight=ledger.in_flight.values(),
                         reserve=ledger.reserve(),
                         running=running,
-                        allowance_unspent=max(0.0, float(start.get("allowance") or 0) - ledger.facilitator_spent_after),
+                        allowance_unspent=max(
+                            0.0, float(start.get("allowance") or 0) - ledger.facilitator_spent_after
+                        ),
                     ):
                         reason = "the budget admission rule refuses one more running turn"
             if reason:
-                await self.call(root, sb.system, "recruit_outcome", recruit=recruit_seq, outcome=f"refused: {reason}")
+                await self.call(
+                    root,
+                    sb.system,
+                    "recruit_outcome",
+                    recruit=recruit_seq,
+                    outcome=f"refused: {reason}",
+                )
                 audit(root, "recruit_refused", "denied", reason)
                 return {"ok": False, "reason": reason}
             sid = f"m{len(planned) + 1}"
             await self.call(root, sb.append, sb.plan_slot_event(sid, sb.ROLE_MEMBER, by))
-            await self.call(root, sb.system, "recruit_outcome", recruit=recruit_seq, outcome="added", added_slot=sid)
+            await self.call(
+                root,
+                sb.system,
+                "recruit_outcome",
+                recruit=recruit_seq,
+                outcome="added",
+                added_slot=sid,
+            )
         audit(root, "recruit_added", "ok", f"{sid} by {by}")
         return {"ok": True, "slot": sid}
 
@@ -717,7 +860,9 @@ class SwarmRuntime:
     def _queue_wake(self, key: str, reason: str, exempt: bool) -> None:
         self._wake_pending.setdefault(key, []).append((reason, exempt))
 
-    async def after_write(self, root: str, written: dict[str, Any], events: list[dict[str, Any]]) -> None:
+    async def after_write(
+        self, root: str, written: dict[str, Any], events: list[dict[str, Any]]
+    ) -> None:
         """Queue the wakes one board write causes; wake the facilitator on an ask."""
         slots = sb.slots_of(events)
         for sid, (why, exempt) in sb.wake_targets(events, written).items():
@@ -725,7 +870,10 @@ class SwarmRuntime:
             if key:
                 self._queue_wake(key, why, exempt)
         if written.get("kind") == "ask":
-            await self.wake_facilitator(root, f"member {written.get('who')} asks the person a question (#{written.get('seq')})")
+            await self.wake_facilitator(
+                root,
+                f"member {written.get('who')} asks the person a question (#{written.get('seq')})",
+            )
         await self._flush_wakes(root)
 
     async def _wake_all(self, root: str, reason: str, *, exempt: bool) -> None:
@@ -825,9 +973,17 @@ class SwarmRuntime:
             over = total - budget
             if over > ledger.over:
                 ledger.over = over
-                await self.call(root, sb.system, "spend", settled=ledger.settled,
-                                in_flight=sum(ledger.in_flight.values()), reserve=ledger.reserve(),
-                                margin=ledger.margin, rate=ledger.rate, over=over)
+                await self.call(
+                    root,
+                    sb.system,
+                    "spend",
+                    settled=ledger.settled,
+                    in_flight=sum(ledger.in_flight.values()),
+                    reserve=ledger.reserve(),
+                    margin=ledger.margin,
+                    rate=ledger.rate,
+                    over=over,
+                )
         if sb.run_state(events) == sb.STATE_BUDGET:
             await self._drain(root, running)
             return
@@ -841,7 +997,9 @@ class SwarmRuntime:
         ):
             await self.budget_reached(root)
 
-    async def _settle(self, root: str, events: list[dict[str, Any]], *, force: bool = False) -> None:
+    async def _settle(
+        self, root: str, events: list[dict[str, Any]], *, force: bool = False
+    ) -> None:
         ledger = self.budgets.get(root)
         if ledger is None:
             return
@@ -886,27 +1044,39 @@ class SwarmRuntime:
             limit = budget - allowance
             fac = by.get(root, 0.0)
             members = ledger.settled - fac
-            ledger.facilitator_spent_after = max(0.0, ledger.settled - limit) if members + fac > limit else 0.0
+            ledger.facilitator_spent_after = (
+                max(0.0, ledger.settled - limit) if members + fac > limit else 0.0
+            )
 
     async def budget_reached(self, root: str) -> None:
         async with self.lock(root):
             written = await self.call(
-                root, sb.system, "budget_reached",
+                root,
+                sb.system,
+                "budget_reached",
                 when=lambda ev: sb.run_state(ev) in (sb.STATE_RUNNING, sb.STATE_VERIFYING),
             )
         if written is None:
             return
         audit(root, "budget_reached", "ok")
         events = await self.events(root)
-        await asyncio.to_thread(swarm_hold.add_reason, root, swarm_hold.REASON_BUDGET, sb.member_sessions(events))
-        running = [k for k in sb.member_sessions(events) if (s := self.state.get_slot(k)) and getattr(s, "running", False)]
+        await asyncio.to_thread(
+            swarm_hold.add_reason, root, swarm_hold.REASON_BUDGET, sb.member_sessions(events)
+        )
+        running = [
+            k
+            for k in sb.member_sessions(events)
+            if (s := self.state.get_slot(k)) and getattr(s, "running", False)
+        ]
         await self._drain(root, running)
         await self._wake_all(root, "the run is budget reached", exempt=True)
-        await self.wake_facilitator(root, "the swarm reached its budget; the person can raise it on the Swarm panel")
+        await self.wake_facilitator(
+            root, "the swarm reached its budget; the person can raise it on the Swarm panel"
+        )
 
     async def _drain(self, root: str, keys: list[str]) -> None:
         """Stop every running member and checker turn; escalate after the grace."""
-        from kiro_crew.dashboard.chat_api.turn_stop import stop_slot_turn
+        from kiro_crew.dashboard.chat_handlers import stop_slot_turn
 
         now = self.clock()
         for key in keys:
@@ -933,9 +1103,19 @@ class SwarmRuntime:
         if current is None:
             return {"ok": False, "code": "no_budget", "reason": "this run has no budget"}
         if to <= current:
-            return {"ok": False, "code": "invalid_value", "reason": f"the new budget must exceed {current:g}"}
-        await self.call(root, sb.system, "budget_raised", to=float(to), who=sb.PERSON,
-                        when=lambda ev: sb.run_state(ev) in sb.LIVE_STATES)
+            return {
+                "ok": False,
+                "code": "invalid_value",
+                "reason": f"the new budget must exceed {current:g}",
+            }
+        await self.call(
+            root,
+            sb.system,
+            "budget_raised",
+            to=float(to),
+            who=sb.PERSON,
+            when=lambda ev: sb.run_state(ev) in sb.LIVE_STATES,
+        )
         await self._lift(root, swarm_hold.REASON_BUDGET)
         if root in self.budgets:
             self.budgets[root].over = 0.0
@@ -948,13 +1128,17 @@ class SwarmRuntime:
         events = await self.events(root)
         members = sb.member_sessions(events)
         await asyncio.to_thread(swarm_hold.add_reason, root, swarm_hold.REASON_PERSON, members)
-        running = [k for k in members if (s := self.state.get_slot(k)) and getattr(s, "running", False)]
+        running = [
+            k for k in members if (s := self.state.get_slot(k)) and getattr(s, "running", False)
+        ]
         for key in running:
             await asyncio.to_thread(swarm_hold.owe_turn, root, key)
         await self._drain(root, running)
         cur = sb.open_check(events)
         if cur and isinstance(cur.get("deadline"), (int, float)):
-            await self.call(root, sb.system, "check_suspend", left=max(0.0, cur["deadline"] - self.clock()))
+            await self.call(
+                root, sb.system, "check_suspend", left=max(0.0, cur["deadline"] - self.clock())
+            )
         audit(root, "pause", "ok")
 
     async def resume(self, root: str) -> None:
@@ -962,7 +1146,12 @@ class SwarmRuntime:
         events = await self.events(root)
         cur = sb.open_check(events)
         if cur and cur.get("suspended_left") is not None:
-            await self.call(root, sb.system, "check_resume", deadline=self.clock() + float(cur["suspended_left"]))
+            await self.call(
+                root,
+                sb.system,
+                "check_resume",
+                deadline=self.clock() + float(cur["suspended_left"]),
+            )
         audit(root, "resume", "ok")
 
     async def _lift(self, root: str, reason: str) -> None:
@@ -1002,11 +1191,19 @@ class SwarmRuntime:
 
     async def expire(self, root: str) -> None:
         events = await self.events(root)
-        await asyncio.to_thread(swarm_hold.add_reason, root, swarm_hold.REASON_EXPIRY, sb.member_sessions(events))
+        await asyncio.to_thread(
+            swarm_hold.add_reason, root, swarm_hold.REASON_EXPIRY, sb.member_sessions(events)
+        )
         await self.finish(root, sb.STATE_EXPIRED, "the time limit was reached")
 
     async def finish(
-        self, root: str, kind: str, reason: str, *, proposal: str | None = None, who: str = sb.KIRO_CREW,
+        self,
+        root: str,
+        kind: str,
+        reason: str,
+        *,
+        proposal: str | None = None,
+        who: str = sb.KIRO_CREW,
         already: bool = False,
     ) -> bool:
         """Write the terminal event once, end running turns, close members, wake the facilitator."""
@@ -1024,18 +1221,28 @@ class SwarmRuntime:
     async def _end_cleanup(self, root: str, events: list[dict[str, Any]]) -> None:
         rec = await asyncio.to_thread(swarm_hold.drop, root)
         if rec and (rec.get("owed") or rec.get("pending")):
-            await self.call(root, sb.system, "dropped",
-                            owed=[o.get("member") for o in rec.get("owed") or []],
-                            pending=list((rec.get("pending") or {}).keys()),
-                            reason="not continued: run ended",
-                            when=lambda ev: not any(e.get("kind") == "dropped" for e in ev))
+            await self.call(
+                root,
+                sb.system,
+                "dropped",
+                owed=[o.get("member") for o in rec.get("owed") or []],
+                pending=list((rec.get("pending") or {}).keys()),
+                reason="not continued: run ended",
+                when=lambda ev: not any(e.get("kind") == "dropped" for e in ev),
+            )
         keys = sb.member_sessions(events)
         await self._drain(root, keys)
         for row in sb.slots_of(events).values():
             if row["session"] and row["state"] in sb.BOUND_SLOT_STATES:
                 await self._close_session(root, row["session"])
-                await self.call(root, sb.transition, row["slot"], sb.SLOT_CLOSED,
-                                expect=list(sb.BOUND_SLOT_STATES), reason="run ended")
+                await self.call(
+                    root,
+                    sb.transition,
+                    row["slot"],
+                    sb.SLOT_CLOSED,
+                    expect=list(sb.BOUND_SLOT_STATES),
+                    reason="run ended",
+                )
         self.budgets.pop(root, None)
         for k in [k for k, r in self.index.items() if r == root]:
             self.index.pop(k, None)

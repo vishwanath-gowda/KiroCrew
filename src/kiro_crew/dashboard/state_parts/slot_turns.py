@@ -945,7 +945,11 @@ def enqueue_or_run_prompt(
     # whether the slot is idle or busy.
     if gateway_prompt_kind and gateway_prompt_kind not in GATEWAY_PROMPT_INJECT_KINDS:
         raise ValueError(f"unknown gateway prompt kind: {gateway_prompt_kind!r}")
-    if self.running or (crew_pause.holds_slot(self) or swarm_hold.holds_slot(self)) or (behind_waiting and self._queue):
+    if (
+        self.running
+        or (crew_pause.holds_slot(self) or swarm_hold.holds_slot(self))
+        or (behind_waiting and self._queue)
+    ):
         # circular import: session_control imports this module at module level.
         from kiro_crew.dashboard.chat_delivery import start_queue_persist
         from kiro_crew.dashboard.session_control import containment_meta

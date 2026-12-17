@@ -122,7 +122,7 @@ def _crew_paused(slot: "_ChatSlot") -> bool:
     """
     from kiro_crew import crew_pause, swarm_hold
 
-    return (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot))
+    return crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)
 
 
 def _crew_paused_response(slot: "_ChatSlot") -> web.Response:

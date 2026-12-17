@@ -72,7 +72,8 @@ def slot_is_swarm_root(slot: Any) -> bool:
         "agent": getattr(slot, "agent", ""),
         "agent_kind": getattr(slot, "agent_kind", ""),
         "mode": getattr(slot, "mode", ""),
-        "created_by": getattr(slot, "_created_by", "") or getattr(slot, "_saved_created_by", "")
+        "created_by": getattr(slot, "_created_by", "")
+        or getattr(slot, "_saved_created_by", "")
         or "",
         "app": getattr(slot, "_app", "") or "",
         "instance_id": getattr(slot, "instance_id", "") or "",

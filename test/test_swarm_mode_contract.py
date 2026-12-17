@@ -46,7 +46,9 @@ def test_conductor_own_child_agents_and_worker_grants_unchanged() -> None:
 
 def test_kirocrew_work_and_work_dispatch_gain_nothing() -> None:
     from kiro_crew import mcp_work_tool_list
-    from kiro_crew.mcp_dashboard_tool_list import _tool_definitions as dash_tools  # type: ignore[attr-defined]
+    from kiro_crew.mcp_dashboard_tool_list import (
+        _tool_definitions as dash_tools,  # type: ignore[attr-defined]
+    )
 
     names = {t["name"] for t in mcp_work_tool_list._list_tools()}
     assert not any(n.startswith("swarm_") for n in names)
@@ -106,7 +108,9 @@ def test_member_specs_are_the_exact_allowlists() -> None:
     opened = swarm_agents.member_config(True)
     assert {"fs_write", "execute_bash", "tool_search"} <= _tools(opened)
     assert "execute_bash" not in opened["allowedTools"] and "fs_write" not in opened["allowedTools"]
-    assert not any(k.startswith("kirocrew-") and k != "kirocrew-swarm-board" for k in opened["mcpServers"])
+    assert not any(
+        k.startswith("kirocrew-") and k != "kirocrew-swarm-board" for k in opened["mcpServers"]
+    )
     for spec in (read, opened):
         assert not any(t.startswith("@kirocrew-core") or t == "session" for t in spec["tools"])
         assert spec["managedToolPolicy"] == {"honourToolRefs": True}
@@ -121,7 +125,9 @@ def test_swarm_specs_are_owned_not_custom() -> None:
         assert not default_crew_servers.is_custom_agent(name, {"name": name})
 
 
-def test_swarm_install_failure_leaves_conductor_held_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_swarm_install_failure_leaves_conductor_held_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A failing swarm installer is logged in its own try and never folded into
     ``conductor_held`` (5.12): the source keeps it outside that expression."""
     import inspect
@@ -129,13 +135,26 @@ def test_swarm_install_failure_leaves_conductor_held_unchanged(monkeypatch: pyte
     from kiro_crew.agent_parts import spec_siblings
 
     src = inspect.getsource(spec_siblings)
-    block = src[src.index("swarm_agents.install_swarm_agents()") - 400 : src.index("swarm_agents.install_swarm_agents()") + 400]
-    assert "conductor_held" not in block.split("swarm_agents.install_swarm_agents()")[1].split("conductor_held = False")[0]
-    held_expr = src[src.index("conductor_held = (") : src.index(")", src.index("conductor_held = ("))]
+    block = src[
+        src.index("swarm_agents.install_swarm_agents()")
+        - 400 : src.index("swarm_agents.install_swarm_agents()")
+        + 400
+    ]
+    assert (
+        "conductor_held"
+        not in block.split("swarm_agents.install_swarm_agents()")[1].split(
+            "conductor_held = False"
+        )[0]
+    )
+    held_expr = src[
+        src.index("conductor_held = (") : src.index(")", src.index("conductor_held = ("))
+    ]
     assert "swarm" not in held_expr
 
 
-def test_swarm_lock_refusal_is_none_for_other_chats(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_swarm_lock_refusal_is_none_for_other_chats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from kiro_crew import swarm_board
     from kiro_crew.dashboard import swarm_switch
 

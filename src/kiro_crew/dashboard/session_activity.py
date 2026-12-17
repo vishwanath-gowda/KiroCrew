@@ -92,7 +92,10 @@ def session_activity(state: Any, slot: Any, *, slot_key: str = "") -> tuple[Sess
     if (
         bool(getattr(slot, "_pending_synthesis", False))
         and not stop_report_hold.holds(slot)
-        and not (getattr(slot, "key", "") and (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)))
+        and not (
+            getattr(slot, "key", "")
+            and (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot))
+        )
     ):
         _add(activity, "synthesis")
 

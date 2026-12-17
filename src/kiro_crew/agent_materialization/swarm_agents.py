@@ -113,11 +113,15 @@ def _person_servers() -> dict[str, Any]:
     try:
         servers = agent_mod.build_agent_config().get("mcpServers") or {}
     except Exception:
-        agent_mod.logger.debug("swarm installer: could not read the default agent's servers", exc_info=True)
+        agent_mod.logger.debug(
+            "swarm installer: could not read the default agent's servers", exc_info=True
+        )
         return {}
     if not isinstance(servers, dict):
         return {}
-    return {k: v for k, v in servers.items() if isinstance(k, str) and not k.startswith("kirocrew-")}
+    return {
+        k: v for k, v in servers.items() if isinstance(k, str) and not k.startswith("kirocrew-")
+    }
 
 
 def facilitator_config() -> dict[str, Any]:
@@ -145,7 +149,7 @@ def facilitator_config() -> dict[str, Any]:
 
 def member_config(open_tools: bool) -> dict[str, Any]:
     """A member spec (read-only or open), before the governance tail."""
-    name = (SWARM_MEMBER_OPEN_AGENT_FILENAME if open_tools else SWARM_MEMBER_READ_AGENT_FILENAME)
+    name = SWARM_MEMBER_OPEN_AGENT_FILENAME if open_tools else SWARM_MEMBER_READ_AGENT_FILENAME
     tools = list(MEMBER_READ_TOOLS)
     allowed = list(MEMBER_READ_ALLOWED)
     servers: dict[str, Any] = {BOARD_SERVER: _board_entry()}
@@ -159,7 +163,11 @@ def member_config(open_tools: bool) -> dict[str, Any]:
         "name": name.removesuffix(".json"),
         "description": (
             "Swarm member ("
-            + ("open: may write files and run commands under your approval rules" if open_tools else "read-only")
+            + (
+                "open: may write files and run commands under your approval rules"
+                if open_tools
+                else "read-only"
+            )
             + "). Opened only by Kiro Crew's swarm dispatcher."
         ),
         "model": _model(),
