@@ -1,0 +1,185 @@
+"""Swarm mode routes: the start gate, role checks and the brief (rfc 5.1, 5.3, 5.3a)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+
+from kiro_crew import swarm_board as sb
+from kiro_crew import swarm_hold
+from kiro_crew.dashboard import swarm_runtime as srt
+from kiro_crew.dashboard.handlers import swarm as routes
+
+ROOT = "dashboard_swarm_root"
+
+
+class _Slot:
+    def __init__(self, key: str, agent: str) -> None:
+        self.key = key
+        self.agent = agent
+        self.agent_kind = "template"
+        self.mode = ""
+        self.backend = ""
+        self.memory_mode = "persistent"
+        self.running = False
+        self._queue: list[Any] = []
+
+
+class _State:
+    def __init__(self) -> None:
+        self.slots = {ROOT: _Slot(ROOT, "kirocrew-swarm"), "dashboard_plain": _Slot("dashboard_plain", "kirocrew")}
+        self.sessions = None
+
+    def get_slot(self, key: str) -> Any:
+        return self.slots.get(key)
+
+    def push_slots_update(self) -> None:
+        pass
+
+
+@pytest.fixture
+def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setattr(sb, "swarms_root", lambda home=None: tmp_path / "swarms")
+    swarm_hold.set_home(tmp_path)
+    monkeypatch.setattr(routes.swarm_mode, "preview_on", lambda cfg=None: True)
+    monkeypatch.setattr(srt, "audit", lambda *a, **k: None)
+    srt.reset_for_tests()
+    state = _State()
+    rt = srt.get(state)
+    assert rt is not None
+    monkeypatch.setattr(rt, "start", lambda: None)
+    from kiro_crew.dashboard.handlers import crew_workers, work_ledger_caller
+
+    async def no_gate(request: Any, op: str) -> None:
+        return None
+
+    monkeypatch.setattr(crew_workers, "_gate", no_gate)
+    caller = {"key": ROOT}
+
+    async def caller_key(request: Any, op: str) -> tuple[str, None]:
+        return caller["key"], None
+
+    monkeypatch.setattr(work_ledger_caller, "_caller_key", caller_key)
+    application = web.Application()
+    application["state"] = state
+    yield {"app": application, "caller": caller, "rt": rt, "state": state}
+    srt.reset_for_tests()
+    swarm_hold.set_home(None)
+
+
+def _req(app: Any, method: str, path: str, body: dict[str, Any] | None = None, slot: str = ROOT) -> Any:
+    payload = json.dumps(body or {}).encode()
+    req = make_mocked_request(method, path, app=app, match_info={"slot": slot}, payload=None)
+
+    async def _json() -> Any:
+        return json.loads(payload)
+
+    req.json = _json  # type: ignore[method-assign]
+    return req
+
+
+def _call(handler: Any, req: Any) -> tuple[int, dict[str, Any]]:
+    resp = asyncio.run(handler(req))
+    return resp.status, json.loads(resp.body)
+
+
+def test_swarm_start_tool_only_records_a_proposed_brief(app: dict[str, Any]) -> None:
+    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/api/swarm/facilitator", {
+        "op": "start", "objective": "o", "done_when": "d", "style": "research", "style_reason": "checked"}))
+    assert status == 200 and body["state"] == "proposed"
+    ev = sb.read_events(ROOT)
+    assert sb.run_state(ev) == "proposed" and sb.slots_of(ev) == {}
+    assert sb.brief_of(ev)["style"] == "research"
+
+
+def test_non_swarm_caller_gets_not_a_swarm(app: dict[str, Any]) -> None:
+    app["caller"]["key"] = "dashboard_plain"
+    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/api/swarm/facilitator", {"op": "status"}))
+    assert status == 403 and body["code"] == "not_a_swarm"
+    status, body = _call(routes.api_swarm_member, _req(app["app"], "POST", "/api/swarm/member", {"op": "read"}))
+    assert status == 403 and body["code"] == "not_a_swarm"
+
+
+def test_member_verbs_refuse_the_facilitator_and_facilitator_verbs_refuse_a_member(app: dict[str, Any]) -> None:
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
+    sb.start(ROOT)
+    sb.transition(ROOT, "m1", sb.SLOT_DISPATCHING, attempt="a")
+    sb.transition(ROOT, "m1", sb.SLOT_DISPATCHED, session="dashboard_m1")
+    app["state"].slots["dashboard_m1"] = _Slot("dashboard_m1", "kirocrew-swarm-member-read")
+    status, body = _call(routes.api_swarm_member, _req(app["app"], "POST", "/api/swarm/member", {"op": "read"}))
+    assert status == 403  # the facilitator is not a member
+    app["caller"]["key"] = "dashboard_m1"
+    for op in ("start", "stop"):
+        status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/api/swarm/facilitator", {"op": op}))
+        assert status == 403 and body["code"] == "not_a_swarm"
+    status, body = _call(routes.api_swarm_member, _req(app["app"], "POST", "/api/swarm/member", {"op": "read"}))
+    assert status == 200 and body["you"] == "m1"
+
+
+def test_start_is_refused_while_not_enabled(app: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
+    monkeypatch.setattr(srt, "START_ENABLED", False)
+    status, body = _call(routes.api_chat_swarm_start, _req(app["app"], "POST", "/start"))
+    assert status == 409 and body["code"] == "start_not_enabled"
+    assert sb.run_state(sb.read_events(ROOT)) == "proposed"
+
+
+def test_start_with_session_control_off_creates_nothing(app: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.dashboard import session_control as sc
+
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
+    monkeypatch.setattr(srt, "START_ENABLED", True)
+
+    async def _noop() -> None:
+        return None
+
+    monkeypatch.setattr(sc, "prewarm_enabled_check", _noop)
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: False)
+    status, body = _call(routes.api_chat_swarm_start, _req(app["app"], "POST", "/start"))
+    assert status == 409 and body["code"] == "session_control_disabled"
+    assert sb.slots_of(sb.read_events(ROOT)) == {}
+
+
+def test_start_applies_the_edited_style_and_plans_members(app: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.dashboard import session_control as sc
+
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
+    monkeypatch.setattr(srt, "START_ENABLED", True)
+
+    async def _noop() -> None:
+        return None
+
+    async def _tick(root: str) -> None:
+        return None
+
+    monkeypatch.setattr(sc, "prewarm_enabled_check", _noop)
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    monkeypatch.setattr(srt, "backend_refusal", lambda state, slot: "")
+    monkeypatch.setattr(app["rt"], "tick_root", _tick)
+    monkeypatch.setattr(routes, "_allowance", lambda root: 1.0)
+    status, body = _call(routes.api_chat_swarm_start, _req(app["app"], "POST", "/start", {"brief": {"style": "research", "members_at_start": 2}}))
+    assert status == 200, body
+    ev = sb.read_events(ROOT)
+    assert sb.run_state(ev) == "running" and sb.brief_of(ev)["style"] == "research"
+    assert list(sb.slots_of(ev)) == ["m1", "m2"]
+
+
+def test_routes_refused_with_the_preview_off(app: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(routes.swarm_mode, "preview_on", lambda cfg=None: False)
+    status, body = _call(routes.api_chat_swarm, _req(app["app"], "GET", "/swarm"))
+    assert status == 404 and body["code"] == "preview_off"
+    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/api/swarm/facilitator", {"op": "status"}))
+    assert status == 404
+
+
+def test_research_add_member_is_refused_in_free_mode(app: dict[str, Any]) -> None:
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d", "budget_credits": 50}))
+    sb.start(ROOT)
+    status, body = _call(routes.api_chat_swarm_recruit, _req(app["app"], "POST", "/recruit", {"recruit": 1}))
+    assert status == 409 and body["code"] == "free_mode"

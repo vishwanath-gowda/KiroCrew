@@ -1,0 +1,184 @@
+"""Swarm mode's contract: classification, specs, Conductor mode unchanged (rfc 5.1, 5.10, 5.12)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from kiro_crew import crew_mode, swarm_mode
+
+
+def test_a_swarm_chat_is_not_a_conductor_mode_root() -> None:
+    assert not crew_mode.runs_crew_mode("kirocrew-swarm", "template")
+    assert "kirocrew-swarm" not in crew_mode.CONDUCTOR_TEMPLATES
+    assert "kirocrew-swarm" not in crew_mode.conductor_agents()
+    assert crew_mode.stamp_for_switch("kirocrew-swarm", "template") == ""
+    assert not crew_mode._row_is_root({"agent": "kirocrew-swarm", "agent_kind": "template"})
+    assert swarm_mode.runs_swarm_mode("kirocrew-swarm", "template")
+    assert swarm_mode.swarm_mode_stamp("kirocrew-swarm", "template") == "kirocrew-swarm"
+    assert not swarm_mode.runs_swarm_mode("kirocrew-swarm", "member")
+    assert swarm_mode.row_is_swarm_root({"agent": "kirocrew-swarm", "agent_kind": "template"})
+    assert not swarm_mode.row_is_swarm_root({"agent": "kirocrew-swarm", "created_by": "x"})
+
+
+def test_conductor_templates_are_unchanged() -> None:
+    assert crew_mode.CONDUCTOR_TEMPLATES == frozenset(
+        {
+            "kirocrew-conductor",
+            "kirocrew-pipeline-conductor",
+            "kirocrew-ledger-conductor",
+            "kirocrew-security-conductor",
+            "kirocrew-team-lead",
+        }
+    )
+
+
+def test_conductor_own_child_agents_and_worker_grants_unchanged() -> None:
+    from kiro_crew.agent_parts.spec_grants import _WORKER_WORK_GRANTS
+    from kiro_crew.dashboard.chat_turn import tool_approval
+
+    assert "kirocrew-swarm" not in tool_approval._CONDUCTOR_OWN_CHILD_AGENTS
+    assert not any("swarm" in g for g in _WORKER_WORK_GRANTS)
+
+
+def test_kirocrew_work_and_work_dispatch_gain_nothing() -> None:
+    from kiro_crew import mcp_work_tool_list
+    from kiro_crew.mcp_dashboard_tool_list import _tool_definitions as dash_tools  # type: ignore[attr-defined]
+
+    names = {t["name"] for t in mcp_work_tool_list._list_tools()}
+    assert not any(n.startswith("swarm_") for n in names)
+    dispatch = next(t for t in dash_tools() if t["name"] == "work_dispatch")
+    props = dispatch["inputSchema"]["properties"]
+    assert "include_memory" not in props and "include_lessons" not in props
+
+
+def test_swarm_server_is_opt_in_and_on_the_include_list() -> None:
+    from kiro_crew import agent, mcp_cleanup
+    from kiro_crew.dashboard.handlers.sessions_parts.tool_policy import INCLUDE_LIST_SERVERS
+
+    assert "kirocrew-swarm-board" in mcp_cleanup.OPT_IN_BIN_MCP_SERVERS
+    assert agent._MANAGED_MCP_SERVERS["kirocrew-swarm-board"]["opt_in"] is True
+    assert "kirocrew-swarm-board" in INCLUDE_LIST_SERVERS
+
+
+def _tools(cfg: dict[str, Any]) -> set[str]:
+    return set(cfg["tools"])
+
+
+def test_facilitator_spec_is_the_exact_allowlist() -> None:
+    from kiro_crew.agent_materialization import swarm_agents
+
+    cfg = swarm_agents.facilitator_config()
+    assert _tools(cfg) == {
+        "fs_read",
+        "web_fetch",
+        "@kirocrew-core/skill_search",
+        "@kirocrew-core/skill_fetch",
+        "@kirocrew-swarm-board/swarm_start",
+        "@kirocrew-swarm-board/swarm_status",
+        "@kirocrew-swarm-board/swarm_stop",
+    }
+    assert "@kirocrew-swarm-board/swarm_stop" not in cfg["allowedTools"]
+    assert cfg["managedToolPolicy"] == {"honourToolRefs": True}
+    assert set(cfg["mcpServers"]) == {"kirocrew-core", "kirocrew-swarm-board"}
+    for banned in ("execute_bash", "fs_write", "session", "@kirocrew-core", "@kirocrew-dashboard"):
+        assert banned not in cfg["tools"]
+
+
+def test_member_specs_are_the_exact_allowlists() -> None:
+    from kiro_crew.agent_materialization import swarm_agents
+
+    read = swarm_agents.member_config(False)
+    assert _tools(read) == {
+        "fs_read",
+        "grep",
+        "glob",
+        "web_fetch",
+        "web_search",
+        "@kirocrew-swarm-board/swarm_read",
+        "@kirocrew-swarm-board/swarm_post",
+    }
+    assert set(read["allowedTools"]) == _tools(read)
+    assert set(read["mcpServers"]) == {"kirocrew-swarm-board"}
+    opened = swarm_agents.member_config(True)
+    assert {"fs_write", "execute_bash", "tool_search"} <= _tools(opened)
+    assert "execute_bash" not in opened["allowedTools"] and "fs_write" not in opened["allowedTools"]
+    assert not any(k.startswith("kirocrew-") and k != "kirocrew-swarm-board" for k in opened["mcpServers"])
+    for spec in (read, opened):
+        assert not any(t.startswith("@kirocrew-core") or t == "session" for t in spec["tools"])
+        assert spec["managedToolPolicy"] == {"honourToolRefs": True}
+
+
+def test_swarm_specs_are_owned_not_custom() -> None:
+    from kiro_crew import agent_files
+    from kiro_crew.acp import default_crew_servers
+
+    for name in ("kirocrew-swarm", "kirocrew-swarm-member-read", "kirocrew-swarm-member-open"):
+        assert f"{name}.json" in agent_files.OWNED_KIRO_AGENT_FILES
+        assert not default_crew_servers.is_custom_agent(name, {"name": name})
+
+
+def test_swarm_install_failure_leaves_conductor_held_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failing swarm installer is logged in its own try and never folded into
+    ``conductor_held`` (5.12): the source keeps it outside that expression."""
+    import inspect
+
+    from kiro_crew.agent_parts import spec_siblings
+
+    src = inspect.getsource(spec_siblings)
+    block = src[src.index("swarm_agents.install_swarm_agents()") - 400 : src.index("swarm_agents.install_swarm_agents()") + 400]
+    assert "conductor_held" not in block.split("swarm_agents.install_swarm_agents()")[1].split("conductor_held = False")[0]
+    held_expr = src[src.index("conductor_held = (") : src.index(")", src.index("conductor_held = ("))]
+    assert "swarm" not in held_expr
+
+
+def test_swarm_lock_refusal_is_none_for_other_chats(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew import swarm_board
+    from kiro_crew.dashboard import swarm_switch
+
+    monkeypatch.setattr(swarm_board, "swarms_root", lambda home=None: tmp_path)
+
+    class _S:
+        key = "k"
+        agent = "kirocrew"
+        agent_kind = "template"
+        mode = ""
+        messages = [{"role": "user"}]
+
+    assert swarm_switch._swarm_mode_lock_refusal(_S(), "kirocrew-conductor", "template") is None
+    swarm_slot = _S()
+    swarm_slot.agent = "kirocrew-swarm"
+    swarm_slot.messages = []
+    # Before the first message and with no board: may turn off again.
+    assert swarm_switch._swarm_mode_lock_refusal(swarm_slot, "kirocrew", "template") is None
+    # A first message lands during resolution (the transcript reads a user row).
+    refused = swarm_switch._swarm_mode_lock_refusal(swarm_slot, "kirocrew", "template", True)
+    assert refused is not None and json.loads(refused.body)["code"] == "swarm_mode_locked"
+
+
+def test_swarm_inject_kind_is_added_and_others_unchanged() -> None:
+    from kiro_crew.dashboard.chat_utils_injected_rows import GATEWAY_PROMPT_INJECT_KINDS
+
+    assert GATEWAY_PROMPT_INJECT_KINDS == {
+        "workflow_followup": "workflow",
+        "heartbeat_prompt": "heartbeat",
+        "swarm_prompt": "swarm",
+    }
+
+
+def test_swarm_preview_is_in_the_flag_list() -> None:
+    from kiro_crew.config.sections_dashboard import FEATURE_PREVIEW_FLAGS
+
+    assert "swarm_mode" in FEATURE_PREVIEW_FLAGS
+
+
+def test_brief_naming_a_bot_or_one_member_is_refused() -> None:
+    from kiro_crew import swarm_board as sb
+
+    with pytest.raises(sb.SwarmError):
+        sb.parse_brief({"objective": "o", "done_when": "d", "bots": ["x"]})
+    with pytest.raises(sb.SwarmError):
+        sb.parse_brief({"objective": "o", "done_when": "d", "members_at_start": 1})

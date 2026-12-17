@@ -643,14 +643,6 @@ def finding_versions(events: Iterable[dict[str, Any]]) -> dict[str, int]:
     return out
 
 
-def _failed_slots(events: Iterable[dict[str, Any]]) -> set[str]:
-    return {
-        sid
-        for sid, r in slots_of(events).items()
-        if r["state"] in (SLOT_FAILED, SLOT_CLOSED) or r["replaced"] and not r["session"]
-    }
-
-
 def evaluate_proposals(
     events: list[dict[str, Any]], now: float
 ) -> dict[str, dict[str, Any]]:
@@ -663,11 +655,9 @@ def evaluate_proposals(
     quiet = int(brief.get("quiet_secs", DEFAULT_QUIET_SECS))
     newest = finding_versions(events)
     slots = slots_of(events)
-    failed = {
-        sid
-        for sid, r in slots.items()
-        if r["state"] in (SLOT_FAILED, SLOT_CLOSED)
-    }
+    # Only a failed member leaves the denominator; a member Kiro Crew closed at the
+    # end of the run keeps its vote, so the record shows the outcome it reached.
+    failed = {sid for sid, r in slots.items() if r["state"] == SLOT_FAILED}
     out: dict[str, dict[str, Any]] = {}
     for ev in events:
         kind = ev.get("kind")

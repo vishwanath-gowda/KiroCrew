@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 ACCEPTED_BACKENDS: Final[frozenset[str]] = frozenset({"", "kas"})
 #: Start is refused in delivery steps before the budget gate and member specs land
 #: (5.10a). Flipped on once their tests passed (see the implementation plan).
-START_ENABLED: bool = False
+START_ENABLED: bool = True
 TICK_SECS: Final[float] = 1.0
 SETTLE_EVERY_SECS: Final[float] = 10.0
 WAKE_MIN_GAP_SECS: Final[float] = 60.0
@@ -90,6 +90,31 @@ def audit(root: str, action: str, outcome: str = "ok", detail: str = "") -> None
         logger.debug("swarm audit %s failed", action, exc_info=True)
 
 
+def provider_for(state: Any, slot: Any) -> Any:
+    """The live provider of *slot*, by its effective session key, else its slot key."""
+    sessions = getattr(state, "sessions", None)
+    if sessions is None or slot is None:
+        return None
+    keys: list[str] = []
+    try:
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        keys.append(effective_session_key(slot))
+    except Exception:
+        pass
+    keys.append(getattr(slot, "key", ""))
+    for key in keys:
+        if not key:
+            continue
+        try:
+            provider = sessions.get_provider(key)
+        except Exception:
+            provider = None
+        if provider is not None:
+            return provider
+    return None
+
+
 def resolved_backend(state: Any, slot: Any) -> tuple[str | None, str]:
     """The slot's resolved runtime backend and a refusal reason (5.1).
 
@@ -100,19 +125,7 @@ def resolved_backend(state: Any, slot: Any) -> tuple[str | None, str]:
     """
     from kiro_crew.agent_sdk.backends import backend_from_stored, resolve_selected_backend
 
-    key = ""
-    try:
-        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-
-        key = effective_session_key(slot)
-    except Exception:
-        key = getattr(slot, "key", "")
-    sessions = getattr(state, "sessions", None)
-    provider = None
-    try:
-        provider = sessions.get_provider(key) if sessions is not None and key else None
-    except Exception:
-        provider = None
+    provider = provider_for(state, slot)
     if provider is not None:
         caps = getattr(provider, "capabilities", None)
         backend = getattr(caps, "backend", None)
@@ -228,9 +241,11 @@ class SwarmRuntime:
             await asyncio.sleep(TICK_SECS)
 
     def lock(self, root: str) -> asyncio.Lock:
-        lk = self._locks.get(root)
+        """*root*'s in-process write lock, one per event loop (the file lock spans processes)."""
+        key = f"{root}@{id(asyncio.get_running_loop())}"
+        lk = self._locks.get(key)
         if lk is None:
-            lk = self._locks[root] = asyncio.Lock()
+            lk = self._locks[key] = asyncio.Lock()
         return lk
 
     def track(self, root: str) -> None:
@@ -781,12 +796,7 @@ class SwarmRuntime:
         slot = self.state.get_slot(key)
         if slot is None or not getattr(slot, "running", False):
             return None
-        try:
-            from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-
-            provider = self.state.sessions.get_provider(effective_session_key(slot))
-        except Exception:
-            return None
+        provider = provider_for(self.state, slot)
         stats = getattr(getattr(provider, "_client", provider), "last_prompt_stats", None)
         credits = getattr(stats, "credits", None)
         return float(credits) if isinstance(credits, (int, float)) else 0.0
