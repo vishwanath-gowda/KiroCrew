@@ -1,3 +1,4 @@
+import { setSwarmCatalog } from '../lib/swarmMode'
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
@@ -198,6 +199,7 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
       // lib/crewMode (the Crew Mode switch, the picker filter) sees this catalog's
       // conductor on the same render as its rows.
       setCrewModeCatalog(d.crew_mode_agent, d.conductor_agents, d.default_agent)
+      setSwarmCatalog(d.swarm_agents, d.swarm_agent)
       setCrewCatalogKey(crewCatalogIdentity(d.crew_mode_agent, d.conductor_agents))
       // Every `refresh` frame and every session switch refetches the catalog,
       // and the reply is almost always the roster already held. Keeping the

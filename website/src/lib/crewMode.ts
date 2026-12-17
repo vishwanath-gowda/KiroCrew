@@ -18,6 +18,7 @@
  *  `crewModeRoot` / `crewRootOf`. Off, this module answers as it does for a
  *  gateway without conductor mode, and the stamps read as absent.
  */
+import { isSwarmAgent } from './swarmMode'
 import { previewFlagsLocked } from '../utils/previewFlags'
 import { featurePreviewLockKnown } from '../utils/editionLocks'
 import { tabStatus } from './sessionTabs'
@@ -305,7 +306,9 @@ export function conductorDefaultPicker(slot: {
  *  the keyboard cycle (`agentCycleTarget`) skips conductors on its own. On a
  *  gateway without Crew Mode no template is a conductor, so every row passes. */
 export function withoutConductors<T extends ConductorFilterRow>(choices: T[]): T[] {
-  return choices.filter(c => (c.selection_kind === 'member' && !rosterCopyOfTemplate(c)) || !isConductorAgent(c.name))
+  // Swarm mode's own agents are left out too (additive: `swarm_agents` names agents
+  // that are new, so no row a picker shows today is dropped).
+  return choices.filter(c => (c.selection_kind === 'member' && !rosterCopyOfTemplate(c)) || (!isConductorAgent(c.name) && !isSwarmAgent(c.name)))
 }
 
 /** Every surface that can show a session's pending tool approval. Listed so one

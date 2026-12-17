@@ -509,6 +509,10 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
         crew_mode_agent?: string
         /** Every conductor template; a normal chat's picker leaves these out. */
         conductor_agents?: string[]
+        /** Swarm mode's facilitator and member specs; a normal chat's picker leaves these out too. */
+        swarm_agents?: string[]
+        /** The facilitator the Swarm chip switches to; empty while the swarm_mode preview is off. */
+        swarm_agent?: string
       }>,
     /** `extra` carries per-request headers (a guided create's `X-Guide-*`);
      *  it rides THIS request only, never the shared transport. */

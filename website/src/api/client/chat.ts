@@ -6,6 +6,7 @@
  */
 
 import type { ChatMessage, ChatSlot, ChatSlotDetailResponse, CrewPause, CrewTimeline, CrewWorker, CrewWorkerRecap, SideSnapshot } from '../../types'
+import type { SwarmBoard } from '../../types/swarm'
 import type { SessionSummary } from '../../types/sessionSummary'
 import type { DynamicDashboardCard } from '../../types/dynamicDashboard'
 import { getStoredConsent } from '../../utils/themeConsent'
@@ -355,6 +356,13 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     /** Resume all: continue exactly what the pause stopped (`POST .../crew-workers/resume`). */
     crewResume: (root: string): Promise<{ ok: boolean; paused: boolean; resumed: Record<string, string>; failed?: string[] }> =>
       post('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/resume').then(j),
+    /** Swarm mode's board for a Swarm mode chat (`GET .../swarm`, rfc-swarm-mode.md 5.11). */
+    swarmBoard: (root: string): Promise<SwarmBoard> =>
+      fetch('/api/chat/slots/' + encodeURIComponent(root) + '/swarm').then(j),
+    /** One Swarm panel action: start (optionally with an edited brief), stop, pause,
+     *  resume, budget (`{ to }`) or recruit (`{ recruit }`, research mode's Add member). */
+    swarmAction: (root: string, action: 'start' | 'stop' | 'pause' | 'resume' | 'budget' | 'recruit', body: object = {}): Promise<Record<string, unknown>> =>
+      post('/api/chat/slots/' + encodeURIComponent(root) + '/swarm/' + action, body).then(j),
     /** Write a note chip's label into *slot* as the person's note, starting no turn
      *  (`POST .../note` with `optionAction: "note"`, which marks the row as a chip pick). */
     postOptionNote: (slot: string, label: string): Promise<{ ok: boolean; appended: boolean; visibleDeferred: boolean }> =>

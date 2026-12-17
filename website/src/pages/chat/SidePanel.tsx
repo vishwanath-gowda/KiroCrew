@@ -31,6 +31,8 @@ const RemoteFilesPanel = lazyRetry(() => import('./RemoteFilesPanel'), {
   askAgent: false,
 })
 import { CrewWorkersTab } from './command-center/CrewWorkerList'
+import SwarmPanel from './command-center/SwarmPanel'
+import { isSwarmRoot } from '../../lib/swarmMode'
 import FilesHomePanel from './FilesHomePanel'
 import { slotEnvironmentQueryKey, useSlotEnvironmentPlacement } from '../../components/sessionEnvironmentHooks'
 import { disposeTerminalSession, useDeleteTerminalSession } from '../../components/terminalSessions'
@@ -477,6 +479,10 @@ export default function SidePanel({
     return !!row && !row.messages && !row.crew_root
   })
   useEffect(() => { if (crewMode && slot) offerPanelView(slot, 'workers') }, [crewMode, slot])
+  // Swarm mode (rfc-swarm-mode.md 5.1): a Swarm mode root's Board tab is its Swarm
+  // panel; one added branch, false for every other chat.
+  const swarmRoot = useAppSelector(st => isSwarmRoot(slot ? st.dashboard.slots.find(r => r.key === slot) : undefined))
+  useEffect(() => { if (swarmRoot && slot) offerPanelView(slot, 'workers') }, [swarmRoot, slot])
   const { pinnedViews, summaryPinned } = usePinnedViews({
     tabsCtl, slot, panelHidden: !!panelHidden, pinSummary,
     summaryOn: summaryMeta ? summaryMeta.enabled === true : undefined, summaryWithheld: !!hiddenViews?.has('summary'),
@@ -1279,6 +1285,15 @@ export default function SidePanel({
           // A Crew Mode root's workers, for the root and for each worker on screen.
           if (t.kind === 'workers') {
             if (!isActive) return null
+            if (swarmRoot && slot) {
+              return (
+                <div key={`${t.id}:${slot}`} className="absolute inset-0">
+                  <ErrorBoundary scope="swarm-panel" fallback={<ErrorNotice className="m-3" message={i18nT('components.swarmMode.panel_error')} askAgent />}>
+                    <SwarmPanel root={slot} />
+                  </ErrorBoundary>
+                </div>
+              )
+            }
             return (
               <div key={`${t.id}:${slot}`} className="absolute inset-0">
                 <ErrorBoundary scope="crew-workers" fallback={<ErrorNotice className="m-3" message={i18nT('commandCenter.workers_error')} askAgent />}>

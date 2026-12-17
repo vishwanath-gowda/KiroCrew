@@ -3193,6 +3193,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.swarm-mode",
+    "label": "Swarm mode",
+    "labelKey": "pages.developer.featurePreviewsTab.swarm_mode",
+    "hint": "A second chat mode beside Conductor mode: a facilitator helps you write a brief, and after you press Start a group of identical members works the objective through a shared board. Turning this off stops every running swarm.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.usage-limit-windows",
     "label": "Usage limit windows",
     "labelKey": "pages.developer.featurePreviewsTab.usage_limit_windows",

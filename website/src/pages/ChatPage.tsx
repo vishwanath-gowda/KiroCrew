@@ -33,6 +33,8 @@ import { useActiveSlotState } from './chat/page/activeSlotState'
 import { useComposerDraftState, ComposerDraftSync, useComposerIntakeRefs, useMainComposerHandoff, useComposerVoiceHost } from './chat/page/composerHost'
 import { useModelPickerModels, useNewSessionPicks, useSessionChoices, useSlotSelectionCapabilitiesQuery } from './chat/page/sessionPicks'
 import { useCrewModeSwitch } from './chat/page/crewModeSwitch'
+import { useSwarmModeSwitch } from './chat/page/swarmModeSwitch'
+import { SwarmModeChip } from '../components/SwarmModeChip'
 import ConductorModeEffect from '../components/crew/ConductorModeEffect'
 import { crewModeRoot, crewRootOf, mateRootOf, showsAsCrewMode } from '../lib/crewMode'
 import { useCrewMode } from '../hooks/usePreviewFlag'
@@ -733,6 +735,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // The first-entry Board waits while a split is open, as for the config read: a pane's own switch
   // opens none, so the pane that holds this session gets its Board once the split closes.
   const { crewModeEligible, crewModeOn, crewModeChosen, crewModeLeaving, crewModeSwitching, turnOnCrewMode, crewModeMidChat, turnOffCrewMode, leaveCrewModeTo, openTaskBoard } = useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, switchAgent, openView: tabsCtl.openView, autoOpenBoard: splitMode && splitFeatureEnabled ? undefined : autoOpenConductorBoard })
+  // Swarm mode's own switch (rfc-swarm-mode.md 5.1), beside Conductor mode's.
+  const { swarmOffered, swarmOn, swarmBusy, turnOnSwarm, turnOffSwarm } = useSwarmModeSwitch({ currentSlot, defaultAgent, hasUserMessage, switchAgent, openView: tabsCtl.openView })
   // A conductor mode root that may still leave its conductor lists the agent
   // templates only: the gateway refuses a Bot there (`crew_mode_locked`).
   const pickerAgents = leaveCrewModeTo ? filteredAgents.filter(a => a.selection_kind !== 'member') : filteredAgents
@@ -1179,6 +1183,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     mobileNewSessionInFlightRef, setMobileNewSessionBusy, setSidebarPinned, sidebarPinned, railWidth, winW, effectiveSidebarWidth, mobileSessions, openSidebar, closeSidebar, previewExpanded,
     sidebarOpen, flyout, memorySwitch: { store: boundStore, composerSlotRef, inputRef, pendingFilesRef, pasteBlocksRef, pendingSessionsRef, drafts, fileDrafts, pasteDrafts, sessionRefDrafts, pickedFileTokens, saveDrafts, setActionError, composerMountedRef, lockRef: memorySwitchingRef },
   })
+  const swarmChip = (swarmOffered || swarmOn) && !slotLoading && !crewModeChosen && (showComposerMemoryChip || swarmOn) && !hasUserMessage
+    ? <SwarmModeChip pressed={swarmOn} onTurnOn={() => { void turnOnSwarm() }} onTurnOff={() => { void turnOffSwarm() }} disabled={swarmBusy || memorySwitching} />
+    : undefined
 
   // "Keep this chat" on an incognito/temporary session (human-initiated only).
   const { promote, promoting, promoteConfirmDialog } = usePromoteSlot({
@@ -1407,6 +1414,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               crewModeOffered={crewModeEligible && !crewModeChosen && !slotLoading && showComposerMemoryChip} turnOnCrewMode={turnOnCrewMode}
               crewModeMidChatOffered={crewModeMidChat && !slotLoading && !showComposerMemoryChip}
               crewChipPressed={crewChipPressed}
+              swarmChip={swarmChip}
               // Hidden while turning on, and on a chat the gateway conducts with (a
               // root or a crew member). A chat another session opened onto a
               // conductor outside any crew keeps its picker: nothing locks it (#39260),

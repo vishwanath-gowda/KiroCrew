@@ -1,5 +1,5 @@
 import type { NavigateFunction } from 'react-router-dom'
-import { useId, useMemo, useState, type RefObject, type Dispatch, type SetStateAction, type MutableRefObject } from 'react'
+import { useId, useMemo, useState, type RefObject, type Dispatch, type SetStateAction, type MutableRefObject, type ReactNode } from 'react'
 import { OverlayPortal } from '../../../components/overlayRoot'
 import { CrewModeComposerChip } from '../../../components/crew/CrewModeMarks'
 import { CREW_STEER_MAX_CHARS, crewApprovalDecidableHere, crewModeRoot } from '../../../lib/crewMode'
@@ -346,6 +346,9 @@ interface ComposerDockViewProps {
    *  with the chip pressed (a toggle), the memory chip is held, and the agent
    *  slot shows nothing. */
   crewChipPressed?: boolean
+  /** Swarm mode's chip (rfc-swarm-mode.md 5.1), built by the page and shown in the
+   *  chip row beside the Conductor mode chip; absent where Swarm mode is not offered. */
+  swarmChip?: ReactNode
   /** The gateway refuses any agent switch of this chat (a conductor mode chat with
    *  a message, `crew_mode_locked`) in a build without conductor mode (LTS): no
    *  agent picker, and no conductor mode mark either. */
@@ -380,7 +383,7 @@ export default function ComposerDockView({
   effortSupported, effortAutoNote = false, ultracode, fastMode, fastUnavailable, autoMode, approveForMe, modelMarker, pinModelToAgentMut, projectBranch, projectGit, projectGitError, shownModel, cardOwnsRecovery, resumeAfterSignIn, continuable, continuing, handleContinue, interrupted, dockGutter, dockRef,
   endQuoteFlight, flyingQuote, inputAreaRef, isAtBottom, nextPrompt, answerQuestionCard, handleCancelQueued, handleCancelAllQueued, handleEditQueued, handleEditOpenQueued, handleInterruptQueued, handleReorderQueued, keepQuestionAnswer, queuedMessages,
   queuePendingIds, steer, stopTurn, systemDeliveryCount, handleEditLastRequest, composerOptimizing, handleOptimizingChange, memorySwitching, showComposerMemoryChip, switchMemoryMode, composerAbove, typingLock, composerPresence,
-  composerSessionControls, crewModeOffered, crewModeMidChatOffered = false, turnOnCrewMode, turnOffCrewMode, crewModeSwitching = null, agentPickerHidden = false, agentPickerKept = false, crewChipPressed = false, agentSwitchLocked = false, steerWorker, steerWorkerRoot = '',
+  composerSessionControls, crewModeOffered, crewModeMidChatOffered = false, turnOnCrewMode, turnOffCrewMode, crewModeSwitching = null, agentPickerHidden = false, agentPickerKept = false, crewChipPressed = false, swarmChip, agentSwitchLocked = false, steerWorker, steerWorkerRoot = '',
 }: ComposerDockViewProps) {
   // A chat on a Session Environment runs in its workspace; see ChatPane.
   const runsHere = useSlotRunsHere(currentSlot && currentSlot.executor !== 'remote' ? currentSlot.key : null)
@@ -599,7 +602,7 @@ export default function ComposerDockView({
                   />
                 </div>
               )}
-              {(showComposerMemoryChip || crewChipPressed) && (
+              {(showComposerMemoryChip || crewChipPressed || !!swarmChip) && (
                 // No backdrop: the chip is glass and whatever scrolls under it is meant to show.
                 // `w-fit`, not a full-width flex row: the box is a `dock-inert` child, so
                 // it catches input, and it should be no wider than the chips it holds.
@@ -618,6 +621,7 @@ export default function ComposerDockView({
                     // mount or on a session switch; pressed, it stays where it is.
                     <CrewModeChip onTurnOn={turnOnCrewMode} pressed={crewChipPressed} onTurnOff={turnOffCrewMode} busy={crewModeBusy} disabled={memorySwitching || !!crewModeSwitching} describedBy={crewModeNote ? crewModeNoteId : undefined} />
                   )}
+                  {swarmChip}
                   {crewModeNote && (
                     <span id={crewModeNoteId} data-testid="crew-mode-note" className="text-[12px] text-muted text-center">
                       {crewModeNote}

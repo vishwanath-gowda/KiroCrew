@@ -2148,6 +2148,14 @@
       "guidable": true
     },
     {
+      "id": "developer.swarm-mode",
+      "label": "Swarm mode",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.swarm-mode",
+      "hint": "A second chat mode beside Conductor mode: a facilitator helps you write a brief, and after you press Start a group of identical members works the objective through a shared board. Turning this off stops every running swarm.",
+      "guidable": true
+    },
+    {
       "id": "developer.usage-limit-windows",
       "label": "Usage limit windows",
       "tab": "developer",
