@@ -55,12 +55,17 @@ export default defineConfig({
   // with two storage states for two DIFFERENT verified principals, which the
   // shared-gateway run cannot provide. A harness that builds them opts the specs
   // back in with PLAYWRIGHT_RUN_SHARED_CREW=1.
+  //
+  // @swarm-mode tags swarm-mode.spec.ts: it needs a gateway with the swarm_mode
+  // Feature Preview and session control on, and its data home in SWARM_E2E_HOME
+  // (SWARM-MODE-RUN.md). PLAYWRIGHT_RUN_SWARM_MODE=1 opts it in.
   grepInvert: new RegExp(
     [
       '@needs-live-agent',
       ...(process.env.PLAYWRIGHT_RUN_AGENT_SPECS ? [] : ['@needs-agent']),
       ...(process.env.PLAYWRIGHT_RUN_MEMORY_EVIDENCE ? [] : ['@memory-evidence']),
       ...(process.env.PLAYWRIGHT_RUN_SHARED_CREW ? [] : ['@shared-crew']),
+      ...(process.env.PLAYWRIGHT_RUN_SWARM_MODE ? [] : ['@swarm-mode']),
     ].join('|'),
   ),
   use: {
