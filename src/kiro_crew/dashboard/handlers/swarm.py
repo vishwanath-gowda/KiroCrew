@@ -14,6 +14,10 @@ The Swarm panel's, owner-only with no app caller (``crew_workers._gate``):
 * ``POST .../swarm/start`` -- the start gate (a person's press; YOLO and Trust all
   answer tool approvals, not this route).
 * ``POST .../swarm/stop``, ``/pause``, ``/resume``, ``/budget``, ``/recruit``.
+* ``POST .../swarm/post`` -- the person's post in a board thread (or a new one).
+
+A chat runs one swarm at a time and any number in turn; ``GET ...?run=N`` reads
+an earlier run, and every view lists the chat's runs (``runs``).
 
 Every route is refused while the ``swarm_mode`` Feature Preview is off.
 """
@@ -85,11 +89,62 @@ async def _body(request: web.Request) -> dict[str, Any] | web.Response:
     return raw
 
 
+#: ``{(root, run): ((size, mtime_ns), summary)}``: one line per run for the Runs list.
+_RUN_SUMMARIES: dict[tuple[str, int], tuple[tuple[int, int], dict[str, Any]]] = {}
+
+
+def _run_summary(root: str, run: int) -> dict[str, Any]:
+    path = sb.events_path(root, None, run)
+    try:
+        st = path.stat()
+        sig = (st.st_size, st.st_mtime_ns)
+    except FileNotFoundError:
+        return {"run": run, "state": ""}
+    held = _RUN_SUMMARIES.get((root, run))
+    if held is not None and held[0] == sig:
+        return held[1]
+    try:
+        events = sb.read_events(root, None, run)
+    except sb.SwarmError:
+        return {"run": run, "state": "board_corrupt"}
+    view = sb.board_view(events, 0.0)
+    out = {
+        "run": run,
+        "state": sb.run_state(events),
+        "objective": (view.get("brief") or {}).get("objective", ""),
+        "started_at": view.get("started_at"),
+        "outcome": view.get("outcome") or {},
+        "spend": (view.get("spend") or {}).get("settled"),
+    }
+    _RUN_SUMMARIES[(root, run)] = (sig, out)
+    return out
+
+
+def _runs(root: str) -> list[dict[str, Any]]:
+    """Every run of *root*'s chat, oldest first."""
+    return [_run_summary(root, n) for n in sb.run_numbers(root)]
+
+
 def _view(
-    rt: swarm_runtime.SwarmRuntime, root: str, events: list[dict[str, Any]]
+    rt: swarm_runtime.SwarmRuntime,
+    root: str,
+    events: list[dict[str, Any]],
+    *,
+    run: int | None = None,
 ) -> dict[str, Any]:
     view = sb.board_view(events, rt.clock())
+    runs = _runs(root)
+    current = runs[-1]["run"] if runs else 1
+    view["runs"] = runs
+    view["current_run"] = current
+    view["run"] = run or current
+    if run is not None and run != current:
+        # An earlier run: its board as it ended, nothing live.
+        view["start_enabled"] = False
+        view["hold"] = {"reasons": [], "owed": 0}
+        return view
     ledger = rt.budgets.get(root)
+    names = {r["session"]: r["slot"] for r in view.get("slots", []) if r.get("session")}
     if ledger is not None:
         view["spend"] = {
             "settled": round(ledger.settled, 4),
@@ -99,6 +154,10 @@ def _view(
             "rate": round(ledger.rate, 4),
             "over": round(ledger.over, 4),
             "running": sorted(ledger.in_flight),
+            "by": {
+                (sb.FACILITATOR if k == root else names.get(k, k)): round(v, 4)
+                for k, v in ledger.settled_by.items()
+            },
         }
     view["start_enabled"] = swarm_runtime.START_ENABLED
     rec = swarm_runtime.swarm_hold.record(root)
@@ -281,13 +340,26 @@ async def api_chat_swarm(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     rt = _runtime(request)
+    raw_run = request.query.get("run", "")
+    run: int | None = None
+    if raw_run:
+        if not raw_run.isdigit() or int(raw_run) not in sb.run_numbers(root):
+            return _refuse("unknown_run", "this chat has no such run", 404)
+        run = int(raw_run)
     try:
-        events = await rt.events(root)
+        if run is not None and run != (sb.run_numbers(root) or [1])[-1]:
+            events = await asyncio.to_thread(sb.read_events, root, None, run)
+        else:
+            events = await rt.events(root)
     except sb.BoardCorrupt as exc:
         return _json({"exists": True, "state": "board_corrupt", "error": exc.message})
-    if events:
+    if events and run is None:
         rt.track(root)
-    return _json(_view(rt, root, events))
+    view = await asyncio.to_thread(lambda: _view(rt, root, events, run=run))
+    if not view.get("exists") and len(view.get("runs") or []) > 1:
+        view["exists"] = True  # a next run opened and waits for its brief
+        view["state"] = ""
+    return _json(view)
 
 
 def _allowance(root: str) -> float:
@@ -334,6 +406,8 @@ async def api_chat_swarm_start(request: web.Request) -> web.Response:
     try:
         if isinstance(body.get("brief"), dict):
             events = await rt.events(root)
+            if sb.run_state(events) != sb.STATE_PROPOSED:
+                raise sb.SwarmError("not_proposed", "no brief waits for Start")
             merged = {**(sb.brief_of(events) or {}), **body["brief"]}
             await rt.call(root, sb.record_brief, sb.parse_brief(merged))
         allowance = await asyncio.to_thread(_allowance, root)
@@ -426,3 +500,35 @@ async def api_chat_swarm_recruit(request: web.Request) -> web.Response:
     seq = body.get("recruit")
     out = await rt.recruit(root, int(seq) if isinstance(seq, int) else 0, sb.PERSON)
     return _json(out, 200 if out.get("ok") else 409)
+
+
+async def api_chat_swarm_post(request: web.Request) -> web.Response:
+    """POST .../swarm/post -- the person's post in a board thread, or a new thread.
+
+    Body ``{"thread": id, "text": ..., "title"?: ...}``. Refused like a member's
+    post (before Start, at the budget, after the end), audited either way. It
+    wakes the thread's members, or every member for a new thread.
+    """
+    root, refused = await _panel_gate(request, "swarm.post")
+    if refused is not None:
+        return refused
+    body = await _body(request)
+    if isinstance(body, web.Response):
+        return body
+    rt = _runtime(request)
+    try:
+        async with rt.lock(root):
+            written, events = await rt.call(
+                root,
+                sb.person_post,
+                body.get("thread"),
+                body.get("text"),
+                title=body.get("title"),
+                now=rt.clock(),
+            )
+    except sb.SwarmError as exc:
+        audit(root, "post", "denied", exc.code)
+        return _swarm_error(exc)
+    audit(root, "post", "ok", f"thread {written.get('thread')}")
+    await rt.after_write(root, written, events)
+    return _json({"ok": True, "seq": written.get("seq"), "thread": written.get("thread")})

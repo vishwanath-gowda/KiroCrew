@@ -37,6 +37,7 @@ _TOOLS: list[dict[str, Any]] = [
         "description": (
             "Record the swarm brief as PROPOSED. Nothing runs until the person presses "
             "Start on the Swarm panel; calling this again before Start replaces the brief. "
+            "After a run ended, it opens the chat's next run; refused while one is running. "
             "The brief sets limits only, never roles, a plan or workstreams."
         ),
         "inputSchema": {

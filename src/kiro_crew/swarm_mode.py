@@ -82,6 +82,34 @@ def slot_is_swarm_root(slot: Any) -> bool:
     return row_is_swarm_root(row)
 
 
+#: The slot payload field naming the Swarm mode root a member session belongs to.
+MEMBER_ROOT_FIELD: Final[str] = "swarm_root"
+
+
+def stamp_member_rows(
+    rows: list[dict[str, Any]], saved_creators: Mapping[str, str] | None = None
+) -> None:
+    """Stamp :data:`MEMBER_ROOT_FIELD` on each member row whose Swarm mode root is listed. IN PLACE.
+
+    The person's list leaves those rows out while the root is in it, the way it
+    leaves a Crew Mode root's workers out (``crewModeView``); the Swarm panel lists
+    them. A member is a session of a swarm member agent created by a Swarm mode
+    root row of the same list. Display only: it grants no control.
+    """
+    roots = {str(r.get("key")) for r in rows if row_is_swarm_root(r)}
+    if not roots:
+        return
+    saved = saved_creators or {}
+    for row in rows:
+        if row.get("agent") not in (SWARM_MEMBER_READ_AGENT, SWARM_MEMBER_OPEN_AGENT):
+            continue
+        parent = row.get("parent")
+        creator = parent.get("slot") if isinstance(parent, Mapping) else None
+        creator = creator or row.get("created_by") or saved.get(str(row.get("key")), "")
+        if isinstance(creator, str) and creator in roots:
+            row[MEMBER_ROOT_FIELD] = creator
+
+
 def swarm_member_keys(root: str, home: Any = None) -> list[str]:
     """The member and checker session keys *root*'s board names (5.3). Board only."""
     from kiro_crew import swarm_board

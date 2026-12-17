@@ -261,3 +261,38 @@ def test_resume_is_refused_when_not_paused(app: dict[str, Any]) -> None:
     sb.start(ROOT)
     status, body = _call(routes.api_chat_swarm_resume, _req(app["app"], "POST", "/resume"))
     assert status == 409 and body["code"] == "not_paused"
+
+
+def test_second_run_in_the_same_chat_and_the_first_stays_readable(app: dict[str, Any]) -> None:
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "first", "done_when": "d"}))
+    sb.start(ROOT)
+    fac = {"op": "start", "objective": "second", "done_when": "d"}
+    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/f", fac))
+    assert status == 409 and body["code"] == "run_active"
+    sb.end_run(ROOT, sb.STATE_STOPPED, "stopped by the person", who=sb.PERSON)
+    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/f", fac))
+    assert status == 200 and body["state"] == "proposed"
+    status, view = _call(routes.api_chat_swarm, _req(app["app"], "GET", "/swarm"))
+    assert status == 200 and view["state"] == "proposed" and view["run"] == 2
+    assert [(r["run"], r["state"]) for r in view["runs"]] == [(1, "stopped"), (2, "proposed")]
+    assert view["runs"][0]["objective"] == "first"
+    status, old = _call(routes.api_chat_swarm, _req(app["app"], "GET", "/swarm?run=1"))
+    assert status == 200 and old["state"] == "stopped" and old["run"] == 1
+    assert old["brief"]["objective"] == "first" and old["start_enabled"] is False
+    status, body = _call(routes.api_chat_swarm, _req(app["app"], "GET", "/swarm?run=9"))
+    assert status == 404 and body["code"] == "unknown_run"
+
+
+def test_person_post_route_writes_and_is_refused_like_a_member_post(app: dict[str, Any]) -> None:
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
+    post = {"thread": "from-you", "text": "look at cost", "title": "From you"}
+    status, body = _call(routes.api_chat_swarm_post, _req(app["app"], "POST", "/post", post))
+    assert status == 400 and body["code"] == "not_started"
+    sb.start(ROOT)
+    status, body = _call(routes.api_chat_swarm_post, _req(app["app"], "POST", "/post", post))
+    assert status == 200 and body["thread"] == "from-you"
+    ev = [e for e in sb.read_events(ROOT) if e["kind"] == "post"]
+    assert ev[-1]["who"] == sb.PERSON and ev[-1]["text"] == "look at cost"
+    bad = {"thread": "Not An Id", "text": "x"}
+    status, body = _call(routes.api_chat_swarm_post, _req(app["app"], "POST", "/post", bad))
+    assert status == 400 and body["code"] == "invalid_value"

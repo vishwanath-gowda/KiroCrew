@@ -246,3 +246,19 @@ def test_n4_no_switch_onto_a_member_spec_or_onto_the_facilitator_mid_chat(
     assert swarm_switch._swarm_mode_lock_refusal(plain, "kirocrew-swarm", "template")
     # Every other switch, Conductor mode's included, is left to the existing checks.
     assert swarm_switch._swarm_mode_lock_refusal(plain, "kirocrew-conductor", "template") is None
+
+
+def test_member_rows_name_their_listed_swarm_root_and_crew_stamps_are_untouched() -> None:
+    root = {"key": "r", "agent": "kirocrew-swarm", "agent_kind": "template"}
+    member = {"key": "m", "agent": swarm_mode.SWARM_MEMBER_READ_AGENT, "created_by": "r"}
+    saved = {"key": "s", "agent": swarm_mode.SWARM_MEMBER_OPEN_AGENT}
+    orphan = {"key": "o", "agent": swarm_mode.SWARM_MEMBER_READ_AGENT, "created_by": "gone"}
+    plain = {"key": "p", "agent": "kirocrew", "created_by": "r"}
+    rows = [root, member, saved, orphan, plain]
+    crew_mode.stamp_rows(rows)
+    before = [dict(r) for r in rows]
+    swarm_mode.stamp_member_rows(rows, {"s": "r"})
+    assert member["swarm_root"] == "r" and saved["swarm_root"] == "r"
+    assert "swarm_root" not in orphan and "swarm_root" not in plain and "swarm_root" not in root
+    for row, old in zip(rows, before):
+        assert {k: v for k, v in row.items() if k != "swarm_root"} == old

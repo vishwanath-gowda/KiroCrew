@@ -1270,6 +1270,13 @@ def _finish_rows(
         )
     except Exception:  # pragma: no cover - a stamp fault must cost the stamp only
         logger.warning("Crew Mode rows not stamped", exc_info=True)
+    # Swarm mode members leave the person's list the same way (``swarm_root``).
+    from kiro_crew import swarm_mode
+
+    try:
+        swarm_mode.stamp_member_rows(out, saved_creators)
+    except Exception:  # pragma: no cover - a stamp fault must cost the stamp only
+        logger.warning("Swarm mode member rows not stamped", exc_info=True)
     try:
         _attach_crew_work(self, out)
     except Exception:  # pragma: no cover - a summary fault must cost the summary only

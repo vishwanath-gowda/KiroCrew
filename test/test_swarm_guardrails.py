@@ -1016,3 +1016,45 @@ def test_m1_a_stopped_seed_turn_continue_cannot_replay_is_settled_by_one_wake(
     woken = [k for k, t in rt.delivered if "carry on" in t]
     assert sorted(woken) == sorted(keys)
     assert len(rt.delivered) == len(keys)  # one wake each, no pending wake on top
+
+
+# ── the ended run's final spend ───────────────────────────────────────────
+
+
+def test_ended_run_settles_its_final_spend_once_after_the_delay(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime, timezone
+
+    from kiro_crew.dashboard.handlers import usage_spend
+
+    _start(env, members_at_start=2)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    t0 = env["clock"][0]
+    m1 = sb.slots_of(_events())["m1"]["session"]
+
+    def iso(t: float) -> str:
+        return datetime.fromtimestamp(t, timezone.utc).isoformat()
+
+    rows = {
+        ROOT: [{"ts": iso(t0 + 1), "credits": 0.5}, {"ts": iso(t0 + 900), "credits": 9.0}],
+        m1: [{"ts": iso(t0 + 2), "credits": 1.25}],
+    }
+    monkeypatch.setattr(usage_spend, "slot_turn_usage", lambda key, days: rows.get(key, []))
+    _run(rt.finish(ROOT, sb.STATE_STOPPED, "person", who=sb.PERSON))
+    assert not any(e["kind"] == "spend" for e in _events())  # waits for stopped turns
+    assert ROOT in rt._roots
+    env["clock"][0] += srt.FINAL_SETTLE_DELAY_SECS + 1
+    _run(rt.tick_root(ROOT))
+    _run(rt.tick_root(ROOT))
+    final = [e for e in _events() if e["kind"] == "spend" and e.get("final")]
+    assert len(final) == 1
+    # The facilitator row past the end and its grace is not the run's spend.
+    assert final[0]["settled"] == 1.75 and final[0]["by"] == {
+        "facilitator": 0.5,
+        "m1": 1.25,
+        "m2": 0.0,
+    }
+    assert ROOT not in rt._roots and ROOT not in rt.budgets
+    assert sb.board_view(_events(), env["clock"][0])["spend"]["settled"] == 1.75

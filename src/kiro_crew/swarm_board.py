@@ -1,6 +1,8 @@
 """Swarm mode's board: one append-only event log per Swarm mode chat.
 
-A Swarm mode chat runs ONE swarm (``docs/request-for-change/rfc-swarm-mode.md``).
+A Swarm mode chat runs one swarm at a time (``docs/request-for-change/rfc-swarm-mode.md``)
+and may run any number of them, one after another: a new brief after a run ended
+opens the next run (``run-2``, ``run-3``...), and earlier runs stay readable.
 Its members coordinate through this board and nothing else: they open threads and
 post in them, publish findings whose every change is a new version, propose that
 the objective is met (citing the exact finding versions the proposal rests on),
@@ -341,9 +343,29 @@ def swarm_dir(root_key: str, home: Path | None = None) -> Path:
     return swarms_root(home) / _ROOT_SAFE_RE.sub("_", root_key)
 
 
-def events_path(root_key: str, home: Path | None = None) -> Path:
-    """The event log path for *root_key*'s board."""
-    return swarm_dir(root_key, home) / EVENTS_FILE_NAME
+_RUN_DIR_RE: Final[re.Pattern[str]] = re.compile(r"^run-(\d{1,6})$")
+
+
+def run_numbers(root_key: str, home: Path | None = None) -> list[int]:
+    """The chat's runs, oldest first: 1 is ``events.jsonl`` itself, N > 1 is ``run-N/``."""
+    d = swarm_dir(root_key, home)
+    if not (d / EVENTS_FILE_NAME).is_file():
+        return []
+    later = []
+    for p in d.iterdir() if d.is_dir() else []:
+        m = _RUN_DIR_RE.match(p.name)
+        if m and (p / EVENTS_FILE_NAME).is_file():
+            later.append(int(m.group(1)))
+    return [1, *sorted(later)]
+
+
+def events_path(root_key: str, home: Path | None = None, run: int | None = None) -> Path:
+    """The event log of *root_key*'s run *run* (default: its current, newest run)."""
+    d = swarm_dir(root_key, home)
+    if run is None:
+        runs = run_numbers(root_key, home)
+        run = runs[-1] if runs else 1
+    return d / EVENTS_FILE_NAME if run == 1 else d / f"run-{run}" / EVENTS_FILE_NAME
 
 
 def board_exists(root_key: str, home: Path | None = None) -> bool:
@@ -404,13 +426,18 @@ def _parse_lines(raw: bytes, path: Path) -> list[dict[str, Any]]:
     return out
 
 
-def read_events(root_key: str, home: Path | None = None) -> list[dict[str, Any]]:
+def read_events(
+    root_key: str, home: Path | None = None, run: int | None = None
+) -> list[dict[str, Any]]:
     """Every complete event on the board, oldest first; ``[]`` when there is none.
 
     A torn final line (no newline) is ignored here and repaired by the next append.
     Raises :class:`BoardCorrupt` for any other bad line.
     """
-    path = events_path(root_key, home)
+    return _read_path(events_path(root_key, home, run))
+
+
+def _read_path(path: Path) -> list[dict[str, Any]]:
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -469,7 +496,7 @@ def append(
     t = float(now if now is not None else time.time())
     with _locked(path):
         removed = _repair_torn_tail(path)
-        events = read_events(root_key, home)
+        events = _read_path(path)
         written: list[dict[str, Any]] = []
 
         def _emit(ev: dict[str, Any]) -> None:
@@ -890,6 +917,16 @@ def _relevant(ev: dict[str, Any], slot: str, before: list[dict[str, Any]]) -> tu
         return f"the run is {kind.replace('_', ' ')}", True
     if kind == "note":
         return "the person left a note on the board", False
+    if kind == "post" and who == PERSON:
+        # The person's post wakes the thread's members, or everyone in a new thread.
+        followers = {
+            str(e.get("who"))
+            for e in before
+            if e.get("kind") == "post" and e.get("thread") == ev.get("thread")
+        }
+        if slot in followers or not followers - {PERSON}:
+            return f"the person posted in thread {ev.get('thread')}", True
+        return "", False
     raw = ev.get("text")
     text = raw if isinstance(raw, str) else ""
     if slot in _MENTION_RE.findall(text):
@@ -1042,7 +1079,18 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
             )
         elif kind == "spend":
             spend = {
-                k: ev.get(k) for k in ("settled", "in_flight", "reserve", "margin", "rate", "over")
+                k: ev.get(k)
+                for k in (
+                    "settled",
+                    "in_flight",
+                    "reserve",
+                    "margin",
+                    "rate",
+                    "over",
+                    "by",
+                    "final",
+                )
+                if k in ev
             }
         elif kind in TERMINAL_STATES or kind in ("stopped", "expired"):
             outcome = {"kind": kind, "reason": ev.get("reason", ""), "proposal": ev.get("proposal")}
@@ -1070,7 +1118,9 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
         "members_planned": sum(1 for s in slots if s["role"] == ROLE_MEMBER),
         "threads": list(threads.values()),
         "findings": list(findings.values()),
-        "proposals": _with_check_status(evaluate_proposals(events, now), state, events),
+        "proposals": _with_check_status(
+            evaluate_proposals(events, now), state, events, outcome.get("proposal")
+        ),
         "recruits": recruits,
         "asks": asks,
         "notes": notes,
@@ -1091,18 +1141,29 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
 
 
 def _with_check_status(
-    rows: dict[str, dict[str, Any]], state: str, events: list[dict[str, Any]]
+    rows: dict[str, dict[str, Any]],
+    state: str,
+    events: list[dict[str, Any]],
+    ended_by: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Proposals for the view; the one under an open check reads ``verifying``."""
+    """Proposals for the view, the one that ended the run first.
+
+    The one under an open check reads ``verifying``. After an accepted run only
+    *ended_by* reads ``accepted``; another that also met the rule reads ``passed``.
+    """
     cur = open_check(events) if state == STATE_VERIFYING else None
     out = list(rows.values())
     for row in out:
+        row["ended_run"] = bool(ended_by) and row["proposal"] == ended_by
         if (
             cur is not None
             and row["proposal"] == cur.get("proposal")
             and row["status"] == "accepted"
         ):
             row["status"] = "verifying"
+        elif ended_by and row["status"] == "accepted" and not row["ended_run"]:
+            row["status"] = "passed"
+    out.sort(key=lambda r: not r["ended_run"])
     return out
 
 
@@ -1112,14 +1173,30 @@ def _with_check_status(
 def record_brief(
     root_key: str, brief: Brief, *, home: Path | None = None, now: float | None = None
 ) -> dict[str, Any]:
-    """Record *brief* as ``proposed`` (or replace the proposed one). Arms nothing."""
+    """Record *brief* as ``proposed`` (or replace the proposed one). Arms nothing.
+
+    One active run per chat: refused while a run is live. After a run ended, the
+    brief opens the chat's next run; the ended run stays on disk as it was.
+    """
+    current = events_path(root_key, home)
+    if current.exists():
+        with _locked(current):
+            if run_state(_read_path(current)) in TERMINAL_STATES:
+                runs = run_numbers(root_key, home)
+                nxt = swarm_dir(root_key, home) / f"run-{(runs[-1] if runs else 1) + 1}"
+                nxt.mkdir(parents=True, exist_ok=True, mode=0o700)
+                (nxt / EVENTS_FILE_NAME).touch(mode=0o600)
 
     def check(events: list[dict[str, Any]]) -> None:
         state = run_state(events)
-        if state and state != STATE_PROPOSED:
+        if state and state not in (STATE_PROPOSED, *TERMINAL_STATES):
             raise SwarmError(
-                "already_started", "this chat already ran a swarm; start a new Swarm mode chat"
+                "run_active",
+                "a swarm is running in this chat; it must end (accepted, stopped or "
+                "expired) before the next brief",
             )
+        if state in TERMINAL_STATES:
+            raise SwarmError("run_active", "the previous run ended while this brief was written")
 
     written, _ = append(
         root_key,
@@ -1352,6 +1429,34 @@ def member_event(kind: str, args: dict[str, Any]) -> dict[str, Any]:
         event["result"] = result
         event["text"] = _text(args.get("text"), "text", MAX_TEXT_CHARS)
     return event
+
+
+def person_post(
+    root_key: str,
+    thread: str,
+    text: str,
+    *,
+    title: str | None = None,
+    home: Path | None = None,
+    now: float | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The person's post in *thread* (a new one when no thread has that id).
+
+    The same writability rule as a member's post: refused before Start, at the
+    budget and after the run ended. Returns ``(event, board)``.
+    """
+    t = float(now if now is not None else time.time())
+    body = member_event("post", {"thread": thread, "text": text, "title": title})
+    body["who"] = PERSON
+
+    def check(events: list[dict[str, Any]]) -> None:
+        _require_writable(events, t)
+        threads = {ev.get("thread") for ev in events if ev.get("kind") == "post"}
+        if body["thread"] not in threads and len(threads) >= MAX_THREADS:
+            raise SwarmError("board_full", f"the board holds its cap of {MAX_THREADS} threads")
+
+    written, events = append(root_key, body, home=home, now=t, check=check)
+    return written[-1], events
 
 
 def post(

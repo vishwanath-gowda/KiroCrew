@@ -557,7 +557,7 @@ def _register_mcp_routes(app: web.Application) -> None:
     )
     # Swarm mode's Swarm panel (``handlers/swarm.py``): owner-only, no app caller.
     app.router.add_get("/api/chat/slots/{slot}/swarm", _deferred("swarm", "api_chat_swarm"))
-    for _swarm_action in ("start", "stop", "pause", "resume", "budget", "recruit"):
+    for _swarm_action in ("start", "stop", "pause", "resume", "budget", "recruit", "post"):
         app.router.add_post(
             f"/api/chat/slots/{{slot}}/swarm/{_swarm_action}",
             _deferred("swarm", f"api_chat_swarm_{_swarm_action}"),

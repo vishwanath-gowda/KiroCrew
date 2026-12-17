@@ -398,3 +398,65 @@ def test_view_shape(tmp_path: Path) -> None:
     assert view["state"] == "running" and view["budget"] == 30.0
     assert [m["slot"] for m in view["members"]] == ["m1", "m2"]
     assert view["findings"][0]["latest"]["version"] == 1
+
+
+# ── many runs per chat ────────────────────────────────────────────────────
+
+
+def test_brief_after_an_ended_run_opens_the_next_run(tmp_path: Path) -> None:
+    _running(tmp_path, 2)
+    with pytest.raises(sb.SwarmError) as exc:
+        sb.record_brief(ROOT, _brief(objective="second"), home=tmp_path)
+    assert exc.value.code == "run_active"
+    sb.end_run(ROOT, sb.STATE_STOPPED, "stopped by the person", home=tmp_path)
+    sb.record_brief(ROOT, _brief(objective="second"), home=tmp_path, now=T0 + 100)
+    assert sb.run_numbers(ROOT, tmp_path) == [1, 2]
+    # The new run is the current one; the ended run reads as it was.
+    assert sb.run_state(_events(tmp_path)) == sb.STATE_PROPOSED
+    assert sb.brief_of(_events(tmp_path))["objective"] == "second"
+    first = sb.read_events(ROOT, tmp_path, 1)
+    assert sb.run_state(first) == sb.STATE_STOPPED
+    assert sb.brief_of(first)["objective"] == "find the best cache design"
+    sb.start(ROOT, home=tmp_path, now=T0 + 110)
+    assert sb.run_state(_events(tmp_path)) == sb.STATE_RUNNING
+    assert list(sb.slots_of(_events(tmp_path))) == ["m1", "m2", "m3"]
+    # A member of run 1 is no member of run 2.
+    assert sb.slot_for_session(_events(tmp_path), "s1") is None
+
+
+def test_person_post_wakes_thread_followers_or_everyone(tmp_path: Path) -> None:
+    _running(tmp_path, 3)
+    sb.post(ROOT, "m1", "post", {"thread": "t1", "text": "idea"}, home=tmp_path)
+    ev, events = sb.person_post(ROOT, "t1", "try the other one", home=tmp_path)
+    assert ev["who"] == sb.PERSON
+    assert set(sb.wake_targets(events, ev)) == {"m1"}
+    ev, events = sb.person_post(ROOT, "ask-all", "everyone: status?", home=tmp_path)
+    assert set(sb.wake_targets(events, ev)) == {"m1", "m2", "m3"}
+    assert all(exempt for _, exempt in sb.wake_targets(events, ev).values())
+    sb.end_run(ROOT, sb.STATE_STOPPED, "done", home=tmp_path)
+    with pytest.raises(sb.SwarmError) as exc:
+        sb.person_post(ROOT, "t1", "late", home=tmp_path)
+    assert exc.value.code == "run_stopped"
+
+
+def test_view_marks_the_proposal_that_ended_the_run(tmp_path: Path) -> None:
+    _running(tmp_path, 3)
+    _finding(tmp_path)
+    p1 = _propose(tmp_path, "m1")
+    p2 = _propose(tmp_path, "m2")
+    for who, pid in (("m2", p1), ("m3", p1), ("m1", p2), ("m3", p2)):
+        sb.post(ROOT, who, "endorse", {"proposal": pid}, home=tmp_path, now=T0 + 40)
+    sb.end_run(ROOT, sb.STATE_ACCEPTED, f"proposal {p2} passed", proposal=p2, home=tmp_path)
+    view = sb.board_view(_events(tmp_path), T0 + 50)
+    rows = {p["proposal"]: p for p in view["proposals"]}
+    assert view["proposals"][0]["proposal"] == p2
+    assert rows[p2]["status"] == "accepted" and rows[p2]["ended_run"]
+    assert rows[p1]["status"] == "passed" and not rows[p1]["ended_run"]
+
+
+def test_final_spend_shows_in_the_view(tmp_path: Path) -> None:
+    _running(tmp_path, 2)
+    sb.end_run(ROOT, sb.STATE_STOPPED, "done", home=tmp_path)
+    sb.system(ROOT, "spend", home=tmp_path, settled=3.5, in_flight=0.0, by={"m1": 2.0}, final=True)
+    spend = sb.board_view(_events(tmp_path), T0 + 50)["spend"]
+    assert spend == {"settled": 3.5, "in_flight": 0.0, "by": {"m1": 2.0}, "final": True}

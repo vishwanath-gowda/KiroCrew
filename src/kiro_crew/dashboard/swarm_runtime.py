@@ -52,6 +52,11 @@ WAKE_MIN_GAP_SECS: Final[float] = 60.0
 WAKE_MAX_PER_HOUR: Final[int] = 12
 DISPATCH_RETRY_SECS: Final[float] = 10.0
 CANCEL_GRACE_SECS: Final[float] = 10.0
+#: An ended run's final settle waits this long after the end, and for its member
+#: turns to stop, so the usage rows of the turns the end stopped are counted.
+FINAL_SETTLE_DELAY_SECS: Final[float] = 15.0
+#: ... but no longer than this; a later usage row is not the run's.
+FINAL_SETTLE_GRACE_SECS: Final[float] = 120.0
 WAKE_PREFIX: Final[str] = "[Swarm update]"
 #: What a wake reason may contain: Kiro Crew's words and validated board ids.
 _SAFE_REASON_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9 :;,.@()#_-]{1,200}$")
@@ -398,8 +403,8 @@ class SwarmRuntime:
         now = self.clock()
         state = sb.run_state(events)
         if state in sb.TERMINAL_STATES:
-            await self._end_cleanup(root, events)
-            self._roots.discard(root)
+            if await self._end_cleanup(root, events):
+                self._roots.discard(root)
             return
         if state == sb.STATE_PROPOSED:
             return
@@ -1063,8 +1068,18 @@ class SwarmRuntime:
             await self.budget_reached(root)
 
     async def _settle(
-        self, root: str, events: list[dict[str, Any]], *, force: bool = False
+        self,
+        root: str,
+        events: list[dict[str, Any]],
+        *,
+        force: bool = False,
+        until: float | None = None,
     ) -> None:
+        """Re-read the run's credits from the usage log into the ledger.
+
+        *until* bounds the rows read (the final settle of an ended run), so a
+        facilitator turn after the end is not the run's spend.
+        """
         ledger = self.budgets.get(root)
         if ledger is None:
             return
@@ -1091,6 +1106,8 @@ class SwarmRuntime:
                         t = datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()
                     except ValueError:
                         t = now
+                    if until is not None and t > until:
+                        continue
                     if t >= started_at and isinstance(row.get("credits"), (int, float)):
                         total += float(row["credits"])
                 out[key] = total
@@ -1305,12 +1322,16 @@ class SwarmRuntime:
             return False
         audit(root, kind, "ok", reason)
         events = await self.events(root)
-        await self._end_cleanup(root, events)
+        settled = await self._end_cleanup(root, events)
         await self.wake_facilitator(root, f"the swarm run ended: {kind}")
-        self._roots.discard(root)
+        if settled:
+            self._roots.discard(root)
+        else:
+            self.track(root)  # the tick writes the final spend
         return True
 
-    async def _end_cleanup(self, root: str, events: list[dict[str, Any]]) -> None:
+    async def _end_cleanup(self, root: str, events: list[dict[str, Any]]) -> bool:
+        """End an ended run's members; ``True`` once its final spend is on the board."""
         rec = await asyncio.to_thread(swarm_hold.drop, root)
         if rec and (rec.get("owed") or rec.get("pending")):
             await self.call(
@@ -1335,9 +1356,54 @@ class SwarmRuntime:
                     expect=list(sb.BOUND_SLOT_STATES),
                     reason="run ended",
                 )
-        self.budgets.pop(root, None)
         for k in [k for k, r in self.index.items() if r == root]:
             self.index.pop(k, None)
+        if not await self._final_spend(root, events):
+            return False
+        self.budgets.pop(root, None)
+        return True
+
+    async def _final_spend(self, root: str, events: list[dict[str, Any]]) -> bool:
+        """Settle an ended run from the usage log once and record it (``spend``, final).
+
+        The in-memory ledger ends with the run, so the board keeps the settled
+        total and each slot's share; the panel reads it after the end and after a
+        restart. Member turns ended by the end itself land within the grace.
+        """
+        if any(e.get("kind") == "spend" and e.get("final") for e in events):
+            return True
+        if not sb.start_event(events):
+            return True
+        end = next((e for e in reversed(events) if e.get("kind") in sb.TERMINAL_STATES), None)
+        ended_at = float((end or {}).get("at") or self.clock())
+        waited = self.clock() - ended_at
+        running = any(
+            getattr(self.state.get_slot(r["session"]), "running", False)
+            for r in sb.slots_of(events).values()
+            if r["session"]
+        )
+        if waited < FINAL_SETTLE_DELAY_SECS or (running and waited < FINAL_SETTLE_GRACE_SECS):
+            return False
+        self.budgets.setdefault(root, _Budget(sb.brief_of(events) or {}))
+        await self._settle(root, events, force=True, until=ended_at + FINAL_SETTLE_GRACE_SECS)
+        ledger = self.budgets[root]
+        names = {r["session"]: r["slot"] for r in sb.slots_of(events).values() if r["session"]}
+        by = {
+            (sb.FACILITATOR if key == root else names.get(key, key)): round(v, 4)
+            for key, v in ledger.settled_by.items()
+        }
+        await self.call(
+            root,
+            sb.system,
+            "spend",
+            settled=round(ledger.settled, 4),
+            in_flight=0.0,
+            by=by,
+            final=True,
+            when=lambda ev: sb.run_state(ev) in sb.TERMINAL_STATES
+            and not any(e.get("kind") == "spend" and e.get("final") for e in ev),
+        )
+        return True
 
     async def _orphans(self, root: str, *, corrupt: bool) -> None:
         """A corrupt board: close any session this runtime knows it bound (5.3 Orphans)."""
