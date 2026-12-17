@@ -1250,6 +1250,18 @@ class SwarmRuntime:
                 await asyncio.to_thread(swarm_hold.paid, root, member)
                 if outcome == "continued":
                     continued.add(member)
+            elif outcome == "slot_empty":
+                # The stopped turn was Kiro Crew's own prompt (a seed or a wake), which
+                # Continue does not replay: settle the debt with one wake instead, so
+                # the member starts a new turn from its transcript and the board.
+                await asyncio.to_thread(swarm_hold.paid, root, member)
+                await asyncio.to_thread(swarm_hold.take_pending, root, member)
+                continued.add(member)
+                await self._deliver(
+                    root,
+                    member,
+                    wake_text(["your turn was stopped while the run was held; carry on"]),
+                )
         rec = swarm_hold.record(root) or {}
         still_owed = {str(o.get("member") or "") for o in rec.get("owed") or []}
         for member in list((rec.get("pending") or {}).keys()):

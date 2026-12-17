@@ -988,3 +988,31 @@ def test_n3_unknown_brief_field_is_refused() -> None:
     with pytest.raises(sb.SwarmError) as exc:
         sb.parse_brief({"objective": "o", "done_when": "d", "time_limit_minutes": 30})
     assert exc.value.code == "unknown_field"
+
+
+def test_m1_a_stopped_seed_turn_continue_cannot_replay_is_settled_by_one_wake(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live repro: Continue answers ``slot_empty`` for a stopped seed (an injected
+    prompt), so the debt is paid with one wake and never retried forever."""
+    from kiro_crew.dashboard.handlers import crew_pause as cp
+
+    async def hand_back(state: Any, key: str, *, stopped: bool = True, started: Any = None) -> str:
+        return "slot_empty"
+
+    monkeypatch.setattr(cp, "_hand_back", hand_back)
+    _start(env, members_at_start=2, budget_credits=10)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    keys = [r["session"] for r in sb.slots_of(_events()).values()]
+    for k in keys:
+        env["state"].slots[k].running = True
+    _run(rt.budget_reached(ROOT))
+    for k in keys:
+        env["state"].slots[k].running = False
+    rt.delivered.clear()
+    _run(rt.raise_budget(ROOT, 50))
+    assert swarm_hold.record(ROOT) is None
+    woken = [k for k, t in rt.delivered if "carry on" in t]
+    assert sorted(woken) == sorted(keys)
+    assert len(rt.delivered) == len(keys)  # one wake each, no pending wake on top
