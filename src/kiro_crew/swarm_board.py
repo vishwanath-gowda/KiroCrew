@@ -259,6 +259,13 @@ def parse_brief(args: dict[str, Any]) -> Brief:
     """
     if args.get("bots"):
         raise SwarmError("bots_unsupported", "Bot members are not supported in Swarm mode yet")
+    unknown = sorted(set(args) - set(Brief.model_fields) - {"bots", "servers"})
+    if unknown:
+        raise SwarmError(
+            "unknown_field",
+            f"unknown brief field(s): {', '.join(unknown)}; known: "
+            + ", ".join(sorted(Brief.model_fields)),
+        )
     if args.get("servers"):
         raise SwarmError(
             "server_subset_unsupported",
@@ -1017,6 +1024,13 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
                 {"seq": ev.get("seq"), "what": ev.get("what", ""), "reason": ev.get("reason", "")}
             )
         elif kind in ("check_result", "check_settled", "unverified"):
+            if kind == "check_result" and ev.get("result") == "pass":
+                # Research mode ends on a passed check, with no separate terminal event.
+                outcome = {
+                    "kind": STATE_ACCEPTED,
+                    "reason": f"proposal {ev.get('proposal')} passed its check",
+                    "proposal": ev.get("proposal"),
+                }
             checks.append(
                 {
                     "seq": ev.get("seq"),
@@ -1044,7 +1058,11 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
         "brief_lines": Brief(**brief).text_lines() if brief else [],
         "started_at": start.get("at"),
         "deadline": deadline,
-        "seconds_left": max(0, int(deadline - now)) if isinstance(deadline, (int, float)) else None,
+        "seconds_left": (
+            max(0, int(deadline - now))
+            if isinstance(deadline, (int, float)) and state in LIVE_STATES
+            else None
+        ),
         "slots": slots,
         "members": [s for s in slots if s["role"] == ROLE_MEMBER],
         "checkers": [s for s in slots if s["role"] == ROLE_CHECKER],

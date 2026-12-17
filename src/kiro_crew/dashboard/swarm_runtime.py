@@ -153,6 +153,25 @@ def backend_refusal(state: Any, slot: Any) -> str:
     return ""
 
 
+def _turn_errored(slot: Any) -> bool:
+    """Whether *slot* is idle and its last transcript row is an error (``msg-err``)."""
+    if getattr(slot, "running", False):
+        return False
+    rows = getattr(slot, "messages", None) or []
+    last = rows[-1] if rows else None
+    return isinstance(last, dict) and "msg-err" in str(last.get("cls") or "")
+
+
+def smallest_budget(brief: sb.Brief, allowance: float) -> float:
+    """The budget at or below which no member turn can ever be admitted (5.4):
+    the facilitator's allowance plus the reserve ``R`` for one running turn, from
+    the brief's floors."""
+    reserve = sb.Reserve(
+        margin=brief.margin_floor, rate=brief.rate_floor, turn_grace=CANCEL_GRACE_SECS
+    ).value
+    return allowance + reserve
+
+
 class _Budget:
     """In-memory budget ledger for one run (5.4); the board records state changes only."""
 
@@ -774,11 +793,33 @@ class SwarmRuntime:
     # ── members ────────────────────────────────────────────────────────────
 
     async def _watch_members(self, root: str, events: list[dict[str, Any]]) -> None:
-        """A bound member whose session closed is ``failed`` and replaced once (5.3)."""
+        """A bound member whose session closed, or whose seed turn ended in an error
+        before it joined, is ``failed`` and replaced once (5.3 step 4)."""
         for sid, row in sb.slots_of(events).items():
             if row["state"] not in sb.BOUND_SLOT_STATES or not row["session"]:
                 continue
-            if self.state.get_slot(row["session"]) is not None:
+            live = self.state.get_slot(row["session"])
+            if live is not None and row["state"] == sb.SLOT_SEEDED and _turn_errored(live):
+                if swarm_hold.holds_key(row["session"]):
+                    continue  # a held run stops turns on purpose; Resume or a raise owes them
+                await self._close_session(root, row["session"])
+                live = None
+                reason = "its seed turn ended in an error before it joined"
+                if row["role"] == sb.ROLE_CHECKER or row["replaced"]:
+                    await self.call(root, sb.transition, sid, sb.SLOT_FAILED, reason=reason)
+                else:
+                    await self.call(root, sb.transition, sid, sb.SLOT_FAILED, reason=reason)
+                    await self.call(
+                        root,
+                        sb.transition,
+                        sid,
+                        sb.SLOT_PLANNED,
+                        replacement=True,
+                        reason=f"replacing a member: {reason}",
+                    )
+                audit(root, "member_failed", "ok", f"{sid}: {reason}")
+                continue
+            if live is not None:
                 continue
             if row["role"] == sb.ROLE_CHECKER:
                 await self.call(
@@ -811,6 +852,18 @@ class SwarmRuntime:
             events = await self.events(root)
             brief = sb.brief_of(events) or {}
             planned = [s for s in sb.slots_of(events).values() if s["role"] == sb.ROLE_MEMBER]
+            decided = next(
+                (
+                    r["outcome"]
+                    for r in sb.board_view(events, self.clock()).get("recruits") or []
+                    if r["seq"] == recruit_seq and r["outcome"]
+                ),
+                "",
+            )
+            if decided:
+                # One decision per request: a second press (or a second tab) adds
+                # nothing and leaves the first outcome on the record.
+                return {"ok": False, "code": "already_decided", "reason": f"already {decided}"}
             reason = ""
             if len(planned) >= int(brief.get("member_cap", sb.DEFAULT_MEMBER_CAP)):
                 reason = "the run has planned member_cap slots"
@@ -879,7 +932,12 @@ class SwarmRuntime:
     async def _wake_all(self, root: str, reason: str, *, exempt: bool) -> None:
         events = await self.events(root)
         for row in sb.slots_of(events).values():
-            if row["role"] == sb.ROLE_MEMBER and row["state"] == sb.SLOT_JOINED and row["session"]:
+            # Seeded members too: one stopped during its seed has not joined yet.
+            if (
+                row["role"] == sb.ROLE_MEMBER
+                and row["state"] in (sb.SLOT_SEEDED, sb.SLOT_JOINED)
+                and row["session"]
+            ):
                 self._queue_wake(row["session"], reason, exempt)
         await self._flush_wakes(root)
 
@@ -1068,8 +1126,14 @@ class SwarmRuntime:
             for k in sb.member_sessions(events)
             if (s := self.state.get_slot(k)) and getattr(s, "running", False)
         ]
+        # Owed before the stop, as Pause owes them, so a raise hands each stopped
+        # turn back once (5.4, "Release keeps the debt until it is paid").
+        for key in running:
+            await asyncio.to_thread(swarm_hold.owe_turn, root, key)
         await self._drain(root, running)
-        await self._wake_all(root, "the run is budget reached", exempt=True)
+        await self._wake_all(
+            root, "the run was held at its budget; read the board for its state", exempt=True
+        )
         await self.wake_facilitator(
             root, "the swarm reached its budget; the person can raise it on the Swarm panel"
         )
@@ -1102,6 +1166,8 @@ class SwarmRuntime:
         current = sb.budget_of(events)
         if current is None:
             return {"ok": False, "code": "no_budget", "reason": "this run has no budget"}
+        if sb.run_state(events) not in sb.LIVE_STATES:
+            return {"ok": False, "code": "not_running", "reason": "the swarm is not running"}
         if to <= current:
             return {
                 "ok": False,
@@ -1171,6 +1237,7 @@ class SwarmRuntime:
             return
         from kiro_crew.dashboard.handlers.crew_pause import _HANDED_BACK, _hand_back
 
+        continued: set[str] = set()
         for owed in list(rec.get("owed") or []):
             member = str(owed.get("member") or "")
             try:
@@ -1181,10 +1248,16 @@ class SwarmRuntime:
                 outcome = "error"
             if outcome in _HANDED_BACK:
                 await asyncio.to_thread(swarm_hold.paid, root, member)
+                if outcome == "continued":
+                    continued.add(member)
         rec = swarm_hold.record(root) or {}
+        still_owed = {str(o.get("member") or "") for o in rec.get("owed") or []}
         for member in list((rec.get("pending") or {}).keys()):
+            if member in still_owed:
+                continue  # its stopped turn is handed back first, on the next retry
             reasons = await asyncio.to_thread(swarm_hold.take_pending, root, member)
-            if reasons:
+            # A member whose stopped turn was just continued carries on in that turn.
+            if reasons and member not in continued:
                 await self._deliver(root, member, wake_text(reasons))
 
     # ── the end (5.7) ──────────────────────────────────────────────────────
@@ -1277,7 +1350,11 @@ class SwarmRuntime:
             except sb.BoardCorrupt:
                 continue
             if sb.run_state(events) in sb.LIVE_STATES or sb.run_state(events) == sb.STATE_PROPOSED:
-                await self.finish(root, sb.STATE_STOPPED, "preview_off")
+                await self.finish(
+                    root,
+                    sb.STATE_STOPPED,
+                    "preview_off: the Swarm mode Feature Preview was turned off",
+                )
             await asyncio.to_thread(swarm_hold.drop, root)
         self._roots.clear()
         self.budgets.clear()

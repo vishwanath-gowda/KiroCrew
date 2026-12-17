@@ -760,7 +760,7 @@ def test_preview_off_stops_every_board_and_leaves_no_hold(env: dict[str, Any]) -
     _run(rt.preview_off())
     ev = _events()
     assert sb.run_state(ev) == sb.STATE_STOPPED
-    assert any(e.get("reason") == "preview_off" for e in ev)
+    assert any(str(e.get("reason", "")).startswith("preview_off") for e in ev)
     assert swarm_hold.record(ROOT) is None and not swarm_hold.holds_key(env["created"][0]["key"])
     assert rt.index == {} and rt.budgets == {}
     assert len(rt.closed) == 2
@@ -845,3 +845,146 @@ def test_accept_is_audited(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch)
     _accepting_board(env)
     _run(env["rt"].tick_root(ROOT))
     assert "accepted" in rows
+
+
+# ── tester findings (reviews/impl-test-report.md) ─────────────────────────
+
+
+def _hand_back_recorder(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
+    from kiro_crew.dashboard.handlers import crew_pause as cp
+
+    calls: list[tuple[str, Any]] = []
+
+    async def hand_back(state: Any, key: str, *, stopped: bool = True, started: Any = None) -> str:
+        calls.append((key, started))
+        return "continued"
+
+    monkeypatch.setattr(cp, "_hand_back", hand_back)
+    return calls
+
+
+def test_m1_seed_turns_stopped_by_the_budget_continue_after_a_raise(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tester's repro: the run hits its budget while the members' seed turns run,
+    before any joined. A raise hands each stopped seed turn back once."""
+    calls = _hand_back_recorder(monkeypatch)
+    _start(env, members_at_start=2, budget_credits=10)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    keys = [r["session"] for r in sb.slots_of(_events()).values()]
+    for k in keys:
+        env["state"].slots[k].running = True  # the seed turns are running
+    rt.delivered.clear()
+    _run(rt.budget_reached(ROOT))
+    assert set(rt.stopped) >= set(keys)
+    rec = swarm_hold.record(ROOT) or {}
+    assert sorted(o["member"] for o in rec.get("owed") or []) == sorted(keys)
+    for k in keys:
+        env["state"].slots[k].running = False
+    out = _run(rt.raise_budget(ROOT, 50))
+    assert out["ok"] and sb.run_state(_events()) == sb.STATE_RUNNING
+    assert sorted(k for k, _ in calls) == sorted(keys)
+    # A continued member is not also woken with the pending budget notice.
+    assert not [k for k, t in rt.delivered if k in keys and "budget" in t]
+    assert swarm_hold.record(ROOT) is None
+
+
+def test_m1_seeded_members_not_running_get_the_wake_on_raise(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hand_back_recorder(monkeypatch)
+    _start(env, members_at_start=2, budget_credits=10)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    keys = [r["session"] for r in sb.slots_of(_events()).values()]
+    assert all(r["state"] == "seeded" for r in sb.slots_of(_events()).values())
+    _run(rt.budget_reached(ROOT))
+    pending = (swarm_hold.record(ROOT) or {}).get("pending") or {}
+    assert sorted(pending) == sorted(keys)
+    rt.delivered.clear()
+    _run(rt.raise_budget(ROOT, 50))
+    assert sorted(k for k, _ in rt.delivered) == sorted(keys)
+
+
+def test_m1_joined_member_stopped_mid_run_is_continued_on_raise(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _hand_back_recorder(monkeypatch)
+    _start(env, members_at_start=2, budget_credits=10)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    _run(_join_all(rt))
+    key = sb.slots_of(_events())["m1"]["session"]
+    env["state"].slots[key].running = True
+    _run(rt.budget_reached(ROOT))
+    env["state"].slots[key].running = False
+    _run(rt.raise_budget(ROOT, 50))
+    assert [k for k, _ in calls] == [key]
+
+
+def test_m1_seed_turn_that_errors_fails_the_member_and_replaces_it_once(
+    env: dict[str, Any],
+) -> None:
+    _start(env, members_at_start=2)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    first = sb.slots_of(_events())["m1"]["session"]
+    env["state"].slots[first].messages = [{"role": "error", "cls": "msg msg-err", "content": "x"}]
+    _run(_settle_dispatch(rt))
+    row = sb.slots_of(_events())["m1"]
+    assert row["replaced"] and row["session"] and row["session"] != first
+    assert first in rt.closed
+    env["state"].slots[row["session"]].messages = [{"cls": "msg msg-err"}]
+    _run(_settle_dispatch(rt))
+    row = sb.slots_of(_events())["m1"]
+    assert row["state"] == "failed" and "error" in row["reason"]
+
+
+def test_m2_a_second_add_member_for_one_request_adds_nothing(env: dict[str, Any]) -> None:
+    _start(env, members_at_start=2, member_cap=4, style="research", budget_credits=50)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    _run(_join_all(rt))
+    ev, _ = sb.post(ROOT, "m1", "recruit", {"text": "one more"})
+    first = _run(rt.recruit(ROOT, int(ev["seq"]), sb.PERSON))
+    second = _run(rt.recruit(ROOT, int(ev["seq"]), sb.PERSON))
+    assert first["ok"] and second == {
+        "ok": False,
+        "code": "already_decided",
+        "reason": "already added",
+    }
+    members = [s for s in sb.slots_of(_events()).values() if s["role"] == "member"]
+    assert len(members) == 3
+    row = next(
+        r for r in sb.board_view(_events(), env["clock"][0])["recruits"] if r["seq"] == ev["seq"]
+    )
+    assert row["outcome"] == "added"
+
+
+def test_m3_research_accept_has_an_outcome(env: dict[str, Any]) -> None:
+    _start(env, members_at_start=2, style="research")
+    rt = env["rt"]
+    _accepting_board(env)
+    _run(rt.tick_root(ROOT))
+    _run(_settle_dispatch(rt))
+    sb.post(ROOT, "c1", "check", {"result": "pass", "text": "ok"})
+    _run(rt.tick_root(ROOT))
+    view = sb.board_view(_events(), env["clock"][0])
+    assert view["state"] == "accepted" and view["outcome"]["kind"] == "accepted"
+    assert view["seconds_left"] is None
+
+
+def test_n2_raise_on_a_terminal_run_is_refused(env: dict[str, Any]) -> None:
+    _start(env, members_at_start=2, budget_credits=10)
+    rt = env["rt"]
+    _run(rt.finish(ROOT, sb.STATE_STOPPED, "p"))
+    out = _run(rt.raise_budget(ROOT, 100))
+    assert out["code"] == "not_running"
+    assert sb.budget_of(_events()) == 10.0
+
+
+def test_n3_unknown_brief_field_is_refused() -> None:
+    with pytest.raises(sb.SwarmError) as exc:
+        sb.parse_brief({"objective": "o", "done_when": "d", "time_limit_minutes": 30})
+    assert exc.value.code == "unknown_field"

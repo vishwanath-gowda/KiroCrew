@@ -222,3 +222,27 @@ def test_managed_servers_serve_exactly_the_allowlists() -> None:
         mem = include(swarm_agents.member_config(opened))
         assert mem["kirocrew-swarm-board"] == ["swarm_post", "swarm_read"]
         assert mem["kirocrew-core"] == [] and mem["kirocrew-cron"] == []
+
+
+def test_n4_no_switch_onto_a_member_spec_or_onto_the_facilitator_mid_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import swarm_board
+    from kiro_crew.dashboard import swarm_switch
+
+    monkeypatch.setattr(swarm_board, "swarms_root", lambda home=None: tmp_path)
+
+    class _S:
+        key = "k"
+        agent = "kirocrew"
+        agent_kind = "template"
+        mode = ""
+        messages: list[dict[str, str]] = []
+
+    plain = _S()
+    assert swarm_switch._swarm_mode_lock_refusal(plain, "kirocrew-swarm-member-read", "template")
+    assert swarm_switch._swarm_mode_lock_refusal(plain, "kirocrew-swarm", "template") is None
+    plain.messages = [{"role": "user"}]
+    assert swarm_switch._swarm_mode_lock_refusal(plain, "kirocrew-swarm", "template")
+    # Every other switch, Conductor mode's included, is left to the existing checks.
+    assert swarm_switch._swarm_mode_lock_refusal(plain, "kirocrew-conductor", "template") is None

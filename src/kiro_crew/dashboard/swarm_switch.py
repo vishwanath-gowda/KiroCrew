@@ -31,7 +31,24 @@ def _has_user_message(slot: Any) -> bool:
 def _swarm_mode_lock_refusal(
     slot: Any, agent_name: Any, agent_kind: Any, transcript_has_user: bool = False
 ) -> web.Response | None:
-    """409 ``swarm_mode_locked`` when *slot* is a locked Swarm mode root and this moves it."""
+    """409 ``swarm_mode_locked`` when *slot* is a locked Swarm mode root and this moves it.
+
+    Also refused, for any chat: a switch onto a member spec (only the swarm dispatcher
+    opens members), and a switch onto the facilitator of a chat that already has a user
+    message (a Swarm mode chat starts empty, as the composer chip offers it). ``None``
+    for every other switch, so Conductor mode and plain switches are unchanged.
+    """
+    if agent_kind in ("", "template") and agent_name in (
+        swarm_mode.SWARM_AGENTS - swarm_mode.SWARM_TEMPLATES
+    ):
+        return _refused("Swarm mode's member agents are opened only by the swarm itself")
+    if (
+        agent_kind in ("", "template")
+        and agent_name in swarm_mode.SWARM_TEMPLATES
+        and not swarm_mode.slot_is_swarm_root(slot)
+        and (transcript_has_user or _has_user_message(slot))
+    ):
+        return _refused("Swarm mode starts on a new chat, before its first message")
     if not swarm_mode.slot_is_swarm_root(slot):
         return None
     has_board = swarm_board.board_exists(getattr(slot, "key", ""))
@@ -43,13 +60,11 @@ def _swarm_mode_lock_refusal(
         return None
     if not has_board and not transcript_has_user and not _has_user_message(slot):
         return None
-    return web.json_response(
-        {
-            "error": "this chat is in Swarm mode, which stays on its facilitator",
-            "code": SWARM_MODE_LOCKED,
-        },
-        status=409,
-    )
+    return _refused("this chat is in Swarm mode, which stays on its facilitator")
+
+
+def _refused(message: str) -> web.Response:
+    return web.json_response({"error": message, "code": SWARM_MODE_LOCKED}, status=409)
 
 
 async def swarm_root_fork_template(slot: Any, execution: Any) -> str:

@@ -201,7 +201,7 @@ export default function SwarmPanel({ root }: { root: string }) {
           {b.check && <p className="text-[12px]">{i18nT('components.swarmMode.checking')} {b.check.proposal} ({b.check.slot})</p>}
           <ul>{(b.checkers ?? []).map(row => <MemberRow key={row.slot} row={row} onOpen={openMember} />)}</ul>
           <ul className="text-[12px]">{(b.checks ?? []).map(c => <li key={c.seq}>{c.proposal}: {c.result} {c.evidence}</li>)}</ul>
-          {b.checks_left === 0 && <p className="text-[12px] text-warning">{i18nT('components.swarmMode.no_checks_left')}</p>}
+          {b.checks_left === 0 && live && <p className="text-[12px] text-warning">{i18nT('components.swarmMode.no_checks_left')}</p>}
         </Section>
       ) : null}
       {(b.recruits?.length ?? 0) > 0 && (

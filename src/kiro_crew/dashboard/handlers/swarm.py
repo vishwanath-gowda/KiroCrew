@@ -248,9 +248,8 @@ async def api_swarm_member(request: web.Request) -> web.Response:
         audit(root, f"member_{op or 'call'}", "denied", f"{exc.code}")
         try:
             if exc.code not in ("not_a_swarm", "board_corrupt"):
-                await rt.call(
-                    root, sb.system, "refused", what=f"{op} by {skey[-8:]}", reason=exc.code
-                )
+                who = (sb.slot_for_session(await rt.events(root), skey) or {}).get("slot") or skey
+                await rt.call(root, sb.system, "refused", what=f"{op} by {who}", reason=exc.code)
         except sb.SwarmError:
             pass
         return _swarm_error(exc)
@@ -338,6 +337,18 @@ async def api_chat_swarm_start(request: web.Request) -> web.Response:
             merged = {**(sb.brief_of(events) or {}), **body["brief"]}
             await rt.call(root, sb.record_brief, sb.parse_brief(merged))
         allowance = await asyncio.to_thread(_allowance, root)
+        brief = sb.parse_brief(sb.brief_of(await rt.events(root)) or {})
+        floor = swarm_runtime.smallest_budget(brief, allowance)
+        if brief.budget_credits is not None and brief.budget_credits <= floor:
+            audit(root, "start", "denied", "budget_too_small")
+            return _refuse(
+                "budget_too_small",
+                f"a budget of {brief.budget_credits:g} credits cannot admit one member turn: the "
+                f"facilitator's closeout allowance ({allowance:g}) plus the reserve for one running "
+                f"turn ({floor - allowance:g}) is {floor:g}. Set the budget above {floor:g}, and "
+                f"about {floor - allowance:g} more for each member that should run at once.",
+                409,
+            )
         async with rt.lock(root):
             await rt.call(root, sb.start, allowance=allowance, now=rt.clock())
     except sb.SwarmError as exc:
@@ -376,6 +387,10 @@ async def api_chat_swarm_resume(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     rt = _runtime(request)
+    if sb.run_state(await rt.events(root)) not in sb.LIVE_STATES:
+        return _refuse("not_running", "the swarm is not running", 409)
+    if "person" not in ((swarm_runtime.swarm_hold.record(root) or {}).get("reasons") or {}):
+        return _refuse("not_paused", "the swarm is not paused", 409)
     await rt.resume(root)
     return _json({"ok": True})
 

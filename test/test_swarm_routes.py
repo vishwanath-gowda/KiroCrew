@@ -233,3 +233,31 @@ def test_research_add_member_is_refused_in_free_mode(app: dict[str, Any]) -> Non
         routes.api_chat_swarm_recruit, _req(app["app"], "POST", "/recruit", {"recruit": 1})
     )
     assert status == 409 and body["code"] == "free_mode"
+
+
+def test_start_refuses_a_budget_that_cannot_admit_one_member_turn(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.dashboard import session_control as sc
+
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d", "budget_credits": 2}))
+    monkeypatch.setattr(srt, "START_ENABLED", True)
+
+    async def _noop() -> None:
+        return None
+
+    monkeypatch.setattr(sc, "prewarm_enabled_check", _noop)
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    monkeypatch.setattr(srt, "backend_refusal", lambda state, slot: "")
+    monkeypatch.setattr(routes, "_allowance", lambda root: 1.0)
+    status, body = _call(routes.api_chat_swarm_start, _req(app["app"], "POST", "/start"))
+    assert status == 409 and body["code"] == "budget_too_small"
+    assert "2.3" in body["error"]  # allowance 1 + R 1.3 at the default floors
+    assert sb.run_state(sb.read_events(ROOT)) == "proposed"
+
+
+def test_resume_is_refused_when_not_paused(app: dict[str, Any]) -> None:
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
+    sb.start(ROOT)
+    status, body = _call(routes.api_chat_swarm_resume, _req(app["app"], "POST", "/resume"))
+    assert status == 409 and body["code"] == "not_paused"
