@@ -84,7 +84,7 @@ def test_facilitator_spec_is_the_exact_allowlist() -> None:
         "@kirocrew-swarm-board/swarm_stop",
     }
     assert "@kirocrew-swarm-board/swarm_stop" not in cfg["allowedTools"]
-    assert cfg["managedToolPolicy"] == {"honourToolRefs": True}
+    assert cfg["managedToolPolicy"]["honourToolRefs"] is True
     assert set(cfg["mcpServers"]) == {"kirocrew-core", "kirocrew-swarm-board"}
     for banned in ("execute_bash", "fs_write", "session", "@kirocrew-core", "@kirocrew-dashboard"):
         assert banned not in cfg["tools"]
@@ -113,7 +113,7 @@ def test_member_specs_are_the_exact_allowlists() -> None:
     )
     for spec in (read, opened):
         assert not any(t.startswith("@kirocrew-core") or t == "session" for t in spec["tools"])
-        assert spec["managedToolPolicy"] == {"honourToolRefs": True}
+        assert spec["managedToolPolicy"]["honourToolRefs"] is True
 
 
 def test_swarm_specs_are_owned_not_custom() -> None:
@@ -201,3 +201,24 @@ def test_brief_naming_a_bot_or_one_member_is_refused() -> None:
         sb.parse_brief({"objective": "o", "done_when": "d", "bots": ["x"]})
     with pytest.raises(sb.SwarmError):
         sb.parse_brief({"objective": "o", "done_when": "d", "members_at_start": 1})
+
+
+def test_managed_servers_serve_exactly_the_allowlists() -> None:
+    """The policy answer each managed server reads (5.1): the facilitator's
+    kirocrew-core serves only the skill verbs, so task_run is refused; a member gets
+    no kirocrew-core or kirocrew-cron verb at all, and no facilitator board verb."""
+    from kiro_crew.agent_materialization import swarm_agents
+    from kiro_crew.dashboard.handlers.sessions_parts.tool_policy import _policy_answer
+
+    def include(cfg: dict[str, Any]) -> dict[str, list[str]]:
+        ans = _policy_answer(cfg["managedToolPolicy"], cfg, cfg["name"], None)
+        return {k: sorted(v) for k, v in (ans.get("include") or {}).items()}
+
+    fac = include(swarm_agents.facilitator_config())
+    assert fac["kirocrew-core"] == ["skill_fetch", "skill_search"]
+    assert fac["kirocrew-swarm-board"] == ["swarm_start", "swarm_status", "swarm_stop"]
+    assert fac["kirocrew-cron"] == []
+    for opened in (False, True):
+        mem = include(swarm_agents.member_config(opened))
+        assert mem["kirocrew-swarm-board"] == ["swarm_post", "swarm_read"]
+        assert mem["kirocrew-core"] == [] and mem["kirocrew-cron"] == []

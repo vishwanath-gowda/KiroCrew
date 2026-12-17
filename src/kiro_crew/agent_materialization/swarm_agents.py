@@ -141,7 +141,9 @@ def facilitator_config() -> dict[str, Any]:
             "kirocrew-core": managed_mcp._managed_opt_in_entry("mcp-core"),
             BOARD_SERVER: _board_entry(),
         },
-        "managedToolPolicy": {"honourToolRefs": True},
+        # The control plane mounts kirocrew-cron on every session whether or not a
+        # spec names it; denied whole here, so no cron job can start outside the run.
+        "managedToolPolicy": {"honourToolRefs": True, "excludeServers": ["kirocrew-cron"]},
     }
     skill_resources.map_prompt_skills(config, SKILL_KEY)
     return config
@@ -176,7 +178,13 @@ def member_config(open_tools: bool) -> dict[str, Any]:
         "tools": tools,
         "allowedTools": allowed,
         "mcpServers": servers,
-        "managedToolPolicy": {"honourToolRefs": True},
+        # kirocrew-core and kirocrew-cron are mounted on every session by the control
+        # plane; a member is denied both whole, so neither task_run, spawn_run nor a
+        # cron job can start work the board does not name (5.10).
+        "managedToolPolicy": {
+            "honourToolRefs": True,
+            "excludeServers": ["kirocrew-core", "kirocrew-cron"],
+        },
     }
 
 

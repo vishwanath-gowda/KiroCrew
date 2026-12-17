@@ -810,3 +810,38 @@ def test_hold_call_sites_are_classified() -> None:
     assert found == gained | left
     for rel in gained:
         assert "swarm_hold" in (root / rel).read_text(encoding="utf-8"), rel
+
+
+# ── audit (section 7) ──────────────────────────────────────────────────────
+
+
+def test_timer_completion_and_refusal_outcomes_are_audited(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        srt,
+        "audit",
+        lambda root, action, outcome="ok", detail="": rows.append((root, action, outcome)),
+    )
+    _start(env, members_at_start=2, member_cap=2, time_limit_min=1)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    _run(rt.recruit(ROOT, 1, "m1"))  # refused: at the cap
+    env["clock"][0] += 61
+    _run(rt.tick_root(ROOT))  # the timer expires the run
+    actions = {(a, o) for _, a, o in rows}
+    assert ("dispatched", "ok") in actions
+    assert ("recruit_refused", "denied") in actions
+    assert ("expired", "ok") in actions
+
+
+def test_accept_is_audited(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    rows: list[str] = []
+    monkeypatch.setattr(
+        srt, "audit", lambda root, action, outcome="ok", detail="": rows.append(action)
+    )
+    _start(env, members_at_start=2)
+    _accepting_board(env)
+    _run(env["rt"].tick_root(ROOT))
+    assert "accepted" in rows
