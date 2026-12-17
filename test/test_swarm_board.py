@@ -460,3 +460,16 @@ def test_final_spend_shows_in_the_view(tmp_path: Path) -> None:
     sb.system(ROOT, "spend", home=tmp_path, settled=3.5, in_flight=0.0, by={"m1": 2.0}, final=True)
     spend = sb.board_view(_events(tmp_path), T0 + 50)["spend"]
     assert spend == {"settled": 3.5, "in_flight": 0.0, "by": {"m1": 2.0}, "final": True}
+
+
+def test_view_slots_carry_their_last_board_write(tmp_path: Path) -> None:
+    _running(tmp_path, 2)
+    _finding(tmp_path)
+    sb.post(ROOT, "m1", "post", {"thread": "t1", "text": "x"}, home=tmp_path, now=T0 + 40)
+    rows = {r["slot"]: r for r in sb.board_view(_events(tmp_path), T0 + 50)["slots"]}
+    assert (rows["m1"]["writes"], rows["m1"]["last_kind"], rows["m1"]["last_at"]) == (
+        2,
+        "post",
+        T0 + 40,
+    )
+    assert rows["m2"]["writes"] == 0 and "last_at" not in rows["m2"]

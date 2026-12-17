@@ -1014,9 +1014,14 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
     spend: dict[str, Any] = {}
     outcome: dict[str, Any] = {}
+    #: Each writer's last board write and write count, for the Agents tab.
+    activity: dict[str, dict[str, Any]] = {}
     for ev in events:
         kind = ev.get("kind")
         who = ev.get("who")
+        if kind in MEMBER_KINDS | CHECKER_KINDS and isinstance(who, str):
+            row = activity.setdefault(who, {"writes": 0})
+            row.update(writes=row["writes"] + 1, last_at=ev.get("at"), last_kind=kind)
         if kind == "post":
             tid = str(ev.get("thread"))
             row = threads.setdefault(
@@ -1099,6 +1104,8 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
     deadline = start.get("deadline")
     state = run_state(events, now)
     slots = list(slots_of(events).values())
+    for row in slots:
+        row.update(activity.get(row["slot"], {"writes": 0}))
     return {
         "exists": True,
         "state": state,

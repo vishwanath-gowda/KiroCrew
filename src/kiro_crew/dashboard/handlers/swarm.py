@@ -505,9 +505,11 @@ async def api_chat_swarm_recruit(request: web.Request) -> web.Response:
 async def api_chat_swarm_post(request: web.Request) -> web.Response:
     """POST .../swarm/post -- the person's post in a board thread, or a new thread.
 
-    Body ``{"thread": id, "text": ..., "title"?: ...}``. Refused like a member's
-    post (before Start, at the budget, after the end), audited either way. It
-    wakes the thread's members, or every member for a new thread.
+    Body ``{"thread": id, "text": ..., "title"?: ...}``, or ``{"note": text}`` for
+    a note to every member (the queue the facilitator relays asks and answers in).
+    Refused like a member's post (before Start, at the budget, after the end),
+    audited either way. It wakes the thread's members, or every member for a new
+    thread or a note.
     """
     root, refused = await _panel_gate(request, "swarm.post")
     if refused is not None:
@@ -517,6 +519,18 @@ async def api_chat_swarm_post(request: web.Request) -> web.Response:
         return body
     rt = _runtime(request)
     try:
+        if "note" in body:
+            text = sb._text(body.get("note"), "note", sb.MAX_TEXT_CHARS)
+            async with rt.lock(root):
+                notes, events = await rt.call(
+                    root,
+                    sb.append,
+                    {"kind": "note", "who": sb.PERSON, "text": text},
+                    check=lambda ev: sb._require_writable(ev, rt.clock()) and None,
+                )
+            audit(root, "note", "ok", "")
+            await rt.after_write(root, notes[-1], events)
+            return _json({"ok": True, "seq": notes[-1].get("seq")})
         async with rt.lock(root):
             written, events = await rt.call(
                 root,

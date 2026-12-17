@@ -296,3 +296,14 @@ def test_person_post_route_writes_and_is_refused_like_a_member_post(app: dict[st
     bad = {"thread": "Not An Id", "text": "x"}
     status, body = _call(routes.api_chat_swarm_post, _req(app["app"], "POST", "/post", bad))
     assert status == 400 and body["code"] == "invalid_value"
+
+
+def test_person_note_route_reaches_every_member(app: dict[str, Any]) -> None:
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
+    sb.start(ROOT)
+    status, body = _call(
+        routes.api_chat_swarm_post, _req(app["app"], "POST", "/post", {"note": "web only"})
+    )
+    assert status == 200
+    notes = [e for e in sb.read_events(ROOT) if e["kind"] == "note"]
+    assert notes[-1]["who"] == sb.PERSON and notes[-1]["text"] == "web only"
