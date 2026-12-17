@@ -158,8 +158,15 @@ def _turn_errored(slot: Any) -> bool:
     if getattr(slot, "running", False):
         return False
     rows = getattr(slot, "messages", None) or []
-    last = rows[-1] if rows else None
-    return isinstance(last, dict) and "msg-err" in str(last.get("cls") or "")
+    # The last conversational row; status and bookkeeping rows after it are skipped.
+    for row in reversed(rows):
+        if not isinstance(row, dict) or row.get("role") not in _TURN_ROLES:
+            continue
+        return row.get("role") == "error" or "msg-err" in str(row.get("cls") or "")
+    return False
+
+
+_TURN_ROLES: Final[frozenset[str]] = frozenset({"user", "assistant", "inject", "error", "tool"})
 
 
 def smallest_budget(brief: sb.Brief, allowance: float) -> float:

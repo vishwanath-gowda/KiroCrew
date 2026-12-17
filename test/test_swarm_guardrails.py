@@ -935,7 +935,7 @@ def test_m1_seed_turn_that_errors_fails_the_member_and_replaces_it_once(
     row = sb.slots_of(_events())["m1"]
     assert row["replaced"] and row["session"] and row["session"] != first
     assert first in rt.closed
-    env["state"].slots[row["session"]].messages = [{"cls": "msg msg-err"}]
+    env["state"].slots[row["session"]].messages = [{"role": "error", "cls": "msg msg-err"}]
     _run(_settle_dispatch(rt))
     row = sb.slots_of(_events())["m1"]
     assert row["state"] == "failed" and "error" in row["reason"]
