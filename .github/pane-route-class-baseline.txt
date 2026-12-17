@@ -569,6 +569,8 @@ POST /api/spawn/{agent_id}/continue
 POST /api/spawn/{agent_id}/release
 POST /api/spawn/{agent_id}/release-deferred
 POST /api/spawn/{agent_id}/steer
+POST /api/swarm/facilitator
+POST /api/swarm/member
 POST /api/taskrunner/refine/answer
 POST /api/tasks/{task_id}
 POST /api/terminal/external-grant

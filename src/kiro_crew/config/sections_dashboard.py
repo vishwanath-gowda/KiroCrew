@@ -101,6 +101,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "remote_crew_chat",
     "session_environments",
     "session_harness",
+    # Has server behavior: kiro_crew.swarm_mode.preview_on gates the Swarm chip, every
+    # swarm route and the swarm runtime (dashboard/swarm_runtime.py); turning it off
+    # stops every running swarm board.
+    "swarm_mode",
     # Has server behavior: kiro_crew.acp.usage_limit_window reads it, through
     # usage_limit_contract.usage_limit_windows_on, when a Kiro limit error is raised.
     "usage_limit_windows",

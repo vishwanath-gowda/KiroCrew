@@ -611,6 +611,13 @@ async def switch_slot_agent(
                     slot.key,
                     exc_info=True,
                 )
+        # Swarm mode's own lock, beside the Crew Mode one (rfc-swarm-mode.md 5.1):
+        # ``None`` for every chat that is not a Swarm mode root.
+        from kiro_crew.dashboard.swarm_switch import _swarm_mode_lock_refusal
+
+        swarm_locked = _swarm_mode_lock_refusal(slot, agent_name, agent_kind, transcript_has_user)
+        if swarm_locked is not None:
+            return swarm_locked
         locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller, transcript_has_user)
         if locked is not None:
             return locked
@@ -949,6 +956,9 @@ async def switch_slot_agent(
         # above ran before agent resolution, and a send that lands while resolution
         # awaits (a slash command completes without either switch lock) gives an
         # empty root its first user message, which is what locks it.
+        swarm_locked = _swarm_mode_lock_refusal(slot, agent_name, agent_kind, transcript_has_user)
+        if swarm_locked is not None:
+            return swarm_locked
         locked = _crew_mode_lock_refusal(slot, agent_name, agent_kind, caller, transcript_has_user)
         if locked is not None:
             return locked

@@ -633,6 +633,9 @@ def main() -> None:
     # like mcp-dashboard: mounted only for an agent whose spec grants it, so a
     # session that is neither a conductor nor a worker spends nothing on it.
     sub.add_parser("mcp-work")
+    # mcp-swarm-board (MCP server: Swarm mode's board tools). Opt-in, mounted only
+    # on the Swarm mode facilitator and member specs.
+    sub.add_parser("mcp-swarm-board")
     # mcp-crew-log (MCP server — the three read-only crew-log tools). Opt-in like
     # the two above: the crew log is an optional subsystem behind a flag, so a
     # session that never verifies or audits it spends nothing on the set.
@@ -1175,6 +1178,8 @@ def main() -> None:
         importlib.import_module("kiro_crew.mcp_dashboard").run_mcp_server()
     elif args.command == "mcp-work":
         importlib.import_module("kiro_crew.mcp_work").run_mcp_server()
+    elif args.command == "mcp-swarm-board":
+        importlib.import_module("kiro_crew.mcp_swarm_board").run_mcp_server()
     elif args.command == "mcp-crew-log":
         importlib.import_module("kiro_crew.mcp_crew_log").run_mcp_server()
     elif args.command == "mcp-debug":

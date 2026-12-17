@@ -201,6 +201,16 @@ async def _delete_claimed_session(
         except Exception:
             logger.warning("cleanup failed for session %s", key, exc_info=True)
         state.release_deleted_slot_keys(_history_delete_candidate_keys(key))
+        # Swarm mode's board and hold go with their chat (rfc-swarm-mode.md 5.9); a
+        # no-op for a chat with no board.
+        try:
+            from kiro_crew import swarm_board, swarm_hold
+
+            for _swarm_key in {key, *_history_delete_candidate_keys(key)}:
+                if await asyncio.to_thread(swarm_board.delete_board, _swarm_key):
+                    await asyncio.to_thread(swarm_hold.drop, _swarm_key)
+        except Exception:
+            logger.warning("swarm board cleanup failed for session %s", key, exc_info=True)
         state.push_slots_update()
         state.push_refresh("history")
     return web.json_response({"ok": ok})

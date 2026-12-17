@@ -10,7 +10,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import agent_state, crew_mode, hooks, member_goals
+from kiro_crew import agent_state, crew_mode, hooks, member_goals, swarm_mode
 from kiro_crew import members as members_mod
 from kiro_crew.acp_backends import (
     ACP_BACKENDS_KNOWN,
@@ -27,6 +27,8 @@ from kiro_crew.agent_files import (
     LITE_AGENT_FILENAME,
     MATE_CONDUCTOR_AGENT_FILENAME,
     MATE_WORKER_AGENT_FILENAME,
+    SWARM_MEMBER_OPEN_AGENT_FILENAME,
+    SWARM_MEMBER_READ_AGENT_FILENAME,
 )
 from kiro_crew.config.loader import (
     KiroCrewConfig,
@@ -93,6 +95,9 @@ _BACKGROUND_ONLY_FILES = frozenset(
         DASHBOARD_MANAGER_AGENT_FILENAME,
         MATE_CONDUCTOR_AGENT_FILENAME,
         MATE_WORKER_AGENT_FILENAME,
+        # Swarm mode's member specs: opened only by the swarm dispatcher.
+        SWARM_MEMBER_READ_AGENT_FILENAME,
+        SWARM_MEMBER_OPEN_AGENT_FILENAME,
     }
 )
 
@@ -486,5 +491,10 @@ async def _build_catalog(
             _roster_mask(agent) if redact else agent
             for agent in sorted(crew_mode.conductor_agents(config))
         ],
+        # Swarm mode (rfc-swarm-mode.md 5.1): its facilitator and member specs, which
+        # a normal chat's picker also leaves out, and the facilitator the composer's
+        # Swarm chip switches to, named only while the ``swarm_mode`` preview is on.
+        "swarm_agents": sorted(swarm_mode.SWARM_AGENTS),
+        "swarm_agent": swarm_mode.SWARM_AGENT if swarm_mode.preview_on(config) else "",
     }
     return BoardAnswer(200, _body(web.json_response(payload)))

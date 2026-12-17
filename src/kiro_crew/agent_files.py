@@ -67,6 +67,12 @@ RESEARCH_AGENT_FILENAME = "kirocrew-research.json"
 TEAM_LEAD_AGENT_FILENAME = "kirocrew-team-lead.json"
 HEARTBEAT_AGENT_FILENAME = "kirocrew-heartbeat.json"
 DASHBOARD_MANAGER_AGENT_FILENAME = "kirocrew-dashboard-manager.json"
+# Swarm mode (docs/request-for-change/rfc-swarm-mode.md): the facilitator a Swarm
+# mode chat runs on, and the two member specs (read-only and open). Swarm-only
+# specs, installed by ``agent_materialization/swarm_agents.py``; none is a conductor.
+SWARM_AGENT_FILENAME = "kirocrew-swarm.json"
+SWARM_MEMBER_READ_AGENT_FILENAME = "kirocrew-swarm-member-read.json"
+SWARM_MEMBER_OPEN_AGENT_FILENAME = "kirocrew-swarm-member-open.json"
 
 # The dashboard manager's agent NAME, derived from its filename: kiro-cli resolves
 # ``<agents dir>/<name>.json``, so a spec whose ``name`` drifted from it cannot be
@@ -157,6 +163,9 @@ OWNED_KIRO_AGENT_FILES = (
     TEAM_LEAD_AGENT_FILENAME,
     HEARTBEAT_AGENT_FILENAME,
     DASHBOARD_MANAGER_AGENT_FILENAME,
+    SWARM_AGENT_FILENAME,
+    SWARM_MEMBER_READ_AGENT_FILENAME,
+    SWARM_MEMBER_OPEN_AGENT_FILENAME,
 )
 
 #: The agent names Kiro Crew writes those specs under: its service agents and the

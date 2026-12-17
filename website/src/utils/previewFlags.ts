@@ -370,6 +370,15 @@ export const PREVIEW_CREW_REPLY_STATUS = `${PREVIEW_FLAG_PREFIX}crew-reply-statu
 export const PREVIEW_CREW_API_DATA = `${PREVIEW_FLAG_PREFIX}crew-api-data`
 
 /**
+ * Swarm mode: a second chat mode beside Conductor mode, where a facilitator helps
+ * write a brief and a group of identical members works one objective through a
+ * shared board. Shows the composer's Swarm chip and the Swarm panel. The gateway
+ * reads `dashboard.feature_previews.swarm_mode` too (`kiro_crew.swarm_mode.preview_on`):
+ * off, every swarm route is refused and every running swarm stops. Default OFF.
+ */
+export const PREVIEW_SWARM_MODE = `${PREVIEW_FLAG_PREFIX}swarm-mode`
+
+/**
  * Every live preview-flag key, the ones the gateway keeps. Each one's name (see
  * {@link previewFlagName}) is a writable `dashboard.feature_previews.<name>` path
  * in the gateway config; `test_feature_previews_config.py` pins this list equal
@@ -406,6 +415,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_USAGE_LIMIT_WINDOWS,
   PREVIEW_CREW_API_DATA,
   PREVIEW_USAGE_LIMIT_PAUSE,
+  PREVIEW_SWARM_MODE,
 ]
 
 /**

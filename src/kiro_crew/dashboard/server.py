@@ -1783,6 +1783,14 @@ async def start_dashboard(
     state._background_tasks.add(_crew_task)
     _crew_task.add_done_callback(state._background_tasks.discard)
 
+    # Swarm mode's runtime (rfc-swarm-mode.md 5.3-5.7): started only while the
+    # ``swarm_mode`` preview is on; reconciles every board from disk.
+    from kiro_crew.dashboard import swarm_runtime
+
+    _swarm_task = asyncio.create_task(swarm_runtime.boot(state))
+    state._background_tasks.add(_swarm_task)
+    _swarm_task.add_done_callback(state._background_tasks.discard)
+
     # A crewmate the migration above moved tells its user once, in its own
     # thread; a thread not open yet is offered it at its next turn end.
     from kiro_crew.dashboard.mate_thread_wakes import offer_upgrade_notices

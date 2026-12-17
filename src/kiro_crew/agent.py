@@ -367,6 +367,9 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         create_first_crewmate_once,
         first_crewmate_was_created,
     )
+    from kiro_crew.agent_materialization.swarm_agents import (  # noqa: F401
+        install_swarm_agents,
+    )
     from kiro_crew.agent_materialization.fork_refresh import (  # noqa: F401
         _FORK_REFRESH_WAIT_SECS,
         SharedTemplateOverCeiling,
@@ -726,6 +729,14 @@ _MANAGED_MCP_SERVERS: dict[str, dict] = {
     # governance ceiling on the way in.
     "kirocrew-work": {
         "invocation_fn": lambda: _kirocrew_mcp_invocation("mcp-work"),
+        "opt_in": True,
+    },
+    # Swarm mode's board (``mcp_swarm_board``; docs/request-for-change/rfc-swarm-mode.md
+    # 5.1). ``opt_in``: mounted only on the facilitator and the two member specs, which
+    # hand-build the entry. No ``autoApprove`` key, for the reason every set above has
+    # none; the swarm specs grant each verb in ``allowedTools`` instead.
+    "kirocrew-swarm-board": {
+        "invocation_fn": lambda: _kirocrew_mcp_invocation("mcp-swarm-board"),
         "opt_in": True,
     },
     # Read-only reads over the crew log (list the logs, page one, read a fold).
@@ -1251,6 +1262,8 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "create_first_crewmate_once",
         "first_crewmate_was_created",
     ),
+    # Swarm mode's facilitator and member specs (rfc-swarm-mode.md 5.1, 5.10).
+    "kiro_crew.agent_materialization.swarm_agents": ("install_swarm_agents",),
 }
 
 
@@ -1742,6 +1755,7 @@ from kiro_crew.agent_materialization import (  # noqa: E402, F401 -- the owners 
     service_agents,
     shared_template_view,
     skill_resources,
+    swarm_agents,
     worker_agent,
 )
 

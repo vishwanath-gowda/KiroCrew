@@ -662,6 +662,12 @@ async def api_chat_slot_fork(
     source_creator = str(getattr(source.slot, "_created_by", "") or "")
     cron_creator = source_creator if is_cron_creator(source_creator, state, cron_creator) else ""
     to_template = await conductor_root_fork_template(source.slot, source.execution)
+    if not to_template:
+        # A fork of a Swarm mode chat is a plain chat (rfc-swarm-mode.md 5.1);
+        # ``""`` for every other slot.
+        from kiro_crew.dashboard.swarm_switch import swarm_root_fork_template
+
+        to_template = await swarm_root_fork_template(source.slot, source.execution)
     try:
         result = await fork_slot(
             state,

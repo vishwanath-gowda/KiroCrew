@@ -120,9 +120,9 @@ def _crew_paused(slot: "_ChatSlot") -> bool:
     Asked before anything is truncated, so a refused edit leaves the chat as it
     was instead of a rewritten history with no turn behind it.
     """
-    from kiro_crew import crew_pause
+    from kiro_crew import crew_pause, swarm_hold
 
-    return crew_pause.holds_slot(slot)
+    return (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot))
 
 
 def _crew_paused_response(slot: "_ChatSlot") -> web.Response:

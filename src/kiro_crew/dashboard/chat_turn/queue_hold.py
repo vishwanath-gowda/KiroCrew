@@ -103,10 +103,10 @@ def turn_end_starts(state: DashboardState, slot: _ChatSlot) -> frozenset[str]:
     """Ids of the queued entries the drain at this turn's end may start on its own,
     by the drain's own Pause all, user hold and restored-card rules."""
     # Imported here: this module's functions run on the composing module's globals.
-    from kiro_crew import crew_pause
+    from kiro_crew import crew_pause, swarm_hold
     from kiro_crew.dashboard import responsive_chat
 
-    if not slot._queue or crew_pause.holds_slot(slot):
+    if not slot._queue or (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)):
         return frozenset()
     hold = _user_hold(state, slot, priority_id=responsive_chat.first_priority_id(slot))
     if hold.users:

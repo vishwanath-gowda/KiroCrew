@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         logger,
         repair_agent_configs,
         service_agents,
+        swarm_agents,
         sync_aim_packages,
         worker_agent,
     )
@@ -205,6 +206,15 @@ def _install_sibling_specs(
             composition_error = composition_error or exc
         except Exception:
             logger.debug("kirocrew-dashboard-manager agent install failed", exc_info=True)
+        # Swarm mode's facilitator and member specs (rfc-swarm-mode.md 5.1, 5.10). Its
+        # own try, never folded into ``conductor_held``: a swarm install failure
+        # leaves Conductor mode's ceiling sync exactly as it would be without it.
+        try:
+            swarm_agents.install_swarm_agents()
+        except PlatformCompositionError as exc:
+            composition_error = composition_error or exc
+        except Exception:
+            logger.warning("Swarm mode agent install failed", exc_info=True)
         # Every install, fresh or upgraded, creates its first crewmate once (a
         # one-time marker, so a deleted one is never re-created). The reserved
         # ``default`` member is never touched. Boot keeps going either way.

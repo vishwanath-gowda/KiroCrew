@@ -935,12 +935,12 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     if card_origin:
         message = card_send.card_turn_text(message)
 
-    from kiro_crew import crew_pause
+    from kiro_crew import crew_pause, swarm_hold
     from kiro_crew.dashboard import responsive_chat
 
     # Conductor mode "Pause all" holds this session: a send is queued, not started,
     # and waits for Resume all (or the session's own Continue).
-    _crew_paused = crew_pause.holds_slot(slot)
+    _crew_paused = (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot))
     _responsive_eligible = False
     # The responsive path records its send as the person's own
     # (`directive_user_origin=True`), so only a person's send may take it.
@@ -989,7 +989,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     )
 
     # Asked again after the replay await: a Pause all may have landed during it.
-    _crew_paused = _crew_paused or crew_pause.holds_slot(slot)
+    _crew_paused = _crew_paused or (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot))
     if card_origin and (slot.turn_running or slot._turn_admission_reserved or _crew_paused):
         # Idle when the gate looked; a turn started since, or a Pause all landed. A
         # card never queues or steers, so it is refused rather than parked behind the
@@ -1618,7 +1618,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # A Pause all that landed during the admission awaits holds this session.
         # Nothing is recorded yet, so the send is refused whole and the sender
         # can send it again after Resume all.
-        if crew_pause.holds_slot(slot):
+        if (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)):
             slot._has_reader = False
             await turn_admission.abandon()
             from kiro_crew.bot_pause import paused_text
@@ -1734,14 +1734,14 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # not start, and the row stays a message that was stopped unanswered.
             # The paused prompt is owed to Resume all (as at the dispatch gate);
             # a pause lifted before that is recorded lets the turn start.
-            held = crew_pause.holds_slot(slot)
+            held = (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot))
             if held and slot._stop_generation == _stop_gen_before_hold:
                 try:
                     held = await asyncio.to_thread(crew_pause.owe_turn, slot.key)
                 except Exception:
                     # As at the dispatch gate: end it, as the hold says.
                     logger.warning("crew pause: could not record the turn owed to %s", slot.key)
-                held = held or crew_pause.holds_slot(slot)
+                held = held or (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot))
             if slot._stop_generation != _stop_gen_before_hold or held:
                 # Release capacity before the drain tries to admit its next turn.
                 await turn_admission.abandon()

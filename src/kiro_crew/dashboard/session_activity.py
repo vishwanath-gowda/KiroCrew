@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from kiro_crew import crew_pause
+from kiro_crew import crew_pause, swarm_hold
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key, session_key_for
 from kiro_crew.dashboard.slot_preparing import is_preparing
 
@@ -92,7 +92,7 @@ def session_activity(state: Any, slot: Any, *, slot_key: str = "") -> tuple[Sess
     if (
         bool(getattr(slot, "_pending_synthesis", False))
         and not stop_report_hold.holds(slot)
-        and not (getattr(slot, "key", "") and crew_pause.holds_slot(slot))
+        and not (getattr(slot, "key", "") and (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)))
     ):
         _add(activity, "synthesis")
 

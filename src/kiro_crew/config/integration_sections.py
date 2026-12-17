@@ -149,6 +149,7 @@ MANAGED_STUB_FOLLOWERS: tuple[str, ...] = (
     "kirocrew-panel",
     "kirocrew-dashboard",
     "kirocrew-work",
+    "kirocrew-swarm-board",
     "kirocrew-crew-log",
     "kirocrew-debug",
 )

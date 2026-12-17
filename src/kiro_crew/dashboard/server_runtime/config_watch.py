@@ -378,6 +378,16 @@ def _register_config_watch(
         # A failure propagates so the watcher retries the apply.
         await stale_wake.sync_job(getattr(state, "crons", None))
 
+    async def _sync_swarm_mode(change: ConfigChange) -> None:
+        # Swarm mode's preview (rfc-swarm-mode.md section 8, Rollback): on starts
+        # the swarm runtime; off stops every running board, its timer and sampler,
+        # closes its members and removes its hold.
+        if not change.touched("dashboard.feature_previews"):
+            return
+        from kiro_crew.dashboard import swarm_runtime
+
+        await swarm_runtime.on_config_change(state)
+
     def _count_chat_runtime_sharing_toggle(change: ConfigChange) -> None:
         # Adoption telemetry: one count per on/off flip of the preview, from
         # whichever writer flipped it. A synthesized change has no old document.
@@ -535,6 +545,11 @@ def _register_config_watch(
             "dashboard.feature_previews",
             callback=_sync_stale_wake,
             name="dashboard.stale_wake",
+        ),
+        live.subscribe(
+            "dashboard.feature_previews",
+            callback=_sync_swarm_mode,
+            name="dashboard.swarm_mode",
         ),
         live.subscribe(
             "dashboard.feature_previews",

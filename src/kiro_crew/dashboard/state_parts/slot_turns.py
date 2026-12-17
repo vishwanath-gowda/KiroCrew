@@ -932,7 +932,7 @@ def enqueue_or_run_prompt(
     ``running == False`` within a single loop iteration.
     """
     # A conductor mode "Pause all" holds this session: queue, never start.
-    from kiro_crew import crew_pause
+    from kiro_crew import crew_pause, swarm_hold
 
     # circular import: chat_utils_injected_rows imports through state.
     from kiro_crew.dashboard.chat_utils_injected_rows import (
@@ -945,7 +945,7 @@ def enqueue_or_run_prompt(
     # whether the slot is idle or busy.
     if gateway_prompt_kind and gateway_prompt_kind not in GATEWAY_PROMPT_INJECT_KINDS:
         raise ValueError(f"unknown gateway prompt kind: {gateway_prompt_kind!r}")
-    if self.running or crew_pause.holds_slot(self) or (behind_waiting and self._queue):
+    if self.running or (crew_pause.holds_slot(self) or swarm_hold.holds_slot(self)) or (behind_waiting and self._queue):
         # circular import: session_control imports this module at module level.
         from kiro_crew.dashboard.chat_delivery import start_queue_persist
         from kiro_crew.dashboard.session_control import containment_meta

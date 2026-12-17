@@ -256,6 +256,7 @@ _KIROCREW_MCP_SUBCOMMANDS = frozenset(
         "mcp-core",
         "mcp-cron",
         "mcp-work",
+        "mcp-swarm-board",
         "mcp-computer",
         "mcp-dashboard",
         "mcp-crew-log",

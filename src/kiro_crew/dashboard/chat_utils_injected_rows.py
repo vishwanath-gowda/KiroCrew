@@ -482,12 +482,18 @@ WORKFLOW_FOLLOWUP_KIND = "workflow_followup"
 #: drains as an ``inject`` row (``injectKind: heartbeat``), never the person's bubble.
 HEARTBEAT_PROMPT_KIND = "heartbeat_prompt"
 
+#: Swarm mode's wake and seed prompts (``dashboard/swarm_runtime``): Kiro Crew's own
+#: words plus board ids, so they draw as a notice (``injectKind: swarm``), never the
+#: person's bubble (rfc-swarm-mode.md 5.6).
+SWARM_PROMPT_KIND = "swarm_prompt"
+
 #: The gateway prompts ``_ChatSlot.enqueue_or_run_prompt`` can carry, each mapped
 #: to the ``injectKind`` of the row it writes on the run arm and drains to when
 #: queued, so both arms draw the same row.
 GATEWAY_PROMPT_INJECT_KINDS = {
     WORKFLOW_FOLLOWUP_KIND: "workflow",
     HEARTBEAT_PROMPT_KIND: "heartbeat",
+    SWARM_PROMPT_KIND: "swarm",
 }
 
 #: Provenance banner wrapped around every app-originated message. Structural

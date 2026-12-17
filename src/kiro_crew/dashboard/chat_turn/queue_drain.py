@@ -653,9 +653,9 @@ async def _start_next_queued_turn(
     # A conductor mode "Pause all" holds the root and every member it stopped: the
     # queue stays as it is until Resume all (or the member's own Continue) lets it go.
     # Imported here: this module's functions run on the composing module's globals.
-    from kiro_crew import crew_pause
+    from kiro_crew import crew_pause, swarm_hold
 
-    if slot._queue and crew_pause.holds_slot(slot):
+    if slot._queue and (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)):
         return False
 
     # A drain that follows a turn's end marks that end before it writes anything:
@@ -814,7 +814,7 @@ async def _start_next_queued_turn(
 
     # Asked again after the parked-work probes above: a Pause all published
     # during them holds this drain too, with the queue left as it is.
-    if slot._queue and crew_pause.holds_slot(slot):
+    if slot._queue and (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)):
         return False
 
     try:

@@ -59,6 +59,7 @@ _CORE_MANAGED_MCP_NAMES = frozenset(
         "kirocrew-computer",
         "kirocrew-dashboard",
         "kirocrew-work",
+        "kirocrew-swarm-board",
         "kirocrew-crew-log",
         "kirocrew-debug",
         "kirocrew-panel",

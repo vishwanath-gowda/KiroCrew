@@ -185,6 +185,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # the tools' internal-secret calls fall through to cookie auth and are
         # refused before the handler's own session recognition can run.
         "/api/work-ledger",
+        # MCP-only (the kirocrew-swarm-board tools); no browser caller. Prefix
+        # matching covers "/facilitator" and "/member".
+        "/api/swarm",
         # MCP-only (the three kirocrew-crew-log read tools); no browser caller.
         # Prefix matching covers "/sessions", "/resolve" and every "/units/..."
         # sub-route. STRICT, not mixed, for the reason the session-control block

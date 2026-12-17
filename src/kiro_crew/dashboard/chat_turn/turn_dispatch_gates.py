@@ -968,6 +968,32 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         # Resume all lifted the hold before the obligation was written, so
         # nothing would continue this turn: it runs now instead of ending.
         logger.info("crew pause: lifted while %s waited at dispatch; running it", session_key)
+    # Swarm mode (rfc-swarm-mode.md 5.1, 5.4): the swarm hold and the budget and
+    # backend admission, beside the unchanged Pause all check. Both answer "go on"
+    # for every slot no swarm board or hold names, so other chats are unchanged.
+    from kiro_crew import swarm_hold
+    from kiro_crew.dashboard import swarm_runtime
+
+    if swarm_hold.holds_slot(slot):
+        logger.info("Aborting dispatch for %s: its swarm holds it", session_key)
+        try:
+            await asyncio.to_thread(
+                swarm_hold.owe_turn, swarm_runtime.root_of_held(slot.key), slot.key
+            )
+        except Exception:
+            logger.warning("swarm hold: could not record the turn owed to %s", slot.key)
+        crew_log_emit.on_turn_refused(
+            _crew_log_sid, _crew_log_turn_no, "swarm_held", turn._crew_log_actor, depth=_prompt_depth
+        )
+        return _Flow.END
+    _swarm_refusal = swarm_runtime.admit_turn(slot)
+    if _swarm_refusal:
+        logger.info("Aborting dispatch for %s: %s", session_key, _swarm_refusal)
+        slot.append("notice", f"Swarm: {_swarm_refusal}", "msg msg-info")
+        crew_log_emit.on_turn_refused(
+            _crew_log_sid, _crew_log_turn_no, "swarm_refused", turn._crew_log_actor, depth=_prompt_depth
+        )
+        return _Flow.END
     # The consume-seam supersession check ran at turn ENTRY, but the whole
     # preparation path (session acquisition, prompt assembly) is awaited
     # between there and this point. A correction the user queued during

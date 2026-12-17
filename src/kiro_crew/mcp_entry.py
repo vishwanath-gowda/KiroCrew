@@ -42,6 +42,7 @@ SLIM_SERVERS: dict[str, tuple[str, str]] = {
     # The same dispatch in cli.main, and the same light import (no aiohttp,
     # boto3 or slack_sdk; test_mcp_slim_entry checks each module).
     "mcp-work": ("kiro_crew.mcp_work", "run_mcp_server"),
+    "mcp-swarm-board": ("kiro_crew.mcp_swarm_board", "run_mcp_server"),
     "mcp-computer": ("kiro_crew.mcp_computer", "run_mcp_server"),
     "mcp-crew-log": ("kiro_crew.mcp_crew_log", "run_mcp_server"),
     "mcp-debug": ("kiro_crew.mcp_debug", "run_mcp_server"),

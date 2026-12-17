@@ -239,7 +239,7 @@ def armed_resume_iso(slot: Any) -> str | None:
 
 def _may_continue(state: DashboardState, armed: _Armed, slot: Any) -> bool:
     """Whether the armed chat may take its continue now; every automatic wake asks the same."""
-    from kiro_crew import crew_pause
+    from kiro_crew import crew_pause, swarm_hold
     from kiro_crew.dashboard.goal_reminder import gateway_stopping
     from kiro_crew.dashboard.relay_archive import is_relay_archive
 
@@ -248,7 +248,7 @@ def _may_continue(state: DashboardState, armed: _Armed, slot: Any) -> bool:
         and state._slots.get(armed.key) is slot
         and armed.holds(slot)
         and not is_relay_archive(slot)
-        and not crew_pause.holds_slot(slot)
+        and not (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot))
         and not gateway_stopping()
     )
 

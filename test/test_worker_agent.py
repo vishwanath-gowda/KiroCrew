@@ -1181,6 +1181,7 @@ def test_the_unassignable_set_is_derived_from_the_registry(monkeypatch):
             "kirocrew-debug",
             "kirocrew-panel",
             "kirocrew-secrets",
+            "kirocrew-swarm-board",
         }
     )
     monkeypatch.setitem(

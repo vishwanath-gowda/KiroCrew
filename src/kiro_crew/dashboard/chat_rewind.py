@@ -237,9 +237,9 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "slot is closing", "code": "slot_closing"}, status=409
             )
-        from kiro_crew import bot_pause, crew_pause
+        from kiro_crew import bot_pause, crew_pause, swarm_hold
 
-        if crew_pause.holds_slot(slot):
+        if (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)):
             # Nothing is truncated: a rewind whose replacement turn cannot run
             # while the crew is paused would leave a rewritten chat unanswered.
             text = bot_pause.paused_text(slot, "turn")

@@ -675,6 +675,18 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Gateway auth middleware; an app token is answered 404 and SEL-audited, as the
     # usage series read (handlers/usage_wrapped.py). Reads the usage shards only.
     ("GET", "/api/usage/wrapped"): RouteAccess("usage.wrapped.read", UNSTABLE),
+    # Swarm mode (handlers/swarm.py). The two /api/swarm routes are MCP-only, under
+    # the work-ledger caller gate; the chat-slot routes are the Swarm panel's, owner
+    # dashboard only with no app caller (crew_workers._gate).
+    ("POST", "/api/swarm/facilitator"): RouteAccess("swarm.facilitate", UNSTABLE),
+    ("POST", "/api/swarm/member"): RouteAccess("swarm.member", UNSTABLE),
+    ("GET", "/api/chat/slots/{slot}/swarm"): RouteAccess("swarm.read", UNSTABLE),
+    ("POST", "/api/chat/slots/{slot}/swarm/start"): RouteAccess("swarm.start", UNSTABLE),
+    ("POST", "/api/chat/slots/{slot}/swarm/stop"): RouteAccess("swarm.stop", UNSTABLE),
+    ("POST", "/api/chat/slots/{slot}/swarm/pause"): RouteAccess("swarm.pause", UNSTABLE),
+    ("POST", "/api/chat/slots/{slot}/swarm/resume"): RouteAccess("swarm.resume", UNSTABLE),
+    ("POST", "/api/chat/slots/{slot}/swarm/budget"): RouteAccess("swarm.budget", UNSTABLE),
+    ("POST", "/api/chat/slots/{slot}/swarm/recruit"): RouteAccess("swarm.recruit", UNSTABLE),
     # Owner dashboard only, from this machine's own browser; never an app token or
     # an internal caller (slack_shared_access.py). Writes one listed person's role
     # or name to the people record.

@@ -121,6 +121,22 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
     )
 
     paused_text = bot_pause.paused_text(slot, "turn")
+    # Swarm mode's hold (rfc-swarm-mode.md 5.4): Continue on a held swarm member is
+    # refused; only the Swarm panel's Resume, a raise or the end of the run lifts it.
+    # False for every slot no swarm record names.
+    from kiro_crew import swarm_hold
+
+    if swarm_hold.holds_slot(slot):
+        held = swarm_hold.record(swarm_hold.root_of(slot.key)) or {}
+        return web.json_response(
+            {
+                "error": "this swarm member is held: "
+                + ", ".join(sorted(held.get("reasons") or {}) or ["hold"]),
+                "code": "swarm_held",
+                "reasons": sorted(held.get("reasons") or {}),
+            },
+            status=409,
+        )
     if crew_pause.root_paused(slot.key) and crew_pause.slot_is_pause_root(slot):
         return web.json_response({"error": paused_text, "code": "crew_paused"}, status=409)
     released: dict[str, dict[str, Any]] = {}

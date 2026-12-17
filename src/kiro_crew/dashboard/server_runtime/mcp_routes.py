@@ -215,6 +215,10 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/work-ledger/rebuild", _deferred_work_ledger("api_work_ledger_rebuild")
     )
+    # Swarm mode's board (``handlers/swarm.py``): the ``kirocrew-swarm-board`` tools'
+    # MCP-only calls, on their own path, under the work-ledger caller gate.
+    app.router.add_post("/api/swarm/facilitator", _deferred("swarm", "api_swarm_facilitator"))
+    app.router.add_post("/api/swarm/member", _deferred("swarm", "api_swarm_member"))
     # Mediated-secret egress (kirocrew-secrets MCP tool). Both are MCP-only, loopback
     # + gateway-IPC-secret callers — no browser posts to them (they are in
     # ``_STRICT_INTERNAL_API_PATHS``). The capability endpoint redeems the single-use
@@ -551,6 +555,13 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/chat/slots/{slot}/crew-workers/resume", _deferred("crew_pause", "api_crew_resume")
     )
+    # Swarm mode's Swarm panel (``handlers/swarm.py``): owner-only, no app caller.
+    app.router.add_get("/api/chat/slots/{slot}/swarm", _deferred("swarm", "api_chat_swarm"))
+    for _swarm_action in ("start", "stop", "pause", "resume", "budget", "recruit"):
+        app.router.add_post(
+            f"/api/chat/slots/{{slot}}/swarm/{_swarm_action}",
+            _deferred("swarm", f"api_chat_swarm_{_swarm_action}"),
+        )
     # What became of a Run in terminal: tells the owning crewmate thread, under the
     # same owner-only, no-app gate as the side-panel routes above.
     app.router.add_post(

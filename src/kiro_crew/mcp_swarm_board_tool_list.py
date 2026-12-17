@@ -1,0 +1,172 @@
+"""The tool catalogue of the ``kirocrew-swarm-board`` MCP server (Swarm mode, RFC 5.1).
+
+What ``tools/list`` returns and what ``initialize`` says about the server. The
+handlers live in :mod:`kiro_crew.mcp_swarm_board`. The server is mounted only on the
+facilitator and the two member specs; every verb is checked again in the gateway
+against the board, so a caller that is not the run's facilitator or a member the
+board names gets ``not_a_swarm``.
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+from kiro_crew.mcp_shared_listing import StdioServer
+
+SERVER_NAME = "kirocrew-swarm-board"
+SERVER_VERSION = "1.0.0"
+
+FACILITATOR_TOOLS: tuple[str, ...] = ("swarm_start", "swarm_status", "swarm_stop")
+MEMBER_TOOLS: tuple[str, ...] = ("swarm_read", "swarm_post")
+SWARM_TOOLS: tuple[str, ...] = FACILITATOR_TOOLS + MEMBER_TOOLS
+
+def _id(what: str) -> dict[str, Any]:
+    return {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+        "maxLength": 40,
+        "description": f"{what}: lower-case letters, digits and dashes, at most 40 characters.",
+    }
+
+_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "swarm_start",
+        "description": (
+            "Record the swarm brief as PROPOSED. Nothing runs until the person presses "
+            "Start on the Swarm panel; calling this again before Start replaces the brief. "
+            "The brief sets limits only, never roles, a plan or workstreams."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "objective": {"type": "string", "description": "The open objective."},
+                "done_when": {"type": "string", "description": "What done means."},
+                "style": {
+                    "type": "string",
+                    "enum": ["free", "research"],
+                    "description": "free (default, self-organizing) or research (checked deliverable).",
+                },
+                "style_reason": {"type": "string", "description": "One line: why this style."},
+                "members_at_start": {"type": "integer", "minimum": 2, "maximum": 12, "description": "Members opened at Start (default 3)."},
+                "member_cap": {"type": "integer", "minimum": 2, "maximum": 12, "description": "Most members the run may plan (default 5)."},
+                "time_limit_min": {"type": "integer", "minimum": 1, "maximum": 1440, "description": "Minutes from Start (default 30)."},
+                "budget_credits": {
+                    "type": "number",
+                    "description": "Best-effort credit budget; omit for none (then no recruits).",
+                },
+                "memory": {"type": "string", "enum": ["none", "chat"], "description": "none (default) or chat: members read this chat's memory."},
+                "tools": {"type": "string", "enum": ["read-only", "open"], "description": "read-only (default) or open (file writes and commands under the person's approval rules)."},
+                "quiet_secs": {"type": "integer", "minimum": 30, "maximum": 3600, "description": "Quiet period before a proposal with a third of its voters' endorsements passes (default 300)."},
+                "max_checks": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Research mode: checker attempts (default 2)."},
+                "check_limit_min": {"type": "integer", "minimum": 1, "maximum": 120, "description": "Research mode: minutes per check (default 10)."},
+            },
+            "required": ["objective", "done_when"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "swarm_status",
+        "description": (
+            "Read the swarm board (state, members, threads, findings, proposals, asks, "
+            "budget, time left). With note=..., first post the person's words as a note "
+            "every member can read (as data)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"note": {"type": "string", "maxLength": 4000, "description": "The person's words to post as a note every member reads."}},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "swarm_stop",
+        "description": "End the swarm run now. Cannot be undone; members are closed.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"reason": {"type": "string", "maxLength": 480, "description": "Why the run stops."}},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "swarm_read",
+        "description": (
+            "Read the swarm board and what changed for you since your last read. The "
+            "first call joins you to the swarm."
+        ),
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "swarm_post",
+        "description": (
+            "Write to the swarm board. kind: post (thread, text, title?, cites?), finding "
+            "(finding, text, sources?), propose (text, cites, answers?), endorse/challenge/"
+            "withdraw (proposal, text?), recruit (text), ask (text: a question for the "
+            "person), check (research-mode checker only: result pass|fail, text)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "description": "What this write is; see the tool description for each kind's fields.",
+                    "enum": [
+                        "post",
+                        "finding",
+                        "propose",
+                        "endorse",
+                        "challenge",
+                        "withdraw",
+                        "recruit",
+                        "ask",
+                        "check",
+                    ],
+                },
+                "thread": _id("The thread id (kind=post)"),
+                "title": {"type": "string", "maxLength": 120, "description": "A thread title (kind=post)."},
+                "text": {"type": "string", "maxLength": 4000, "description": "The write's text."},
+                "finding": _id("The finding id; the same id again is a new version (kind=finding)"),
+                "sources": {
+                    "type": "array",
+                    "items": {"type": "string", "maxLength": 512, "description": "One source."},
+                    "maxItems": 10,
+                    "description": "Where the finding comes from (kind=finding).",
+                },
+                "cites": {
+                    "type": "object",
+                    "description": "The exact finding versions this rests on: {finding id: version}.",
+                    "additionalProperties": {"type": "integer", "minimum": 1},
+                },
+                "proposal": _id("The proposal answered (endorse, challenge, withdraw)"),
+                "answers": _id("The challenged proposal this new proposal replies to (kind=propose)"),
+                "result": {
+                    "type": "string",
+                    "enum": ["pass", "fail"],
+                    "description": "The check's result (kind=check, research-mode checker only).",
+                },
+            },
+            "required": ["kind"],
+            "additionalProperties": False,
+        },
+    },
+]
+
+
+def _list_tools() -> list[dict[str, Any]]:
+    """Every swarm verb; the gateway decides who may call which."""
+    return copy.deepcopy(_TOOLS)
+
+
+def _redeem_pickup() -> None:
+    """Redeem an enforced harness's one-time pickup, as ``kirocrew-work`` does."""
+    from kiro_crew.agent_ipc_client import redeem_server_pickup
+
+    redeem_server_pickup()
+
+
+SERVER = StdioServer(
+    name=SERVER_NAME,
+    version=SERVER_VERSION,
+    list_tools=_list_tools,
+    advertise_caller_identity=True,
+    before_first_request=_redeem_pickup,
+)

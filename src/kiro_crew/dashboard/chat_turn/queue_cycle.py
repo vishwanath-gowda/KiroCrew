@@ -107,10 +107,10 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
     """
 
     try:
-        from kiro_crew import crew_pause
+        from kiro_crew import crew_pause, swarm_hold
 
         # A Pause all that landed after the caller's verdict holds it too, armed.
-        if not slot._pending_synthesis or crew_pause.holds_slot(slot):
+        if not slot._pending_synthesis or (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)):
             await _finish_queue_cycle(state, slot)
             return
         from kiro_crew.dashboard import stop_report_hold
@@ -130,7 +130,7 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
             if await _start_next_queued_turn(state, slot, end_batch=True):
                 return
             # That drain awaited: a Pause all or a Stop published meanwhile holds this too.
-            if crew_pause.holds_slot(slot) or stop_report_hold.holds(slot):
+            if (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)) or stop_report_hold.holds(slot):
                 await _finish_queue_cycle(state, slot)
                 return
         # The fire gate's verdict was taken by the caller (`_finish_queue_cycle`
@@ -379,7 +379,7 @@ async def _finish_queue_cycle(
         # Running, delivering, pending in memory, or queued in the store: the
         # one fire-gate read (`synthesis_fire_verdict`).
         verdict = await synthesis_fire_verdict(state, slot)
-        from kiro_crew import crew_pause
+        from kiro_crew import crew_pause, swarm_hold
 
         will_synthesize = (
             verdict == SYNTHESIS_CLEAR
@@ -387,7 +387,7 @@ async def _finish_queue_cycle(
             and not teardown_hold_active(state, slot)
             # Conductor mode "Pause all" holds this session: the synthesis stays
             # armed, and the turn end after Resume all (or its Continue) fires it.
-            and not crew_pause.holds_slot(slot)
+            and not (crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot))
         )
         if verdict == SYNTHESIS_UNKNOWN:
             _arm_synthesis_recheck(state, slot)

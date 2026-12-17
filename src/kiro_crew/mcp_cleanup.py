@@ -501,6 +501,7 @@ OPT_IN_BIN_MCP_SERVERS = (
     "kirocrew-secrets",
     "kirocrew-dashboard",
     "kirocrew-work",
+    "kirocrew-swarm-board",
     "kirocrew-crew-log",
     "kirocrew-debug",
     "kirocrew-panel",
