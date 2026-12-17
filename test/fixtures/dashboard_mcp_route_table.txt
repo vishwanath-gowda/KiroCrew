@@ -51,6 +51,8 @@ HEAD /api/work-ledger/accept-eval api_work_ledger_accept_eval
 GET /api/work-ledger/accept-eval api_work_ledger_accept_eval
 POST /api/work-ledger/report api_work_report
 POST /api/work-ledger/rebuild api_work_ledger_rebuild
+POST /api/swarm/facilitator api_swarm_facilitator
+POST /api/swarm/member api_swarm_member
 POST /api/mediated-secret-capability api_mediated_secret_capability
 POST /api/mediated-secret-request api_mediated_secret_request
 POST /api/connection-proxy api_connection_proxy
@@ -159,6 +161,14 @@ HEAD /api/chat/slots/{slot}/crew-workers/{worker}/recap api_crew_worker_recap
 GET /api/chat/slots/{slot}/crew-workers/{worker}/recap api_crew_worker_recap
 POST /api/chat/slots/{slot}/crew-workers/pause api_crew_pause
 POST /api/chat/slots/{slot}/crew-workers/resume api_crew_resume
+HEAD /api/chat/slots/{slot}/swarm api_chat_swarm
+GET /api/chat/slots/{slot}/swarm api_chat_swarm
+POST /api/chat/slots/{slot}/swarm/start api_chat_swarm_start
+POST /api/chat/slots/{slot}/swarm/stop api_chat_swarm_stop
+POST /api/chat/slots/{slot}/swarm/pause api_chat_swarm_pause
+POST /api/chat/slots/{slot}/swarm/resume api_chat_swarm_resume
+POST /api/chat/slots/{slot}/swarm/budget api_chat_swarm_budget
+POST /api/chat/slots/{slot}/swarm/recruit api_chat_swarm_recruit
 POST /api/chat/slots/{slot}/terminal-run api_slot_terminal_run
 HEAD /api/crons api_crons
 GET /api/crons api_crons

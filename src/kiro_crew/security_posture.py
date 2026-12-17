@@ -1176,6 +1176,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # worker-authored prose before returning it, but the egress boundary is
         # the transport the result crosses, not this module.
         "mcp_work.py",
+        # Same class: Swarm mode's board server redacts the gateway's board answer
+        # (member-authored prose) on its way into the tool reply; the egress
+        # boundary is the transport the result crosses.
+        "mcp_swarm_board.py",
         # Same class again, and worth stating precisely because the module's NAME
         # suggests otherwise. Two flows pass through the kirocrew-panel server and
         # only one of them touches a redactor:
