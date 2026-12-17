@@ -24,6 +24,11 @@ setup('authenticate', async ({ page }) => {
   }
   await page.goto(`/?token=${encodeURIComponent(token)}`, { waitUntil: 'domcontentloaded', timeout: 30000 })
   await page.waitForLoadState('load', { timeout: 30000 })
+  // The token exchange reloads the page and then drops `token` from the URL, which
+  // can land after the first `load`; a page.evaluate in that window fails with
+  // "Execution context was destroyed". Wait until the token is gone.
+  await page.waitForURL(url => !url.searchParams.has('token'), { timeout: 30000 })
+  await page.waitForLoadState('load', { timeout: 30000 })
   if (process.env.KIROCREW_E2E_EPHEMERAL === '1') {
     const configResponse = await page.request.get('/api/config/kirocrew')
     expect(configResponse.ok(), await configResponse.text()).toBeTruthy()
