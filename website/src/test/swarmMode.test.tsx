@@ -10,7 +10,7 @@ import { configureStore } from '@reduxjs/toolkit'
 
 import { api } from '../api/client'
 import { isSwarmAgent, isSwarmRoot, resetSwarmCatalog, setSwarmCatalog, swarmAgent } from '../lib/swarmMode'
-import { setCrewModeCatalog, resetCrewModeCatalog, withoutConductors } from '../lib/crewMode'
+import { setCrewModeCatalog, resetCrewModeCatalog, withoutConductors, crewModeView } from '../lib/crewMode'
 import { SwarmModeChip } from '../components/SwarmModeChip'
 import SwarmPanel from '../pages/chat/command-center/SwarmPanel'
 import type { SwarmBoard } from '../types/swarm'
@@ -93,16 +93,98 @@ describe('SwarmPanel', () => {
       exists: true, state: 'running', brief: BRIEF, brief_lines: [], seconds_left: 90, members_planned: 2, member_cap: 5, budget: 40,
       spend: { settled: 1, in_flight: 0.5, reserve: 1.3, margin: 0.5, rate: 0.05 },
       members: [{ slot: 'm1', role: 'member', state: 'joined', session: 's1', attempts: 1, replaced: false, reason: '', interrupted: [] }],
-      slots: [], threads: [{ thread: 'plan', title: 'Plan', posts: [{ seq: 1, who: 'm1', text: 'split' }] }],
+      slots: [{ slot: 'm1', role: 'member', state: 'joined', session: 's1', attempts: 1, replaced: false, reason: '', interrupted: [] }], threads: [{ thread: 'plan', title: 'Plan', posts: [{ seq: 1, who: 'm1', text: 'split' }] }],
       findings: [], proposals: [], hold: { reasons: [], owed: 0 },
     })
     expect(await screen.findByTestId('swarm-state')).toHaveTextContent('running')
     expect(screen.getByTestId('swarm-time-left')).toHaveTextContent('1:30')
     expect(screen.getByTestId('swarm-spend')).toHaveTextContent('1.5 / 40')
-    expect(screen.getByTestId('swarm-member-m1')).toBeTruthy()
     expect(screen.getByTestId('swarm-pause')).toBeTruthy()
     expect(screen.getByTestId('swarm-stop')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('swarm-tab-agents'))
+    expect(screen.getByTestId('swarm-member-m1')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('swarm-tab-activity'))
     expect(screen.getByTestId('swarm-threads')).toHaveTextContent('split')
+  })
+
+  it('lists agents with state, spend and last activity, and opens a closed one read-only', async () => {
+    renderPanel({
+      exists: true, state: 'accepted', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, budget: 40,
+      spend: { settled: 3, in_flight: 0, by: { facilitator: 0.5, m1: 2.5 }, final: true },
+      slots: [{ slot: 'm1', role: 'member', state: 'closed', session: 's1', attempts: 1, replaced: false, reason: 'run ended', interrupted: [], writes: 4, last_at: Date.now() / 1000 - 30, last_kind: 'endorse' }],
+      members: [], threads: [], findings: [], proposals: [],
+    })
+    expect(await screen.findByTestId('swarm-spend')).toHaveTextContent('3 / 40')
+    expect(screen.getByTestId('swarm-spend-final')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('swarm-tab-agents'))
+    expect(screen.getByTestId('swarm-agent-spend-m1')).toHaveTextContent('2.5')
+    expect(screen.getByTestId('swarm-agent-spend-facilitator')).toHaveTextContent('0.5')
+    expect(screen.getByTestId('swarm-agent-last-m1')).toHaveTextContent('endorse')
+    expect(screen.queryByTestId('swarm-open-m1')).toBeNull()
+    expect(screen.getByTestId('swarm-reopen-m1')).toBeTruthy()
+  })
+
+  it('shows the proposal that ended the run on Status and first on Board', async () => {
+    const prop = (id: string, status: string, ended: boolean) => ({
+      proposal: id, by: 'm1', text: `text ${id}`, cites: { f1: 1 }, status, endorsed_by: ['m2'], open_challenges: [], live_voters: ['m2', 'm3'],
+      need_majority: 2, need_quiet: 1, quiet_deadline: 0, stale_cites: [], verdict: '', ended_run: ended,
+    })
+    renderPanel({
+      exists: true, state: 'accepted', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, slots: [],
+      outcome: { kind: 'accepted', reason: 'proposal p5 passed the completion rule', proposal: 'p5' },
+      proposals: [prop('p5', 'accepted', true), prop('p6', 'passed', false)],
+    })
+    expect(await screen.findByTestId('swarm-accepted-proposal')).toHaveTextContent('text p5')
+    expect(screen.getByTestId('swarm-next-run-hint')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('swarm-tab-board'))
+    expect(screen.getByTestId('swarm-proposal-p5')).toHaveTextContent('ended the run')
+    expect(screen.getByTestId('swarm-proposal-p6')).toHaveTextContent('also passed')
+  })
+
+  it('posts into a queue and starts a new thread from Activity', async () => {
+    const action = renderPanel({
+      exists: true, state: 'running', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, slots: [],
+      threads: [{ thread: 'plan', title: 'Plan', posts: [{ seq: 1, who: 'm1', text: 'split' }] }],
+      asks: [{ seq: 2, who: 'm2', text: 'mobile too?' }], notes: [],
+    })
+    fireEvent.click(await screen.findByTestId('swarm-tab-activity'))
+    fireEvent.click(screen.getByTestId('swarm-queue-toggle-t-plan'))
+    fireEvent.change(screen.getByTestId('swarm-queue-input-t-plan'), { target: { value: 'try both' } })
+    fireEvent.click(screen.getByTestId('swarm-queue-send-t-plan'))
+    await waitFor(() => expect(action).toHaveBeenCalledWith('root-1', 'post', { thread: 'plan', text: 'try both' }))
+    fireEvent.click(screen.getByTestId('swarm-queue-toggle-notes'))
+    expect(screen.getByTestId('swarm-queue-posts-notes')).toHaveTextContent('mobile too?')
+    fireEvent.change(screen.getByTestId('swarm-queue-input-notes'), { target: { value: 'no, web only' } })
+    fireEvent.click(screen.getByTestId('swarm-queue-send-notes'))
+    await waitFor(() => expect(action).toHaveBeenCalledWith('root-1', 'post', { note: 'no, web only' }))
+    fireEvent.change(screen.getByTestId('swarm-new-thread-input'), { target: { value: 'Everyone: cost first' } })
+    fireEvent.click(screen.getByTestId('swarm-new-thread-send'))
+    await waitFor(() => expect(action).toHaveBeenCalledWith('root-1', 'post', { thread: 'everyone-cost-first', title: 'Everyone: cost first', text: 'Everyone: cost first' }))
+  })
+
+  it('lists runs and opens an earlier one read-only', async () => {
+    const board = vi.spyOn(api, 'swarmBoard').mockImplementation(async (_root, run) => ({
+      exists: true, state: run === 1 ? 'stopped' : 'proposed', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, start_enabled: true,
+      runs: [{ run: 1, state: 'stopped', objective: 'first' }, { run: 2, state: 'proposed', objective: 'second' }], current_run: 2, run: run ?? 2,
+    }))
+    vi.spyOn(api, 'swarmAction').mockResolvedValue({ ok: true })
+    const store = configureStore({ reducer: { chat: (s: Record<string, unknown> = {}) => s } })
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <SwarmPanel root="root-1" />
+        </QueryClientProvider>
+      </Provider>,
+    )
+    expect(await screen.findByTestId('swarm-start')).toBeTruthy()
+    expect(screen.getByTestId('swarm-run-label')).toHaveTextContent('Run 2')
+    fireEvent.click(screen.getByTestId('swarm-tab-runs'))
+    expect(screen.getByTestId('swarm-run-1')).toHaveTextContent('first')
+    fireEvent.click(screen.getByTestId('swarm-run-view-1'))
+    expect(await screen.findByTestId('swarm-viewing-old')).toBeTruthy()
+    expect(board).toHaveBeenCalledWith('root-1', 1)
+    expect(screen.getByTestId('swarm-state')).toHaveTextContent('stopped')
+    expect(screen.queryByTestId('swarm-start')).toBeNull()
   })
 
   it('offers Add member only in research mode', async () => {
@@ -111,5 +193,15 @@ describe('SwarmPanel', () => {
       recruits: [{ seq: 7, who: 'm2', reason: 'need a statistician', outcome: '', slot: '' }], hold: { reasons: [], owed: 0 },
     })
     expect(await screen.findByTestId('swarm-add-member-7')).toBeTruthy()
+  })
+})
+
+describe('session list', () => {
+  it('leaves a member out while its Swarm mode chat is listed, as a Crew Mode worker is', () => {
+    const rows = [
+      { key: 'root' }, { key: 'm1', swarm_root: 'root' }, { key: 'orphan', swarm_root: 'gone' }, { key: 'plain' },
+    ]
+    expect(crewModeView(rows).map(r => r.key)).toEqual(['root', 'orphan', 'plain'])
+    expect(crewModeView([{ key: 'm1', swarm_root: 'root' }]).map(r => r.key)).toEqual(['m1'])
   })
 })

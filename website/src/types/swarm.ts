@@ -10,6 +10,12 @@ export interface SwarmSlot {
   reason: string
   dispatch_note?: string
   interrupted: { attempt: string; title: string }[]
+  /** The dispatch title (the member chat's name). */
+  title?: string
+  /** Its board writes: count, and the last one's time and kind. */
+  writes?: number
+  last_at?: number
+  last_kind?: string
 }
 export interface SwarmPost { seq: number; who: string; text: string; at?: number }
 export interface SwarmThread { thread: string; title: string; posts: SwarmPost[] }
@@ -19,6 +25,13 @@ export interface SwarmProposal {
   proposal: string; by: string; text: string; cites: Record<string, number>; status: string
   endorsed_by: string[]; open_challenges: { by: string; reason: string }[]; live_voters: string[]
   need_majority: number; need_quiet: number; quiet_deadline: number; stale_cites: string[]; verdict: string
+  /** True on the proposal whose acceptance ended the run (listed first). */
+  ended_run?: boolean
+}
+/** One run of the chat, for the Runs tab. */
+export interface SwarmRun {
+  run: number; state: string; objective?: string; started_at?: number | null
+  outcome?: { kind?: string; reason?: string; proposal?: string | null }; spend?: number | null
 }
 export interface SwarmBrief {
   objective: string; done_when: string; style: 'free' | 'research'; style_reason: string
@@ -51,8 +64,14 @@ export interface SwarmBoard {
   checks_left?: number | null
   budget?: number | null
   allowance?: number | null
-  spend?: { settled?: number; in_flight?: number; reserve?: number; margin?: number; rate?: number; over?: number; running?: string[] }
+  /** `by`: each agent's settled share (`facilitator`, `m1`, ...); `final` once the ended run settled. */
+  spend?: { settled?: number; in_flight?: number; reserve?: number; margin?: number; rate?: number; over?: number; running?: string[]; by?: Record<string, number>; final?: boolean }
   outcome?: { kind: string; reason: string; proposal?: string | null }
   start_enabled?: boolean
   hold?: { reasons: string[]; owed: number }
+  /** Every run of the chat, oldest first; the newest is the current one. */
+  runs?: SwarmRun[]
+  current_run?: number
+  /** The run this view shows. */
+  run?: number
 }

@@ -409,6 +409,10 @@ export interface ChatSlot extends TurnIdentityFields {
    *  chat shows its pending approvals and question cards, and the mate's
    *  Sessions tab lists such rows. Absent elsewhere. */
   mate_root?: string
+  /** On a Swarm mode member session: its Swarm mode chat's key
+   *  (`swarm_mode.MEMBER_ROOT_FIELD`). The person's lists leave the row out while
+   *  that chat is listed (`crewModeView`); the Swarm panel lists it. Absent elsewhere. */
+  swarm_root?: string
   /** On a crewmate thread's own row: `dashboard.show_bot_sessions_in_list`
    *  (`crew_mode.MATE_LISTED_FIELD`). True keeps the sessions it dispatched in the
    *  person's session lists (`mateThreadsHidingSessions`). Absent elsewhere. */

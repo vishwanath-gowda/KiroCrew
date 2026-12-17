@@ -342,7 +342,7 @@ export function crewApprovalDecidableHere(
  *  it on. A worker whose root is closed keeps its row: no panel lists it, and its
  *  own approval or question must still reach the person. `rootsOnly` keeps just
  *  the roots, for the session filter's Crew Mode chip. */
-export function crewModeView<T extends { key?: string; mode?: string; crew_root?: string; crew_mode_root?: boolean; mate_root?: string; bot_sessions_listed?: boolean; slack_list_hidden?: boolean; pending_approval?: boolean; needs_input?: boolean }>(
+export function crewModeView<T extends { key?: string; mode?: string; crew_root?: string; crew_mode_root?: boolean; mate_root?: string; swarm_root?: string; bot_sessions_listed?: boolean; slack_list_hidden?: boolean; pending_approval?: boolean; needs_input?: boolean }>(
   rows: T[], rootsOnly = false, mateThreads?: ReadonlySet<string>, activeKey?: string | null,
 ): T[] {
   // With `slack.show_in_session_list` off, a conversation that started in Slack
@@ -356,6 +356,14 @@ export function crewModeView<T extends { key?: string; mode?: string; crew_root?
   // store's (`mateThreadsHidingSessions`); without it, those among `rows`.
   const mates = mateThreads ?? mateThreadsHidingSessions(rows)
   if (mates.size) rows = rows.filter(r => { const mate = mateRootOf(r); return !mate || !mates.has(mate) })
+  // A Swarm mode member leaves the list while its Swarm mode chat is a row of it
+  // (the server's `swarm_root` stamp); the Swarm panel's Agents tab lists it. The
+  // same test as a Crew Mode worker, on its own field, before the Crew Mode gate.
+  if (rows.some(r => r.swarm_root)) {
+    const keys = new Set<string>()
+    for (const r of rows) if (r.key) keys.add(r.key)
+    rows = rows.filter(r => !r.swarm_root || !keys.has(r.swarm_root))
+  }
   if (!crewModeEnabled()) return rows
   const listed = new Set<string>()
   for (const r of rows) if (r.key) listed.add(r.key)

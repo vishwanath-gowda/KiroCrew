@@ -1,10 +1,19 @@
 /**
- * Swarm mode's side panel (rfc-swarm-mode.md 5.1, 5.11, 7): the brief and its Start
- * button, the run's state, spend against the best-effort budget, time left and the
- * member cap; members with their dispatch state (open a member to read or steer it
- * in its own chat); the board's threads, versioned findings and proposals; asks,
- * notes and refusals; Pause, Resume, Stop and a budget raise; and in research mode
- * the check and the Add member button.
+ * Swarm mode's side panel (rfc-swarm-mode.md 5.1, 5.11, 7), in tabs after the
+ * CatCrews swarm run page:
+ *
+ * - Status: the run's state, time left, spend against the best-effort budget and
+ *   the member cap; Pause, Resume, Stop and a budget raise; the outcome with the
+ *   proposal that ended the run; the brief and its Start; research mode's check
+ *   and Add member.
+ * - Agents: the facilitator, each member and checker with its state, spend, last
+ *   board write; open its chat (a closed one reopens from its transcript).
+ * - Activity: the message queues between the agents: each board thread, and the
+ *   notes queue the facilitator relays asks and answers in. A queue opens to its
+ *   posts in order with a reply box; the person posts into it (or starts a new
+ *   thread for the whole swarm) under the same refusals as a member's post.
+ * - Board: proposals (the one that ended the run first), findings, refusals.
+ * - Runs: every run of this chat; an earlier one opens read-only.
  *
  * Its own component: `ConductorModeCrewPanel` is not edited. It calls only the
  * swarm routes (`GET/POST /api/chat/slots/{slot}/swarm...`).
@@ -12,14 +21,19 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../../api/client'
-import type { SwarmBoard, SwarmBrief, SwarmSlot } from '../../../types/swarm'
-import { useAppDispatch } from '../../../store'
+import type { SwarmBoard, SwarmBrief, SwarmProposal, SwarmSlot } from '../../../types/swarm'
+import { useAppDispatch, useAppStore } from '../../../store'
 import { i18nT } from '../../../i18n/t'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { errMessage } from '../../../utils/thunkError'
-import { openCrewSession } from './CrewWorkerList'
+import { timeAgo } from '../../../utils/timeAgo'
+import { openCrewSession, reopenCrewSession } from './CrewWorkerList'
 
 const POLL_MS = 2000
+
+type Tab = 'status' | 'agents' | 'activity' | 'board' | 'runs'
+const TABS: Tab[] = ['status', 'agents', 'activity', 'board', 'runs']
+type Action = 'start' | 'stop' | 'pause' | 'resume' | 'budget' | 'recruit' | 'post'
 
 function fmtSecs(s: number | null | undefined): string {
   if (s === null || s === undefined) return '-'
@@ -34,7 +48,21 @@ function n(v: number | null | undefined, digits = 2): string {
 
 const stateTone: Record<string, string> = {
   proposed: 'text-muted', running: 'text-accent', verifying: 'text-accent',
-  budget_reached: 'text-warning', accepted: 'text-success', stopped: 'text-muted', expired: 'text-muted',
+  budget_reached: 'text-warn-text', accepted: 'text-ok-text', stopped: 'text-muted', expired: 'text-muted',
+}
+
+const LIVE = ['running', 'verifying', 'budget_reached']
+
+function who(w: string): string {
+  return w === 'person' ? i18nT('components.swarmMode.you') : w
+}
+
+/** A board id for the person's new thread: the title's words, else a numbered one. */
+function threadId(title: string, taken: Set<string>): string {
+  const base = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'from-you'
+  let id = base.match(/^[a-z0-9]/) ? base : `t-${base}`
+  for (let i = 2; taken.has(id); i++) id = `${base.slice(0, 26)}-${i}`
+  return id
 }
 
 function Section({ title, testId, children }: { title: string; testId: string; children: React.ReactNode }) {
@@ -97,65 +125,47 @@ function BriefEditor({ brief, onStart, starting, enabled }: {
   )
 }
 
-function MemberRow({ row, onOpen }: { row: SwarmSlot; onOpen: (key: string) => void }) {
+function ProposalCard({ p, testId }: { p: SwarmProposal; testId: string }) {
   return (
-    <li className="flex items-center gap-2 py-0.5 text-[12px]" data-testid={`swarm-member-${row.slot}`}>
-      <span className="font-mono font-semibold w-7">{row.slot}</span>
-      <span className="text-muted">{row.state}{row.replaced ? ` (${i18nT('components.swarmMode.replacement')})` : ''}</span>
-      {(row.dispatch_note || row.reason) && <span className="truncate text-[11px] text-warning" title={row.dispatch_note || row.reason}>{row.dispatch_note || row.reason}</span>}
-      {row.session && row.state !== 'closed' && (
-        <button type="button" className="ml-auto rounded border border-border px-1.5 text-[11px] cursor-pointer hover:bg-bg-hover" onClick={() => onOpen(row.session)} data-testid={`swarm-open-${row.slot}`}>
-          {i18nT('components.swarmMode.open_member')}
-        </button>
-      )}
-    </li>
+    <div data-testid={testId} className={p.ended_run ? 'rounded border border-ok px-2 py-1' : ''}>
+      <div>
+        <span className="font-mono font-semibold">{p.proposal}</span> <span className="text-muted">{i18nT('components.swarmMode.by')} {p.by}</span>{' '}
+        <span className="font-semibold">{p.status}</span>
+        {p.ended_run && <span className="ml-1 text-ok-text">({i18nT('components.swarmMode.ended_run')})</span>}
+        {p.status === 'passed' && <span className="ml-1 text-muted">({i18nT('components.swarmMode.also_passed')})</span>}
+      </div>
+      <div>{p.text}</div>
+      <div className="text-[11px] text-muted">
+        {i18nT('components.swarmMode.cites')}: {Object.entries(p.cites).map(([f, v]) => `${f} v${v}`).join(', ')}
+        {' | '}{i18nT('components.swarmMode.endorsed')}: {p.endorsed_by.join(', ') || '-'} ({p.endorsed_by.length}/{p.live_voters.length})
+        {p.open_challenges.length > 0 && <> | {i18nT('components.swarmMode.challenged')}: {p.open_challenges.map(c => c.by).join(', ')}</>}
+      </div>
+    </div>
   )
 }
 
-export default function SwarmPanel({ root }: { root: string }) {
-  const dispatch = useAppDispatch()
-  const queryClient = useQueryClient()
-  const [raiseTo, setRaiseTo] = useState('')
-  const board = useQuery({
-    queryKey: ['swarm-board', root], queryFn: () => api.swarmBoard(root), refetchInterval: POLL_MS, retry: false,
-  })
-  const act = useMutation({
-    mutationFn: ({ action, body }: { action: 'start' | 'stop' | 'pause' | 'resume' | 'budget' | 'recruit'; body?: object }) =>
-      api.swarmAction(root, action, body),
-    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['swarm-board', root] }) },
-  })
-  if (board.isError) return <ErrorNotice className="m-3" message={errMessage(board.error)} />
-  const b: SwarmBoard | undefined = board.data
-  if (!b) return <p className="p-3 text-sm text-muted">{i18nT('components.swarmMode.loading')}</p>
-  if (!b.exists) {
-    return (
-      <div className="p-3 text-[13px]" data-testid="swarm-panel-empty">
-        <h2 className="font-semibold mb-1">{i18nT('components.swarmMode.title')}</h2>
-        <p className="text-muted">{i18nT('components.swarmMode.empty')}</p>
-      </div>
-    )
-  }
-  if (b.state === 'board_corrupt') return <ErrorNotice className="m-3" message={i18nT('components.swarmMode.corrupt')} />
-  const live = ['running', 'verifying', 'budget_reached'].includes(b.state)
+function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld }: {
+  b: SwarmBoard; act: ReturnType<typeof useAct>; raiseTo: string; setRaiseTo: (v: string) => void; viewingOld: boolean
+}) {
+  const live = LIVE.includes(b.state) && !viewingOld
   const held = (b.hold?.reasons ?? []).includes('person')
   const research = b.brief?.style === 'research'
-  const openMember = (key: string) => openCrewSession(dispatch, key, true)
+  const accepted = (b.proposals ?? []).find(p => p.ended_run)
+  const ended = ['accepted', 'stopped', 'expired'].includes(b.state)
   return (
-    <div className="h-full overflow-y-auto text-[13px]" data-testid="swarm-panel">
+    <div>
       <div className="px-3 py-2">
-        <div className="flex items-center gap-2">
-          <h2 className="font-semibold">{i18nT('components.swarmMode.title')}</h2>
-          <span className={`text-[12px] font-semibold ${stateTone[b.state] ?? ''}`} data-testid="swarm-state">{b.state}</span>
-          <span className="text-[11px] text-muted">{research ? i18nT('components.swarmMode.style_research') : i18nT('components.swarmMode.style_free')}</span>
-        </div>
-        {b.state !== 'proposed' && (
-          <dl className="mt-1 grid grid-cols-2 gap-x-2 text-[12px]" data-testid="swarm-status">
+        {b.state !== 'proposed' && b.state !== '' && (
+          <dl className="grid grid-cols-2 gap-x-2 text-[12px]" data-testid="swarm-status">
             <dt className="text-muted">{i18nT('components.swarmMode.time_left')}</dt><dd data-testid="swarm-time-left">{fmtSecs(b.seconds_left)}</dd>
             <dt className="text-muted">{i18nT('components.swarmMode.members')}</dt><dd data-testid="swarm-member-count">{b.members_planned ?? 0} / {b.member_cap ?? '-'}</dd>
             <dt className="text-muted">{i18nT('components.swarmMode.spend')}</dt>
-            <dd data-testid="swarm-spend">{n((b.spend?.settled ?? 0) + (b.spend?.in_flight ?? 0))} / {b.budget === null || b.budget === undefined ? i18nT('components.swarmMode.no_budget') : n(b.budget)}</dd>
-            <dt className="text-muted">{i18nT('components.swarmMode.reserve')}</dt><dd>{n(b.spend?.reserve)} ({n(b.spend?.margin)} + {n(b.spend?.rate)}/s)</dd>
-            {!!b.spend?.over && <><dt className="text-warning">{i18nT('components.swarmMode.over')}</dt><dd className="text-warning">{n(b.spend.over)}</dd></>}
+            <dd data-testid="swarm-spend">
+              {n((b.spend?.settled ?? 0) + (b.spend?.in_flight ?? 0))} / {b.budget === null || b.budget === undefined ? i18nT('components.swarmMode.no_budget') : n(b.budget)}
+              {b.spend?.final && <span className="ml-1 text-muted" data-testid="swarm-spend-final">({i18nT('components.swarmMode.spend_final')})</span>}
+            </dd>
+            {live && <><dt className="text-muted">{i18nT('components.swarmMode.reserve')}</dt><dd>{n(b.spend?.reserve)} ({n(b.spend?.margin)} + {n(b.spend?.rate)}/s)</dd></>}
+            {!!b.spend?.over && <><dt className="text-warn-text">{i18nT('components.swarmMode.over')}</dt><dd className="text-warn-text">{n(b.spend.over)}</dd></>}
             {(b.hold?.reasons?.length ?? 0) > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.held')}</dt><dd>{b.hold!.reasons.join(', ')}</dd></>}
           </dl>
         )}
@@ -175,33 +185,28 @@ export default function SwarmPanel({ root }: { root: string }) {
             )}
           </div>
         )}
-        {b.outcome?.kind && (
-          <p className="mt-2 text-[12px]" data-testid="swarm-outcome">{b.outcome.kind}: {b.outcome.reason}{b.outcome.proposal ? ` (${b.outcome.proposal})` : ''}</p>
+        {accepted && (
+          <div className="mt-2 text-[12px]">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted mb-1">{i18nT('components.swarmMode.accepted_proposal')}</h3>
+            <ProposalCard p={accepted} testId="swarm-accepted-proposal" />
+          </div>
         )}
+        {ended && !viewingOld && <p className="mt-2 text-[12px] text-muted" data-testid="swarm-next-run-hint">{i18nT('components.swarmMode.next_run_hint')}</p>}
       </div>
       <Section title={i18nT('components.swarmMode.brief')} testId="swarm-brief">
         <ul className="text-[12px] space-y-0.5">{(b.brief_lines ?? []).map((line, i) => <li key={i}>{line}</li>)}</ul>
-        {b.state === 'proposed' && b.brief && (
+        {b.state === 'proposed' && b.brief && !viewingOld && (
           <div className="mt-2">
-            <BriefEditor brief={b.brief} enabled={b.start_enabled !== false} starting={act.isPending}
+            <BriefEditor key={b.run ?? 1} brief={b.brief} enabled={b.start_enabled !== false} starting={act.isPending}
               onStart={edits => act.mutate({ action: 'start', body: { brief: edits } })} />
           </div>
         )}
       </Section>
-      {(b.members?.length ?? 0) > 0 && (
-        <Section title={i18nT('components.swarmMode.members')} testId="swarm-members">
-          <ul>{b.members!.map(row => <MemberRow key={row.slot} row={row} onOpen={openMember} />)}</ul>
-          {(b.slots ?? []).some(s => s.interrupted.length) && (
-            <p className="text-[11px] text-muted mt-1">{i18nT('components.swarmMode.interrupted')}: {(b.slots ?? []).flatMap(s => s.interrupted.map(x => x.title)).join(', ')}</p>
-          )}
-        </Section>
-      )}
       {research && (b.checkers?.length || b.check || (b.checks?.length ?? 0) > 0) ? (
         <Section title={i18nT('components.swarmMode.checks')} testId="swarm-checks">
           {b.check && <p className="text-[12px]">{i18nT('components.swarmMode.checking')} {b.check.proposal} ({b.check.slot})</p>}
-          <ul>{(b.checkers ?? []).map(row => <MemberRow key={row.slot} row={row} onOpen={openMember} />)}</ul>
           <ul className="text-[12px]">{(b.checks ?? []).map(c => <li key={c.seq}>{c.proposal}: {c.result} {c.evidence}</li>)}</ul>
-          {b.checks_left === 0 && live && <p className="text-[12px] text-warning">{i18nT('components.swarmMode.no_checks_left')}</p>}
+          {b.checks_left === 0 && live && <p className="text-[12px] text-warn-text">{i18nT('components.swarmMode.no_checks_left')}</p>}
         </Section>
       ) : null}
       {(b.recruits?.length ?? 0) > 0 && (
@@ -217,55 +222,254 @@ export default function SwarmPanel({ root }: { root: string }) {
           ))}</ul>
         </Section>
       )}
-      {((b.asks?.length ?? 0) > 0 || (b.notes?.length ?? 0) > 0) && (
-        <Section title={i18nT('components.swarmMode.asks_notes')} testId="swarm-asks">
-          <ul className="text-[12px] space-y-0.5">
-            {(b.asks ?? []).map(a => <li key={`a${a.seq}`}><span className="font-mono">{a.who}</span> {i18nT('components.swarmMode.asks')}: {a.text}</li>)}
-            {(b.notes ?? []).map(x => <li key={`n${x.seq}`} className="text-muted">{i18nT('components.swarmMode.note')}: {x.text}</li>)}
-          </ul>
-        </Section>
+    </div>
+  )
+}
+
+function AgentRow({ row, spend, running, onOpen, onReopen }: {
+  row: SwarmSlot; spend: number | undefined; running: boolean; onOpen: (key: string) => void; onReopen: (row: SwarmSlot) => void
+}) {
+  return (
+    <li className="grid grid-cols-[2.2rem_1fr_auto] items-center gap-x-2 py-1 text-[12px] border-b border-border last:border-0" data-testid={`swarm-member-${row.slot}`}>
+      <span className="font-mono font-semibold">{row.slot}</span>
+      <span className="min-w-0">
+        <span className="text-muted">{row.state}{running ? `, ${i18nT('components.swarmMode.running_now')}` : ''}{row.replaced ? ` (${i18nT('components.swarmMode.replacement')})` : ''}</span>
+        <span className="ml-2" data-testid={`swarm-agent-spend-${row.slot}`}>{i18nT('components.swarmMode.spend')} {n(spend)}</span>
+        <span className="block text-[11px] text-muted truncate" data-testid={`swarm-agent-last-${row.slot}`}>
+          {row.last_at ? `${i18nT('components.swarmMode.last_activity')}: ${row.last_kind} ${timeAgo(row.last_at)} (${row.writes ?? 0} ${i18nT('components.swarmMode.writes')})` : i18nT('components.swarmMode.no_activity')}
+        </span>
+        {(row.dispatch_note || row.reason) && <span className="block truncate text-[11px] text-warn-text" title={row.dispatch_note || row.reason}>{row.dispatch_note || row.reason}</span>}
+      </span>
+      {row.session && row.state !== 'closed' && (
+        <button type="button" className="rounded border border-border px-1.5 text-[11px] cursor-pointer hover:bg-bg-hover" onClick={() => onOpen(row.session)} data-testid={`swarm-open-${row.slot}`}>
+          {i18nT('components.swarmMode.open_member')}
+        </button>
       )}
-      {(b.proposals?.length ?? 0) > 0 && (
-        <Section title={i18nT('components.swarmMode.proposals')} testId="swarm-proposals">
-          <ul className="space-y-1.5 text-[12px]">{b.proposals!.map(p => (
-            <li key={p.proposal} data-testid={`swarm-proposal-${p.proposal}`}>
-              <div><span className="font-mono font-semibold">{p.proposal}</span> <span className="text-muted">{i18nT('components.swarmMode.by')} {p.by}</span> <span className="font-semibold">{p.status}</span></div>
-              <div>{p.text}</div>
-              <div className="text-[11px] text-muted">
-                {i18nT('components.swarmMode.cites')}: {Object.entries(p.cites).map(([f, v]) => `${f} v${v}`).join(', ')}
-                {' | '}{i18nT('components.swarmMode.endorsed')}: {p.endorsed_by.join(', ') || '-'} ({p.endorsed_by.length}/{p.live_voters.length})
-                {p.open_challenges.length > 0 && <> | {i18nT('components.swarmMode.challenged')}: {p.open_challenges.map(c => c.by).join(', ')}</>}
-              </div>
-            </li>
-          ))}</ul>
-        </Section>
+      {row.session && row.state === 'closed' && (
+        <button type="button" className="rounded border border-border px-1.5 text-[11px] cursor-pointer hover:bg-bg-hover" onClick={() => onReopen(row)} data-testid={`swarm-reopen-${row.slot}`}>
+          {i18nT('components.swarmMode.read_member')}
+        </button>
       )}
-      {(b.findings?.length ?? 0) > 0 && (
-        <Section title={i18nT('components.swarmMode.findings')} testId="swarm-findings">
-          <ul className="space-y-1.5 text-[12px]">{b.findings!.map(f => (
-            <li key={f.finding}>
-              <span className="font-mono font-semibold">{f.finding}</span> <span className="text-muted">v{f.latest?.version} {i18nT('components.swarmMode.by')} {f.latest?.who}</span>
-              <div>{f.latest?.text}</div>
-              {(f.latest?.sources?.length ?? 0) > 0 && <div className="text-[11px] text-muted truncate">{f.latest!.sources.join(', ')}</div>}
-            </li>
-          ))}</ul>
-        </Section>
+    </li>
+  )
+}
+
+function AgentsTab({ b, root, onOpen, onReopen }: { b: SwarmBoard; root: string; onOpen: (key: string) => void; onReopen: (row: SwarmSlot) => void }) {
+  const by = b.spend?.by ?? {}
+  const running = new Set(b.spend?.running ?? [])
+  const rows = b.slots ?? []
+  return (
+    <div className="px-3 py-2" data-testid="swarm-members">
+      <ul>
+        <li className="grid grid-cols-[2.2rem_1fr] gap-x-2 py-1 text-[12px] border-b border-border" data-testid="swarm-member-facilitator">
+          <span className="font-mono font-semibold">{i18nT('components.swarmMode.facilitator_short')}</span>
+          <span><span className="text-muted">{i18nT('components.swarmMode.facilitator')}{running.has(root) ? `, ${i18nT('components.swarmMode.running_now')}` : ''}</span>
+            <span className="ml-2" data-testid="swarm-agent-spend-facilitator">{i18nT('components.swarmMode.spend')} {n(by.facilitator)}</span></span>
+        </li>
+        {rows.map(row => <AgentRow key={row.slot} row={row} spend={by[row.slot]} running={!!row.session && running.has(row.session)} onOpen={onOpen} onReopen={onReopen} />)}
+      </ul>
+      {rows.length === 0 && <p className="text-[12px] text-muted">{i18nT('components.swarmMode.no_agents')}</p>}
+      {rows.some(s => s.interrupted.length) && (
+        <p className="text-[11px] text-muted mt-1">{i18nT('components.swarmMode.interrupted')}: {rows.flatMap(s => s.interrupted.map(x => x.title)).join(', ')}</p>
       )}
-      {(b.threads?.length ?? 0) > 0 && (
-        <Section title={i18nT('components.swarmMode.threads')} testId="swarm-threads">
-          <ul className="space-y-1.5 text-[12px]">{b.threads!.map(t => (
-            <li key={t.thread}>
-              <div className="font-semibold">{t.title}</div>
-              <ul className="pl-2 border-l border-border">{t.posts.map(p => <li key={p.seq}><span className="font-mono">{p.who}</span>: {p.text}</li>)}</ul>
-            </li>
-          ))}</ul>
-        </Section>
+    </div>
+  )
+}
+
+interface Queue { id: string; title: string; posts: { seq: number; who: string; text: string; tag?: string }[]; note?: boolean }
+
+function QueueView({ q, open, onToggle, canPost, onPost, posting }: {
+  q: Queue; open: boolean; onToggle: () => void; canPost: boolean; onPost: (text: string) => Promise<void>; posting: boolean
+}) {
+  const [text, setText] = useState('')
+  const [sent, setSent] = useState(false)
+  const last = q.posts[q.posts.length - 1]
+  const people = [...new Set(q.posts.map(p => who(p.who)))]
+  return (
+    <li className="border-b border-border last:border-0" data-testid={`swarm-queue-${q.id}`}>
+      <button type="button" className="w-full text-left py-1.5 cursor-pointer hover:bg-bg-hover" onClick={onToggle} aria-expanded={open} data-testid={`swarm-queue-toggle-${q.id}`}>
+        <div className="flex items-center gap-2"><span className="font-semibold truncate">{q.title}</span>
+          <span className="ml-auto text-[11px] text-muted shrink-0">{q.posts.length} {i18nT('components.swarmMode.messages')}</span></div>
+        <div className="text-[11px] text-muted truncate">{people.join(', ')}{last ? ` | ${who(last.who)}: ${last.text}` : ''}</div>
+      </button>
+      {open && (
+        <div className="pb-2" data-testid={`swarm-queue-posts-${q.id}`}>
+          <ol className="pl-2 border-l border-border space-y-0.5">
+            {q.posts.map(p => <li key={p.seq}><span className={`font-mono ${p.who === 'person' ? 'text-accent' : ''}`}>{who(p.who)}</span>{p.tag ? <span className="text-muted"> {p.tag}</span> : null}: {p.text}</li>)}
+          </ol>
+          {canPost && (
+            <form className="mt-1 flex gap-1" onSubmit={e => { e.preventDefault(); if (!text.trim()) return; void onPost(text.trim()).then(() => { setText(''); setSent(true) }) }}>
+              <input className="flex-1 rounded border border-border bg-bg px-1.5 py-0.5 text-[12px]" value={text} onChange={e => { setText(e.target.value); setSent(false) }}
+                placeholder={q.note ? i18nT('components.swarmMode.note_placeholder') : i18nT('components.swarmMode.reply_placeholder')} data-testid={`swarm-queue-input-${q.id}`} />
+              <button type="submit" disabled={posting} className="rounded border border-border px-2 text-[12px] cursor-pointer hover:bg-bg-hover disabled:opacity-50" data-testid={`swarm-queue-send-${q.id}`}>{i18nT('components.swarmMode.send')}</button>
+            </form>
+          )}
+          {sent && <p className="text-[11px] text-muted" data-testid={`swarm-queue-sent-${q.id}`}>{i18nT('components.swarmMode.posted_wakes')}</p>}
+        </div>
       )}
+    </li>
+  )
+}
+
+function ActivityTab({ b, act, viewingOld }: { b: SwarmBoard; act: ReturnType<typeof useAct>; viewingOld: boolean }) {
+  const [openId, setOpenId] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const canPost = ['running', 'verifying'].includes(b.state) && !viewingOld
+  const queues: Queue[] = (b.threads ?? []).map(t => ({ id: `t-${t.thread}`, title: t.title, posts: t.posts }))
+  const notes = [
+    ...(b.asks ?? []).map(a => ({ seq: a.seq, who: a.who, text: a.text, tag: i18nT('components.swarmMode.asks') })),
+    ...(b.notes ?? []).map(x => ({ seq: x.seq, who: x.who, text: x.text, tag: i18nT('components.swarmMode.note') })),
+  ].sort((x, y) => x.seq - y.seq)
+  queues.push({ id: 'notes', title: i18nT('components.swarmMode.queue_notes'), posts: notes, note: true })
+  const post = async (q: Queue, text: string) => {
+    if (q.note) await act.mutateAsync({ action: 'post', body: { note: text } })
+    else await act.mutateAsync({ action: 'post', body: { thread: q.id.slice(2), text } })
+  }
+  const taken = new Set((b.threads ?? []).map(t => t.thread))
+  return (
+    <div className="px-3 py-2 text-[12px]" data-testid="swarm-threads">
+      {act.isError && <ErrorNotice variant="inline" message={errMessage(act.error)} />}
+      <ul data-testid="swarm-asks">
+        {queues.map(q => <QueueView key={q.id} q={q} open={openId === q.id} onToggle={() => setOpenId(openId === q.id ? null : q.id)}
+          canPost={canPost} posting={act.isPending} onPost={text => post(q, text)} />)}
+      </ul>
+      {canPost && (
+        <form className="mt-2 flex gap-1" onSubmit={e => {
+          e.preventDefault()
+          const text = draft.trim()
+          if (!text) return
+          const id = threadId(text.split(/\s+/).slice(0, 5).join(' '), taken)
+          void act.mutateAsync({ action: 'post', body: { thread: id, title: text.slice(0, 80), text } }).then(() => { setDraft(''); setOpenId(`t-${id}`) })
+        }}>
+          <input className="flex-1 rounded border border-border bg-bg px-1.5 py-0.5 text-[12px]" value={draft} onChange={e => setDraft(e.target.value)}
+            placeholder={i18nT('components.swarmMode.new_thread_placeholder')} data-testid="swarm-new-thread-input" />
+          <button type="submit" disabled={act.isPending} className="rounded border border-border px-2 text-[12px] cursor-pointer hover:bg-bg-hover disabled:opacity-50" data-testid="swarm-new-thread-send">{i18nT('components.swarmMode.send')}</button>
+        </form>
+      )}
+    </div>
+  )
+}
+
+function BoardTab({ b }: { b: SwarmBoard }) {
+  return (
+    <div>
+      <Section title={i18nT('components.swarmMode.proposals')} testId="swarm-proposals">
+        {(b.proposals?.length ?? 0) === 0 && <p className="text-[12px] text-muted">{i18nT('components.swarmMode.none_yet')}</p>}
+        <ul className="space-y-1.5 text-[12px]">{(b.proposals ?? []).map(p => (
+          <li key={p.proposal}><ProposalCard p={p} testId={`swarm-proposal-${p.proposal}`} /></li>
+        ))}</ul>
+      </Section>
+      <Section title={i18nT('components.swarmMode.findings')} testId="swarm-findings">
+        {(b.findings?.length ?? 0) === 0 && <p className="text-[12px] text-muted">{i18nT('components.swarmMode.none_yet')}</p>}
+        <ul className="space-y-1.5 text-[12px]">{(b.findings ?? []).map(f => (
+          <li key={f.finding}>
+            <span className="font-mono font-semibold">{f.finding}</span> <span className="text-muted">v{f.latest?.version} {i18nT('components.swarmMode.by')} {f.latest?.who}</span>
+            <div>{f.latest?.text}</div>
+            {(f.latest?.sources?.length ?? 0) > 0 && <div className="text-[11px] text-muted truncate">{f.latest!.sources.join(', ')}</div>}
+          </li>
+        ))}</ul>
+      </Section>
       {(b.refusals?.length ?? 0) > 0 && (
         <Section title={i18nT('components.swarmMode.refusals')} testId="swarm-refusals">
           <ul className="text-[11px] text-muted">{b.refusals!.map(r => <li key={r.seq}>{r.what}: {r.reason}</li>)}</ul>
         </Section>
       )}
+    </div>
+  )
+}
+
+function RunsTab({ b, onView }: { b: SwarmBoard; onView: (run: number | null) => void }) {
+  const runs = b.runs ?? []
+  return (
+    <div className="px-3 py-2 text-[12px]" data-testid="swarm-runs">
+      {runs.length === 0 && <p className="text-muted">{i18nT('components.swarmMode.runs_empty')}</p>}
+      <ul>{[...runs].reverse().map(r => (
+        <li key={r.run} className="flex items-start gap-2 py-1 border-b border-border last:border-0" data-testid={`swarm-run-${r.run}`}>
+          <span className="font-semibold shrink-0">{i18nT('components.swarmMode.run_n', { n: r.run })}</span>
+          <span className="min-w-0 flex-1">
+            <span className={stateTone[r.state] ?? ''}>{r.state || i18nT('components.swarmMode.no_brief')}</span>
+            {r.spend !== null && r.spend !== undefined && <span className="ml-2 text-muted">{i18nT('components.swarmMode.spend')} {n(r.spend)}</span>}
+            <span className="block truncate" title={r.objective}>{r.objective}</span>
+            {r.outcome?.reason && <span className="block text-[11px] text-muted truncate">{r.outcome.reason}</span>}
+          </span>
+          {r.run === (b.run ?? b.current_run) ? (
+            <span className="text-[11px] text-muted shrink-0">{i18nT('components.swarmMode.viewing')}</span>
+          ) : (
+            <button type="button" className="shrink-0 rounded border border-border px-1.5 text-[11px] cursor-pointer hover:bg-bg-hover" data-testid={`swarm-run-view-${r.run}`}
+              onClick={() => onView(r.run === b.current_run ? null : r.run)}>{i18nT('components.swarmMode.view_run')}</button>
+          )}
+        </li>
+      ))}</ul>
+    </div>
+  )
+}
+
+function useAct(root: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ action, body }: { action: Action; body?: object }) => api.swarmAction(root, action, body),
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['swarm-board', root] }) },
+  })
+}
+
+export default function SwarmPanel({ root }: { root: string }) {
+  const dispatch = useAppDispatch()
+  const store = useAppStore()
+  const [raiseTo, setRaiseTo] = useState('')
+  const [tab, setTab] = useState<Tab>('status')
+  const [run, setRun] = useState<number | null>(null)
+  const board = useQuery({
+    queryKey: ['swarm-board', root, run], queryFn: () => api.swarmBoard(root, run), refetchInterval: POLL_MS, retry: false,
+  })
+  const act = useAct(root)
+  if (board.isError) return <ErrorNotice className="m-3" message={errMessage(board.error)} />
+  const b: SwarmBoard | undefined = board.data
+  if (!b) return <p className="p-3 text-sm text-muted">{i18nT('components.swarmMode.loading')}</p>
+  if (!b.exists) {
+    return (
+      <div className="p-3 text-[13px]" data-testid="swarm-panel-empty">
+        <h2 className="font-semibold mb-1">{i18nT('components.swarmMode.title')}</h2>
+        <p className="text-muted">{i18nT('components.swarmMode.empty')}</p>
+      </div>
+    )
+  }
+  if (b.state === 'board_corrupt') return <ErrorNotice className="m-3" message={i18nT('components.swarmMode.corrupt')} />
+  const viewingOld = run !== null && run !== b.current_run
+  const research = b.brief?.style === 'research'
+  const openMember = (key: string) => openCrewSession(dispatch, key, true)
+  const reopenMember = (row: SwarmSlot) => { void reopenCrewSession(dispatch, store.getState, row.session, row.title || row.slot, true) }
+  const runsCount = b.runs?.length ?? 1
+  return (
+    <div className="h-full flex flex-col text-[13px]" data-testid="swarm-panel">
+      <div className="px-3 pt-2 shrink-0">
+        <div className="flex items-center gap-2">
+          <h2 className="font-semibold">{i18nT('components.swarmMode.title')}</h2>
+          {runsCount > 1 && <span className="text-[11px] text-muted" data-testid="swarm-run-label">{i18nT('components.swarmMode.run_n', { n: b.run ?? b.current_run ?? 1 })}</span>}
+          <span className={`text-[12px] font-semibold ${stateTone[b.state] ?? ''}`} data-testid="swarm-state">{b.state}</span>
+          <span className="text-[11px] text-muted">{research ? i18nT('components.swarmMode.style_research') : i18nT('components.swarmMode.style_free')}</span>
+        </div>
+        {b.outcome?.kind && (
+          <p className="mt-1 text-[12px]" data-testid="swarm-outcome">{b.outcome.kind}: {b.outcome.reason}{b.outcome.proposal ? ` (${b.outcome.proposal})` : ''}</p>
+        )}
+        {viewingOld && (
+          <p className="mt-1 text-[12px] text-warn-text" data-testid="swarm-viewing-old">{i18nT('components.swarmMode.viewing_old')}{' '}
+            <button type="button" className="underline cursor-pointer" data-testid="swarm-back-to-current" onClick={() => setRun(null)}>{i18nT('components.swarmMode.back_to_current')}</button></p>
+        )}
+        <div role="tablist" className="mt-2 flex gap-1 border-b border-border" aria-label={i18nT('components.swarmMode.title')}>
+          {TABS.map(t => (
+            <button key={t} type="button" role="tab" aria-selected={tab === t} data-testid={`swarm-tab-${t}`}
+              className={`px-2 py-1 text-[12px] cursor-pointer -mb-px border-b-2 ${tab === t ? 'border-accent font-semibold' : 'border-transparent text-muted hover:text-text'}`}
+              onClick={() => setTab(t)}>{i18nT(`components.swarmMode.tab_${t}`)}{t === 'runs' && runsCount > 1 ? ` (${runsCount})` : ''}</button>
+          ))}
+        </div>
+      </div>
+      <div className="flex-1 overflow-y-auto" role="tabpanel" data-testid={`swarm-tabpanel-${tab}`}>
+        {tab === 'status' && <StatusTab b={b} act={act} raiseTo={raiseTo} setRaiseTo={setRaiseTo} viewingOld={viewingOld} />}
+        {tab === 'agents' && <AgentsTab b={b} root={root} onOpen={openMember} onReopen={reopenMember} />}
+        {tab === 'activity' && <ActivityTab b={b} act={act} viewingOld={viewingOld} />}
+        {tab === 'board' && <BoardTab b={b} />}
+        {tab === 'runs' && <RunsTab b={b} onView={r => { setRun(r); setTab('status') }} />}
+      </div>
     </div>
   )
 }

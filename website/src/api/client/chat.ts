@@ -357,11 +357,12 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     crewResume: (root: string): Promise<{ ok: boolean; paused: boolean; resumed: Record<string, string>; failed?: string[] }> =>
       post('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/resume').then(j),
     /** Swarm mode's board for a Swarm mode chat (`GET .../swarm`, rfc-swarm-mode.md 5.11). */
-    swarmBoard: (root: string): Promise<SwarmBoard> =>
-      fetch('/api/chat/slots/' + encodeURIComponent(root) + '/swarm').then(j),
+    swarmBoard: (root: string, run: number | null = null): Promise<SwarmBoard> =>
+      fetch('/api/chat/slots/' + encodeURIComponent(root) + '/swarm' + (run ? `?run=${run}` : '')).then(j),
     /** One Swarm panel action: start (optionally with an edited brief), stop, pause,
-     *  resume, budget (`{ to }`) or recruit (`{ recruit }`, research mode's Add member). */
-    swarmAction: (root: string, action: 'start' | 'stop' | 'pause' | 'resume' | 'budget' | 'recruit', body: object = {}): Promise<Record<string, unknown>> =>
+     *  resume, budget (`{ to }`), recruit (`{ recruit }`, research mode's Add member) or
+     *  post (`{ thread, text, title? }` in a board thread, or `{ note }` to every member). */
+    swarmAction: (root: string, action: 'start' | 'stop' | 'pause' | 'resume' | 'budget' | 'recruit' | 'post', body: object = {}): Promise<Record<string, unknown>> =>
       post('/api/chat/slots/' + encodeURIComponent(root) + '/swarm/' + action, body).then(j),
     /** Write a note chip's label into *slot* as the person's note, starting no turn
      *  (`POST .../note` with `optionAction: "note"`, which marks the row as a chip pick). */
