@@ -8841,7 +8841,8 @@
       "files_none": "Cette exécution n'a pas encore de dossiers (elle n'a pas démarré).",
       "files_truncated": "La liste a été coupée ; elle contient trop de fichiers.",
       "default_model": "modèle par défaut",
-      "model_label": "Modèle"
+      "model_label": "Modèle",
+      "run_name": "Nom"
     }
   },
   "hooks": {

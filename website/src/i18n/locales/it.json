@@ -8841,7 +8841,8 @@
       "files_none": "Questa esecuzione non ha ancora cartelle (non è iniziata).",
       "files_truncated": "L'elenco è stato tagliato; contiene troppi file.",
       "default_model": "modello predefinito",
-      "model_label": "Modello"
+      "model_label": "Modello",
+      "run_name": "Nome"
     }
   },
   "hooks": {

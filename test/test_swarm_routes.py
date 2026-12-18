@@ -446,3 +446,24 @@ def test_a_brief_naming_a_model_the_login_lacks_is_refused(
     assert status == 200
     assert sb.brief_of(sb.read_events(ROOT))["model"] == "model-a"
     assert seen == ["model-x", "model-a", "model-b"]
+
+
+def test_swarm_status_reports_each_runs_name_and_a_reused_name_is_refused(
+    app: dict[str, Any],
+) -> None:
+    body = {"op": "start", "objective": "o", "done_when": "d", "name": "loss"}
+    status, _ = _call(
+        routes.api_swarm_facilitator, _req(app["app"], "POST", "/api/swarm/facilitator", body)
+    )
+    assert status == 200
+    status, out = _call(
+        routes.api_swarm_facilitator,
+        _req(app["app"], "POST", "/api/swarm/facilitator", {**body, "run": "new"}),
+    )
+    assert status == 409 and out["code"] == "run_name_taken"
+    status, out = _call(
+        routes.api_swarm_facilitator,
+        _req(app["app"], "POST", "/api/swarm/facilitator", {"op": "status"}),
+    )
+    assert status == 200 and out["name"] == "loss"
+    assert [r["name"] for r in out["runs"]] == ["loss"]

@@ -149,6 +149,7 @@ def _run_summary(key: str) -> dict[str, Any]:
         "run": run,
         "state": sb.run_state(events),
         "objective": (view.get("brief") or {}).get("objective", ""),
+        "name": (view.get("brief") or {}).get("name", ""),
         "started_at": view.get("started_at"),
         "outcome": view.get("outcome") or {},
         "spend": (view.get("spend") or {}).get("settled"),
@@ -443,7 +444,7 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             view = sb.board_view(events, rt.clock())
             view["run"] = sb.run_of(root)
             view["runs"] = [
-                {k: r.get(k) for k in ("run", "state", "objective", "outcome", "spend")}
+                {k: r.get(k) for k in ("run", "name", "state", "objective", "outcome", "spend")}
                 for r in _runs(rt, sb.chat_of(root))
             ]
             return _json(view)

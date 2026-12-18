@@ -220,6 +220,9 @@ class Brief(BaseModel):
     model: str = ""
     #: An optional mixed roster: member mN runs on ``member_models[(N-1) % len]``.
     member_models: tuple[str, ...] = ()
+    #: The run's name ("" = none): unique among the chat's runs, live or ended, so a
+    #: compaction or reset cannot start the same piece of work twice.
+    name: str = ""
 
     def model_for(self, slot: str, role: str = "member") -> str:
         """The model slot *slot* runs on: its roster entry, else the run's model."""
@@ -242,7 +245,8 @@ class Brief(BaseModel):
             if self.budget_credits is not None
             else "none (no recruits; only the members at start and their replacements run)"
         )
-        lines = [
+        lines = [f"Name: {self.name}"] if self.name else []
+        lines += [
             f"Objective: {self.objective}",
             f"Done when: {self.done_when}",
             f"Style: {self.style}: {self.style_reason}",
@@ -371,6 +375,7 @@ def parse_brief(args: dict[str, Any]) -> Brief:
         rate_floor=_num(args.get("rate_floor"), "rate_floor", DEFAULT_RATE_FLOOR, 0.0)
         or DEFAULT_RATE_FLOOR,
         model=_model_id(args.get("model"), "model"),
+        name=_run_name(args.get("name")),
         member_models=_model_list(args.get("member_models")),
     )
 
@@ -387,6 +392,24 @@ def _model_id(value: Any, field: str) -> str:
     if not isinstance(value, str) or not _MODEL_RE.match(value):
         raise SwarmError("invalid_value", f"{field} must be a model id, e.g. claude-opus-5.5")
     return value
+
+
+#: A run name: a short slug, e.g. ``funnel-loss-2026-12``.
+_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+def _run_name(value: Any) -> str:
+    """A run name, ``""`` for none; lower-cased, so two spellings are one name."""
+    if value is None or value == "":
+        return ""
+    text = value.strip().lower() if isinstance(value, str) else ""
+    if not _NAME_RE.match(text):
+        raise SwarmError(
+            "invalid_value",
+            "name must be a slug of up to 64 letters, digits, '.', '_' or '-', e.g. "
+            "funnel-loss-week-51",
+        )
+    return text
 
 
 def _model_list(value: Any) -> tuple[str, ...]:
@@ -1288,6 +1311,7 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
     return {
         "exists": True,
         "state": state,
+        "name": brief.get("name") or "",
         "brief": brief,
         "brief_lines": Brief(**brief).text_lines() if brief else [],
         "started_at": start.get("at"),
@@ -1385,6 +1409,30 @@ def _cap_refusal(states: dict[int, str], cap: int, what: str) -> SwarmError:
     )
 
 
+def _refuse_taken_name(
+    root: str, name: str, target: int, states: dict[int, str], home: Path | None
+) -> None:
+    """Refuse (``run_name_taken``) a name another run of *root*'s chat already has.
+
+    Every run counts, proposed, live or ended: the name is what keeps a reset or a
+    compaction from starting the same piece of work twice. Run *target* itself may
+    keep its name when its brief is replaced before Start.
+    """
+    for n in states:
+        if n == target:
+            continue
+        try:
+            other = brief_of(read_events(board_key(root, n), home)) or {}
+        except SwarmError:
+            continue  # an unreadable board names nothing we can compare
+        if other.get("name") == name:
+            raise SwarmError(
+                "run_name_taken",
+                f"run {n} of this chat is already named {name} ({states[n] or 'no brief'}); "
+                "pick another name, or read that run with swarm_status run={n}",
+            )
+
+
 def record_brief(
     root_key: str,
     brief: Brief,
@@ -1421,10 +1469,12 @@ def record_brief(
                 if _open_run_count(states) >= cap:
                     raise _cap_refusal(states, cap, "a new swarm run is refused")
                 target = (max(states) + 1) if states else 1
-                if target > 1:
-                    nxt = d / f"run-{target}"
-                    nxt.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    (nxt / EVENTS_FILE_NAME).touch(mode=0o600)
+        if brief.name:
+            _refuse_taken_name(root, brief.name, target, states, home)
+        if target not in states and target > 1:
+            nxt = d / f"run-{target}"
+            nxt.mkdir(parents=True, exist_ok=True, mode=0o700)
+            (nxt / EVENTS_FILE_NAME).touch(mode=0o600)
     key = board_key(root, target)
 
     def check(events: list[dict[str, Any]]) -> None:

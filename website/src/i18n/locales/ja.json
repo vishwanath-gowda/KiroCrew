@@ -8519,7 +8519,8 @@
       "files_none": "この実行にはまだフォルダーがありません(開始前)。",
       "files_truncated": "ファイルが多すぎるため一覧は途中までです。",
       "default_model": "既定のモデル",
-      "model_label": "モデル"
+      "model_label": "モデル",
+      "run_name": "名前"
     }
   },
   "hooks": {

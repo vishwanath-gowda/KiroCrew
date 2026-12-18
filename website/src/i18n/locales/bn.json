@@ -8680,7 +8680,8 @@
       "files_none": "এই রানের এখনও কোনো ফোল্ডার নেই (শুরু হয়নি)।",
       "files_truncated": "তালিকা কাটা হয়েছে; ফাইল খুব বেশি।",
       "default_model": "ডিফল্ট মডেল",
-      "model_label": "মডেল"
+      "model_label": "মডেল",
+      "run_name": "নাম"
     }
   },
   "hooks": {

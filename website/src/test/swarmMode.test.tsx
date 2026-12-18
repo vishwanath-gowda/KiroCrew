@@ -307,3 +307,15 @@ describe('SwarmPanel model', () => {
     expect(screen.getByTestId('swarm-agent-model-m2')).toHaveTextContent('default model')
   })
 })
+
+describe('SwarmPanel run name', () => {
+  it('shows the run name on Status and in Runs', async () => {
+    renderPanel({
+      exists: true, state: 'running', brief: { ...BRIEF, name: 'loss-51' }, brief_lines: [], hold: { reasons: [], owed: 0 }, slots: [],
+      run: 1, current_run: 1, runs: [{ run: 1, name: 'loss-51', state: 'running', objective: 'o' }],
+    })
+    expect(await screen.findByTestId('swarm-run-name')).toHaveTextContent('loss-51')
+    fireEvent.click(screen.getByTestId('swarm-tab-runs'))
+    expect(screen.getByTestId('swarm-run-name-1')).toHaveTextContent('loss-51')
+  })
+})

@@ -46,6 +46,7 @@ and its limits only, never roles, a plan or workstreams.
 
 | Field | Default |
 |---|---|
+| name | a short slug for the piece of work, e.g. `funnel-loss-week-51`. Give every run one. A name any run of this chat already has, live or ended, is refused (`run_name_taken`): read that run with `swarm_status run=N` instead of starting it again |
 | objective | the person's words, one or two sentences |
 | done_when | one sentence a member could check |
 | style | `free` (see below) |

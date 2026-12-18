@@ -534,3 +534,37 @@ def test_view_slots_carry_their_last_board_write(tmp_path: Path) -> None:
         T0 + 40,
     )
     assert rows["m2"]["writes"] == 0 and "last_at" not in rows["m2"]
+
+
+# ── run name ───────────────────────────────────────────────────────────────
+
+
+def test_a_run_name_is_a_slug_kept_lower_case() -> None:
+    assert _brief(name="Funnel-Loss-51").name == "funnel-loss-51"
+    assert _brief().name == "" and "Name: x" in _brief(name="x").text_lines()
+    for bad in ("two words", "-lead", "x" * 65, 5):
+        with pytest.raises(sb.SwarmError) as exc:
+            _brief(name=bad)
+        assert exc.value.code == "invalid_value"
+
+
+def test_a_name_another_run_has_is_refused_live_proposed_or_ended(tmp_path: Path) -> None:
+    sb.record_brief(ROOT, _brief(name="loss"), home=tmp_path)
+    # Run 1 waits for Start: a new run with its name is refused, and no run is opened.
+    with pytest.raises(sb.SwarmError) as exc:
+        sb.record_brief(ROOT, _brief(name="LOSS"), run="new", home=tmp_path)
+    assert exc.value.code == "run_name_taken" and "run 1" in exc.value.message
+    assert sb.run_numbers(ROOT, tmp_path) == [1]
+    # Run 1 may keep its own name while its brief is replaced.
+    sb.record_brief(ROOT, _brief(name="loss", objective="again"), run=1, home=tmp_path)
+    sb.start(ROOT, home=tmp_path)
+    with pytest.raises(sb.SwarmError):
+        sb.record_brief(ROOT, _brief(name="loss"), run="new", home=tmp_path)
+    sb.end_run(ROOT, sb.STATE_STOPPED, "done", home=tmp_path)
+    with pytest.raises(sb.SwarmError) as exc:
+        sb.record_brief(ROOT, _brief(name="loss"), run="new", home=tmp_path)
+    assert exc.value.code == "run_name_taken" and "stopped" in exc.value.message
+    sb.record_brief(ROOT, _brief(name="loss-2"), run="new", home=tmp_path)
+    sb.record_brief(ROOT, _brief(), run="new", home=tmp_path)  # unnamed runs never clash
+    assert sb.run_numbers(ROOT, tmp_path) == [1, 2, 3]
+    assert sb.board_view(_run2_events(tmp_path), 0.0)["name"] == "loss-2"

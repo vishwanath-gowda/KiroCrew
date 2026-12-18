@@ -3977,7 +3977,8 @@
       "files_none": "This run has no folders yet (it has not started).",
       "files_truncated": "The listing was cut; it holds too many files.",
       "default_model": "default model",
-      "model_label": "Model"
+      "model_label": "Model",
+      "run_name": "Name"
     },
     "crewMode": {
       "chip_off": "Conductor mode",

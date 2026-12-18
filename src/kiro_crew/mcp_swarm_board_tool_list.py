@@ -56,6 +56,11 @@ _TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "run": _RUN_ARG,
                 "objective": {"type": "string", "description": "The open objective."},
+                "name": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "A short slug naming the run, e.g. funnel-loss-week-51. A name any run of this chat already has (live or ended) is refused (run_name_taken), so a reset cannot start the same work twice.",
+                },
                 "model": {
                     "type": "string",
                     "maxLength": 128,

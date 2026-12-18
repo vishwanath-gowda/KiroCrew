@@ -8680,7 +8680,8 @@
       "files_none": "Dieser Lauf hat noch keine Ordner (er hat nicht begonnen).",
       "files_truncated": "Die Liste wurde gekürzt; sie enthält zu viele Dateien.",
       "default_model": "Standardmodell",
-      "model_label": "Modell"
+      "model_label": "Modell",
+      "run_name": "Name"
     }
   },
   "hooks": {

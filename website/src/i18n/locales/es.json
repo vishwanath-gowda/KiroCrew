@@ -8841,7 +8841,8 @@
       "files_none": "Esta ejecución aún no tiene carpetas (no ha empezado).",
       "files_truncated": "La lista se cortó; tiene demasiados archivos.",
       "default_model": "modelo por defecto",
-      "model_label": "Modelo"
+      "model_label": "Modelo",
+      "run_name": "Nombre"
     }
   },
   "hooks": {

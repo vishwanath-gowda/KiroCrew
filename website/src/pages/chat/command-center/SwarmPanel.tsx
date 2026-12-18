@@ -163,6 +163,7 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld }: {
         {b.state !== 'proposed' && b.state !== '' && (
           <dl className="grid grid-cols-2 gap-x-2 text-[12px]" data-testid="swarm-status">
             <dt className="text-muted">{i18nT('components.swarmMode.time_left')}</dt><dd data-testid="swarm-time-left">{fmtSecs(b.seconds_left)}</dd>
+            {b.brief?.name && <><dt className="text-muted">{i18nT('components.swarmMode.run_name')}</dt><dd className="font-mono text-[11px]" data-testid="swarm-run-name">{b.brief.name}</dd></>}
             <dt className="text-muted">{i18nT('components.swarmMode.model_label')}</dt>
             <dd className="font-mono text-[11px]" data-testid="swarm-model">{b.brief?.model || i18nT('components.swarmMode.default_model')}{(b.brief?.member_models?.length ?? 0) > 0 ? ` (${b.brief!.member_models!.join(', ')})` : ''}</dd>
             <dt className="text-muted">{i18nT('components.swarmMode.members')}</dt><dd data-testid="swarm-member-count">{b.members_planned ?? 0} / {b.member_cap ?? '-'}</dd>
@@ -465,6 +466,7 @@ function RunsTab({ b, onView }: { b: SwarmBoard; onView: (run: number | null) =>
       <ul>{[...runs].reverse().map(r => (
         <li key={r.run} className="flex items-start gap-2 py-1 border-b border-border last:border-0" data-testid={`swarm-run-${r.run}`}>
           <span className="font-semibold shrink-0">{i18nT('components.swarmMode.run_n', { n: r.run })}</span>
+          {r.name && <span className="shrink-0 font-mono text-[11px]" data-testid={`swarm-run-name-${r.run}`}>{r.name}</span>}
           <span className="min-w-0 flex-1">
             <span className={stateTone[r.state] ?? ''} data-testid={`swarm-run-state-${r.run}`}>{r.state || i18nT('components.swarmMode.no_brief')}</span>
             {(r.members?.length ?? 0) > 0 && <span className="ml-2 text-muted">{r.members!.length} {i18nT('components.swarmMode.members').toLowerCase()}</span>}

@@ -8660,7 +8660,8 @@
       "files_none": "Bu çalıştırmanın henüz klasörü yok (başlamadı).",
       "files_truncated": "Liste kesildi; çok fazla dosya var.",
       "default_model": "varsayılan model",
-      "model_label": "Model"
+      "model_label": "Model",
+      "run_name": "Ad"
     }
   },
   "connectedComputers": {

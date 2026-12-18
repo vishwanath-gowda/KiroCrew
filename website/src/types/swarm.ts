@@ -36,7 +36,7 @@ export interface SwarmProposal {
 }
 /** One run of the chat, for the Runs tab. */
 export interface SwarmRun {
-  run: number; state: string; objective?: string; started_at?: number | null
+  run: number; name?: string; state: string; objective?: string; started_at?: number | null
   outcome?: { kind?: string; reason?: string; proposal?: string | null }; spend?: number | null
   /** That run's members (slot, state, session), for Agents' other-run groups. */
   members?: { slot: string; state: string; session: string; role: string; name?: string }[]
@@ -50,7 +50,7 @@ export interface SwarmBrief {
   objective: string; done_when: string; style: 'free' | 'research'; style_reason: string
   members_at_start: number; member_cap: number; time_limit_min: number; budget_credits: number | null
   memory: string; tools: string; quiet_secs: number; max_checks: number; check_limit_min: number
-  model?: string; member_models?: string[]
+  model?: string; member_models?: string[]; name?: string
 }
 export interface SwarmBoard {
   exists: boolean

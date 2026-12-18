@@ -8519,7 +8519,8 @@
       "files_none": "此运行还没有文件夹(尚未开始)。",
       "files_truncated": "文件太多,列表已截断。",
       "default_model": "默认模型",
-      "model_label": "模型"
+      "model_label": "模型",
+      "run_name": "名称"
     }
   },
   "hooks": {

@@ -8841,7 +8841,8 @@
       "files_none": "Esta execução ainda não tem pastas (não começou).",
       "files_truncated": "A lista foi cortada; tem arquivos demais.",
       "default_model": "modelo padrão",
-      "model_label": "Modelo"
+      "model_label": "Modelo",
+      "run_name": "Nome"
     }
   },
   "hooks": {
