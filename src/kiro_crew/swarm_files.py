@@ -99,3 +99,150 @@ def delete_chat_files(chat: str, roots: list[str]) -> int:
         except OSError:
             pass
     return removed
+
+
+# ── read-only browsing (the Swarm panel's Files tab) ──────────────────────
+
+#: A file the Files tab previews is cut at this many bytes, with a notice.
+PREVIEW_CAP_BYTES: Final[int] = 1024 * 1024
+#: Entries one listing returns at most; past it the listing says it was cut.
+MAX_LIST_ENTRIES: Final[int] = 2000
+#: Folder depth a listing walks below each top folder.
+MAX_LIST_DEPTH: Final[int] = 8
+
+
+class PathRefused(ValueError):
+    """A path outside the run's folders (or otherwise not readable here)."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _inside(root: Path, rel: str) -> Path:
+    """*rel* under *root*, refusing every way out: absolute, ``..``, a link leaving it."""
+    if not isinstance(rel, str) or not rel or "\x00" in rel:
+        raise PathRefused("invalid_path", "a path relative to the run's folder is needed")
+    if rel.startswith(("/", "\\", "~")) or (len(rel) > 1 and rel[1] == ":"):
+        raise PathRefused("path_outside", "absolute paths are refused")
+    parts = rel.replace("\\", "/").split("/")
+    if any(p in ("..",) for p in parts):
+        raise PathRefused("path_outside", "'..' is refused")
+    top = parts[0]
+    if top not in (SHARED_DIR_NAME, MEMBERS_DIR_NAME):
+        raise PathRefused("path_outside", "only shared/ and members/ are readable")
+    real_root = root.resolve()
+    target = (root / "/".join(p for p in parts if p not in ("", "."))).resolve()
+    if target != real_root and real_root not in target.parents:
+        raise PathRefused("path_outside", "the path leads outside the run's folder")
+    return target
+
+
+def _entry(path: Path, root: Path) -> dict[str, object]:
+    st = path.lstat()
+    return {
+        "name": path.name,
+        "path": path.relative_to(root).as_posix(),
+        "dir": path.is_dir() and not path.is_symlink(),
+        "size": st.st_size,
+        "mtime": st.st_mtime,
+    }
+
+
+def _walk(folder: Path, root: Path, real_root: Path, depth: int, budget: list[int]) -> list:
+    """*folder*'s children (newest first); links that leave the run are left out."""
+    out: list[dict[str, object]] = []
+    try:
+        children = list(folder.iterdir())
+    except OSError:
+        return out
+    rows = []
+    for child in children:
+        if budget[0] <= 0:
+            break
+        try:
+            if child.is_symlink():
+                real = child.resolve()
+                if real != real_root and real_root not in real.parents:
+                    continue  # a link out of the run is never shown or followed
+            row = _entry(child, root)
+        except OSError:
+            continue
+        budget[0] -= 1
+        if row["dir"] and depth < MAX_LIST_DEPTH:
+            row["children"] = _walk(child, root, real_root, depth + 1, budget)
+        rows.append(row)
+    rows.sort(key=lambda r: (-float(r["mtime"]), str(r["name"])))  # type: ignore[arg-type]
+    out.extend(rows)
+    return out
+
+
+def list_run(root: Path | str, slots: list[str]) -> dict[str, object]:
+    """The run's ``shared/`` and each slot's own folder as trees, newest first."""
+    base = Path(root)
+    real_root = base.resolve() if base.exists() else base
+    budget = [MAX_LIST_ENTRIES]
+
+    def folder(path: Path) -> dict[str, object]:
+        exists = path.is_dir() and not path.is_symlink()
+        return {
+            "path": path.relative_to(base).as_posix(),
+            "abs": str(path),
+            "exists": exists,
+            "children": _walk(path, base, real_root, 1, budget) if exists else [],
+        }
+
+    out: dict[str, object] = {"root": str(base), "shared": folder(shared_dir(base))}
+    out["members"] = {s: folder(member_dir(base, s)) for s in slots if _SLOT_RE.match(s)}
+    out["truncated"] = budget[0] <= 0
+    return out
+
+
+def read_file(root: Path | str, rel: str, cap: int = PREVIEW_CAP_BYTES) -> dict[str, object]:
+    """One file under the run's folders, up to *cap* bytes: text, or base64 for others."""
+    import base64
+    import mimetypes
+
+    base = Path(root)
+    target = _inside(base, rel)
+    if not target.is_file():
+        raise PathRefused("not_a_file", "no such file in the run's folders")
+    size = target.stat().st_size
+    with open(target, "rb") as fh:
+        data = fh.read(cap)
+    mime = mimetypes.guess_type(target.name)[0] or ""
+    out: dict[str, object] = {
+        "path": rel,
+        "abs": str(base / rel),
+        "size": size,
+        "truncated": size > cap,
+        "cap": cap,
+        "mime": mime,
+    }
+    is_image = mime.startswith("image/")
+    text = None
+    if not is_image:
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            # A cut may split one character; a file that is text apart from that still is.
+            try:
+                text = data[: max(0, len(data) - 3)].decode("utf-8") if size > cap else None
+            except UnicodeDecodeError:
+                text = None
+    if text is not None and "\x00" not in text:
+        out.update(kind="text", text=text)
+    elif is_image and size <= cap:
+        out.update(kind="image", data=base64.b64encode(data).decode("ascii"))
+    else:
+        out.update(kind="binary")
+    return out
+
+
+def read_whole(root: Path | str, rel: str) -> tuple[Path, int]:
+    """``(path, size)`` of a file to download whole, after the same path checks."""
+    target = _inside(Path(root), rel)
+    if not target.is_file():
+        raise PathRefused("not_a_file", "no such file in the run's folders")
+    return target, target.stat().st_size

@@ -6,7 +6,7 @@
  */
 
 import type { ChatMessage, ChatSlot, ChatSlotDetailResponse, CrewPause, CrewTimeline, CrewWorker, CrewWorkerRecap, SideSnapshot } from '../../types'
-import type { SwarmBoard } from '../../types/swarm'
+import type { SwarmBoard, SwarmFileRead, SwarmFiles } from '../../types/swarm'
 import type { SessionSummary } from '../../types/sessionSummary'
 import type { DynamicDashboardCard } from '../../types/dynamicDashboard'
 import { getStoredConsent } from '../../utils/themeConsent'
@@ -359,6 +359,12 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     /** Swarm mode's board for a Swarm mode chat (`GET .../swarm`, rfc-swarm-mode.md 5.11). */
     swarmBoard: (root: string, run: number | null = null): Promise<SwarmBoard> =>
       fetch('/api/chat/slots/' + encodeURIComponent(root) + '/swarm' + (run ? `?run=${run}` : '')).then(j),
+    /** The run's folders, read-only: shared/ and each member's own (`GET .../swarm/files`). */
+    swarmFiles: (root: string, run: number | null = null): Promise<SwarmFiles> =>
+      fetch('/api/chat/slots/' + encodeURIComponent(root) + '/swarm/files' + (run ? `?run=${run}` : '')).then(j),
+    /** One file of the run's folders, preview-capped (`GET .../swarm/file?path=`). */
+    swarmFile: (root: string, run: number | null, path: string): Promise<SwarmFileRead> =>
+      fetch('/api/chat/slots/' + encodeURIComponent(root) + '/swarm/file?' + new URLSearchParams({ ...(run ? { run: String(run) } : {}), path }).toString()).then(j),
     /** One Swarm panel action: start (optionally with an edited brief), stop, pause,
      *  resume, budget (`{ to }`), recruit (`{ recruit }`, research mode's Add member) or
      *  post (`{ thread, text, title? }` in a board thread, or `{ note }` to every member). */

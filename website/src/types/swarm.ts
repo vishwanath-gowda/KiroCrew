@@ -96,3 +96,16 @@ export interface SwarmBoard {
   /** The chat's total: every run's members, the facilitator once, every worker. */
   chat_spend?: { members: number; facilitator: number; workers: number; total: number }
 }
+/** One entry of a run's folders (the Files tab, `GET .../swarm/files`). */
+export interface SwarmFileEntry {
+  name: string; path: string; dir: boolean; size: number; mtime: number; children?: SwarmFileEntry[]
+}
+export interface SwarmFolder { path: string; abs: string; exists: boolean; children: SwarmFileEntry[] }
+export interface SwarmFiles {
+  root: string; shared: SwarmFolder; members: Record<string, SwarmFolder>; truncated: boolean
+}
+/** One file read for the preview (`GET .../swarm/file`), capped at `cap` bytes. */
+export interface SwarmFileRead {
+  path: string; abs: string; size: number; truncated: boolean; cap: number; mime: string
+  kind: 'text' | 'image' | 'binary'; text?: string; data?: string
+}

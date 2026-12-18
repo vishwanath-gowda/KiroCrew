@@ -260,3 +260,34 @@ describe('SwarmPanel names and folders', () => {
   })
 })
 
+describe('SwarmPanel Files tab', () => {
+  it('lists shared then members by name, opens text, markdown and cut previews', async () => {
+    vi.spyOn(api, 'swarmFiles').mockResolvedValue({
+      root: '/w/run-1', truncated: false,
+      shared: { path: 'shared', abs: '/w/run-1/shared', exists: true, children: [
+        { name: 'notes.md', path: 'shared/notes.md', dir: false, size: 10, mtime: 2 },
+        { name: 'big.txt', path: 'shared/big.txt', dir: false, size: 2_000_000, mtime: 1 },
+      ] },
+      members: { m1: { path: 'members/m1', abs: '/w/run-1/members/m1', exists: true, children: [] } },
+    })
+    vi.spyOn(api, 'swarmFile').mockImplementation(async (_r, _run, path) => path.endsWith('.md')
+      ? { path, abs: `/w/run-1/${path}`, size: 10, truncated: false, cap: 1048576, mime: 'text/markdown', kind: 'text', text: '# Heading' }
+      : { path, abs: `/w/run-1/${path}`, size: 2_000_000, truncated: true, cap: 1048576, mime: 'text/plain', kind: 'text', text: 'xxx' })
+    renderPanel({
+      exists: true, state: 'running', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 },
+      slots: [{ slot: 'm1', role: 'member', state: 'joined', session: 's1', attempts: 1, replaced: false, reason: '', interrupted: [], name: 'ada' }],
+    })
+    fireEvent.click(await screen.findByTestId('swarm-tab-files'))
+    expect(await screen.findByTestId('swarm-files-shared')).toHaveTextContent('notes.md')
+    const member = screen.getByTestId('swarm-files-member-m1')
+    expect(member).toHaveTextContent('ada')
+    fireEvent.click(screen.getByTestId('swarm-files-member-m1-toggle'))
+    expect(screen.getByTestId('swarm-files-member-m1-empty')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('swarm-file-shared/notes.md'))
+    expect(await screen.findByTestId('swarm-file-markdown')).toHaveTextContent('Heading')
+    fireEvent.click(screen.getByTestId('swarm-file-shared/big.txt'))
+    expect(await screen.findByTestId('swarm-file-truncated')).toBeTruthy()
+    expect(screen.getByTestId('swarm-file-download').getAttribute('href')).toContain('download=1')
+  })
+})
+

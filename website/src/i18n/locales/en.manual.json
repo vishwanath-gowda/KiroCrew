@@ -3966,7 +3966,16 @@
       "runs_cap": "Up to {{n}} runs may be open at once in this chat (live or waiting for Start).",
       "own_folder": "Own folder",
       "shared_folder": "Shared folder",
-      "auto_started": "started at once under {{mode}}"
+      "auto_started": "started at once under {{mode}}",
+      "tab_files": "Files",
+      "copy_path": "Copy path",
+      "copied": "Copied",
+      "folder_empty": "Empty folder",
+      "download": "Download",
+      "preview_cut": "Preview cut at {{size}}; download the file for all of it.",
+      "binary_file": "Not a text or image file; download it to open it.",
+      "files_none": "This run has no folders yet (it has not started).",
+      "files_truncated": "The listing was cut; it holds too many files."
     },
     "crewMode": {
       "chip_off": "Conductor mode",

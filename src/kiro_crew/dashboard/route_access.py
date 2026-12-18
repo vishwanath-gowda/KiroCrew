@@ -681,6 +681,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/swarm/facilitator"): RouteAccess("swarm.facilitate", UNSTABLE),
     ("POST", "/api/swarm/member"): RouteAccess("swarm.member", UNSTABLE),
     ("GET", "/api/chat/slots/{slot}/swarm"): RouteAccess("swarm.read", UNSTABLE),
+    ("GET", "/api/chat/slots/{slot}/swarm/files"): RouteAccess("swarm.files", UNSTABLE),
+    ("GET", "/api/chat/slots/{slot}/swarm/file"): RouteAccess("swarm.file", UNSTABLE),
     ("POST", "/api/chat/slots/{slot}/swarm/start"): RouteAccess("swarm.start", UNSTABLE),
     ("POST", "/api/chat/slots/{slot}/swarm/stop"): RouteAccess("swarm.stop", UNSTABLE),
     ("POST", "/api/chat/slots/{slot}/swarm/pause"): RouteAccess("swarm.pause", UNSTABLE),

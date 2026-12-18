@@ -8830,7 +8830,16 @@
       "runs_cap": "Jusqu'à {{n}} exécutions peuvent être ouvertes à la fois dans ce chat (en cours ou en attente de Démarrer).",
       "own_folder": "Dossier personnel",
       "shared_folder": "Dossier partagé",
-      "auto_started": "démarrée aussitôt sous {{mode}}"
+      "auto_started": "démarrée aussitôt sous {{mode}}",
+      "tab_files": "Fichiers",
+      "copy_path": "Copier le chemin",
+      "copied": "Copié",
+      "folder_empty": "Dossier vide",
+      "download": "Télécharger",
+      "preview_cut": "Aperçu coupé à {{size}} ; téléchargez le fichier pour tout voir.",
+      "binary_file": "Ni texte ni image ; téléchargez-le pour l'ouvrir.",
+      "files_none": "Cette exécution n'a pas encore de dossiers (elle n'a pas démarré).",
+      "files_truncated": "La liste a été coupée ; elle contient trop de fichiers."
     }
   },
   "hooks": {

@@ -848,3 +848,72 @@ async def api_chat_swarm_post(request: web.Request) -> web.Response:
     audit(root, "post", "ok", f"thread {written.get('thread')}")
     await rt.after_write(root, written, events)
     return _json({"ok": True, "seq": written.get("seq"), "thread": written.get("thread")})
+
+
+async def _run_files(request: web.Request, op: str) -> tuple[str, list[str], web.Response | None]:
+    """``(files root, slots, refusal)`` of the run the query names, for the Files tab.
+
+    The root is the one the run recorded on its own start event, so only this
+    chat's runs are ever read.
+    """
+    root, refused = await _panel_gate(request, op)
+    if refused is not None:
+        return "", [], refused
+    key, _, bad = await _panel_run(request, root, with_body=False)
+    if bad is not None:
+        return "", [], bad
+    try:
+        events = await _runtime(request).events(key)
+    except sb.BoardCorrupt as exc:
+        return "", [], _refuse("board_corrupt", exc.message, 409)
+    start = sb.start_event(events) or {}
+    files = start.get("files")
+    from kiro_crew import swarm_files
+
+    if not isinstance(files, str) or not files or not swarm_files.is_run_root(files, root):
+        return "", [], _refuse("no_files", "this run has no folders (it has not started)", 404)
+    return files, list(sb.slots_of(events)), None
+
+
+async def api_chat_swarm_files(request: web.Request) -> web.Response:
+    """GET .../swarm/files?run=N -- the run's shared folder and each member's own, read-only."""
+    from kiro_crew import swarm_files
+
+    files, slots, refused = await _run_files(request, "swarm.files")
+    if refused is not None:
+        return refused
+    listing = await asyncio.to_thread(swarm_files.list_run, files, slots)
+    return _json(listing)
+
+
+async def api_chat_swarm_file(request: web.Request) -> web.Response:
+    """GET .../swarm/file?run=N&path=shared/x.md -- one file, preview-capped; read-only.
+
+    ``download=1`` sends the whole file as an attachment. The path is relative to
+    the run's folder and must stay inside ``shared/`` or ``members/``; ``..``, an
+    absolute path and a link leaving the run are refused.
+    """
+    from kiro_crew import swarm_files
+
+    files, _, refused = await _run_files(request, "swarm.file")
+    if refused is not None:
+        return refused
+    rel = request.query.get("path", "")
+    try:
+        if request.query.get("download") == "1":
+            target, _size = await asyncio.to_thread(swarm_files.read_whole, files, rel)
+            return web.FileResponse(
+                target,
+                headers={
+                    "Content-Disposition": f'attachment; filename="{target.name}"',
+                    "Content-Type": "application/octet-stream",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+        out = await asyncio.to_thread(swarm_files.read_file, files, rel)
+    except swarm_files.PathRefused as exc:
+        audit(request.match_info.get("slot", ""), "file_read", "denied", exc.code)
+        return _refuse(exc.code, exc.message, 404 if exc.code == "not_a_file" else 400)
+    except OSError:
+        return _refuse("not_a_file", "the file could not be read", 404)
+    return _json(out)

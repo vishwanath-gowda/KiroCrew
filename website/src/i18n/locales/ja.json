@@ -8508,7 +8508,16 @@
       "runs_cap": "このチャットでは最大 {{n}} 件の実行を同時に開けます(実行中または開始待ち)。",
       "own_folder": "自分のフォルダー",
       "shared_folder": "共有フォルダー",
-      "auto_started": "{{mode}} で即時に開始"
+      "auto_started": "{{mode}} で即時に開始",
+      "tab_files": "ファイル",
+      "copy_path": "パスをコピー",
+      "copied": "コピーしました",
+      "folder_empty": "空のフォルダー",
+      "download": "ダウンロード",
+      "preview_cut": "プレビューは {{size}} で切れています。全体はファイルをダウンロードしてください。",
+      "binary_file": "テキストでも画像でもありません。開くにはダウンロードしてください。",
+      "files_none": "この実行にはまだフォルダーがありません(開始前)。",
+      "files_truncated": "ファイルが多すぎるため一覧は途中までです。"
     }
   },
   "hooks": {

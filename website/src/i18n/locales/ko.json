@@ -8508,7 +8508,16 @@
       "runs_cap": "이 채팅에서는 최대 {{n}}개의 실행을 동시에 열 수 있습니다(실행 중이거나 시작 대기 중).",
       "own_folder": "자기 폴더",
       "shared_folder": "공유 폴더",
-      "auto_started": "{{mode}}에서 바로 시작됨"
+      "auto_started": "{{mode}}에서 바로 시작됨",
+      "tab_files": "파일",
+      "copy_path": "경로 복사",
+      "copied": "복사됨",
+      "folder_empty": "빈 폴더",
+      "download": "다운로드",
+      "preview_cut": "미리보기가 {{size}}에서 잘렸습니다. 전체는 파일을 다운로드하세요.",
+      "binary_file": "텍스트나 이미지 파일이 아닙니다. 열려면 다운로드하세요.",
+      "files_none": "이 실행에는 아직 폴더가 없습니다(시작 전).",
+      "files_truncated": "파일이 너무 많아 목록이 잘렸습니다."
     }
   },
   "hooks": {

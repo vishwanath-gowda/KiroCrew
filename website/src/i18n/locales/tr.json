@@ -8649,7 +8649,16 @@
       "runs_cap": "Bu sohbette aynı anda en fazla {{n}} çalıştırma açık olabilir (çalışan veya Başlat bekleyen).",
       "own_folder": "Kendi klasörü",
       "shared_folder": "Paylaşılan klasör",
-      "auto_started": "{{mode}} altında hemen başlatıldı"
+      "auto_started": "{{mode}} altında hemen başlatıldı",
+      "tab_files": "Dosyalar",
+      "copy_path": "Yolu kopyala",
+      "copied": "Kopyalandı",
+      "folder_empty": "Boş klasör",
+      "download": "İndir",
+      "preview_cut": "Önizleme {{size}} noktasında kesildi; tamamı için dosyayı indir.",
+      "binary_file": "Metin ya da görsel değil; açmak için indir.",
+      "files_none": "Bu çalıştırmanın henüz klasörü yok (başlamadı).",
+      "files_truncated": "Liste kesildi; çok fazla dosya var."
     }
   },
   "connectedComputers": {

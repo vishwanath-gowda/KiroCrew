@@ -163,6 +163,10 @@ POST /api/chat/slots/{slot}/crew-workers/pause api_crew_pause
 POST /api/chat/slots/{slot}/crew-workers/resume api_crew_resume
 HEAD /api/chat/slots/{slot}/swarm api_chat_swarm
 GET /api/chat/slots/{slot}/swarm api_chat_swarm
+HEAD /api/chat/slots/{slot}/swarm/files api_chat_swarm_files
+GET /api/chat/slots/{slot}/swarm/files api_chat_swarm_files
+HEAD /api/chat/slots/{slot}/swarm/file api_chat_swarm_file
+GET /api/chat/slots/{slot}/swarm/file api_chat_swarm_file
 POST /api/chat/slots/{slot}/swarm/start api_chat_swarm_start
 POST /api/chat/slots/{slot}/swarm/stop api_chat_swarm_stop
 POST /api/chat/slots/{slot}/swarm/pause api_chat_swarm_pause

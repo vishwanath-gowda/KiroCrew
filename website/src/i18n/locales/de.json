@@ -8669,7 +8669,16 @@
       "runs_cap": "In diesem Chat dürfen bis zu {{n}} Läufe gleichzeitig offen sein (laufend oder wartend auf Start).",
       "own_folder": "Eigener Ordner",
       "shared_folder": "Gemeinsamer Ordner",
-      "auto_started": "sofort gestartet unter {{mode}}"
+      "auto_started": "sofort gestartet unter {{mode}}",
+      "tab_files": "Dateien",
+      "copy_path": "Pfad kopieren",
+      "copied": "Kopiert",
+      "folder_empty": "Leerer Ordner",
+      "download": "Herunterladen",
+      "preview_cut": "Vorschau bei {{size}} abgeschnitten; lade die Datei für den ganzen Inhalt herunter.",
+      "binary_file": "Keine Text- oder Bilddatei; lade sie herunter, um sie zu öffnen.",
+      "files_none": "Dieser Lauf hat noch keine Ordner (er hat nicht begonnen).",
+      "files_truncated": "Die Liste wurde gekürzt; sie enthält zu viele Dateien."
     }
   },
   "hooks": {

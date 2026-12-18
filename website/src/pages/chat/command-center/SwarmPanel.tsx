@@ -12,6 +12,7 @@
  *   posts in order with a reply box; the person posts into it (or starts a new
  *   thread for the whole swarm) under the same refusals as a member's post.
  * - Board: proposals (the one that ended the run first), findings, refusals.
+ * - Files: the run's shared folder and each member's own, read-only (SwarmFilesTab).
  * - Runs: every run of this chat, live and ended; several may be live at once.
  *   Picking one makes Status, Board and Activity show it and the actions target it.
  *
@@ -31,11 +32,12 @@ import ErrorNotice from '../../../components/ErrorNotice'
 import { errMessage } from '../../../utils/thunkError'
 import { timeAgo } from '../../../utils/timeAgo'
 import { openCrewSession, reopenCrewSession } from './CrewWorkerList'
+import SwarmFilesTab from './SwarmFilesTab'
 
 const POLL_MS = 2000
 
-type Tab = 'status' | 'agents' | 'activity' | 'board' | 'runs'
-const TABS: Tab[] = ['status', 'agents', 'activity', 'board', 'runs']
+type Tab = 'status' | 'agents' | 'activity' | 'board' | 'files' | 'runs'
+const TABS: Tab[] = ['status', 'agents', 'activity', 'board', 'files', 'runs']
 type Action = 'start' | 'stop' | 'pause' | 'resume' | 'budget' | 'recruit' | 'post'
 
 function fmtSecs(s: number | null | undefined): string {
@@ -549,6 +551,7 @@ export default function SwarmPanel({ root }: { root: string }) {
         {tab === 'agents' && <AgentsTab b={b} root={root} onOpen={openMember} onReopen={reopenMember} />}
         {tab === 'activity' && <ActivityTab b={b} act={act} viewingOld={viewingOld} />}
         {tab === 'board' && <BoardTab b={b} />}
+        {tab === 'files' && <SwarmFilesTab root={root} b={b} run={run} />}
         {tab === 'runs' && <RunsTab b={b} onView={r => { setRun(r); setTab('status') }} />}
       </div>
     </div>

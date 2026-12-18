@@ -1,5 +1,5 @@
 import { test, expect, type BrowserContext, type Page, type Locator } from '@playwright/test'
-import { MEMBER_NAMES, dispatchStandInWorker, facilitatorStart, joinWhenDispatched, memberPost, memberRead, postAsOpenChecker } from './helpers/swarmBoardDrive'
+import { MEMBER_NAMES, dispatchStandInWorker, writeRunFiles, facilitatorStart, joinWhenDispatched, memberPost, memberRead, postAsOpenChecker } from './helpers/swarmBoardDrive'
 
 /**
  * Swarm mode in the browser: the steps of SWARM-MODE-RUN.md section 1 for free mode
@@ -259,6 +259,27 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     for (const s of ['m1', 'm2', 'm3']) await expect(page.getByTestId(`swarm-member-folder-${s}`)).toContainText(new RegExp(`run-1/members/${s}$`))
     // A taken name is refused, and a member cannot rename itself.
     await expect(memberRead(keys.m1, 'lin')).rejects.toThrow(/name_set/)
+
+    // Files: the run's shared folder first, then each member's own under its name.
+    await writeRunFiles(page, root, {
+      'shared/findings.md': '# Shared findings\n\nETag wins.\n',
+      'members/m1/pad.txt': 'scratch note from ada',
+    })
+    await tab(page, 'files')
+    const shared = page.getByTestId('swarm-files-shared')
+    await expect(shared).toContainText('findings.md', STATE_WAIT)
+    await expect(page.getByTestId('swarm-files-member-m1')).toContainText(MEMBER_NAMES.m1)
+    await expect(page.getByTestId('swarm-files-member-m2')).toContainText(MEMBER_NAMES.m2)
+    await page.getByTestId('swarm-file-shared/findings.md').click()
+    await expect(page.getByTestId('swarm-file-markdown')).toContainText('Shared findings')
+    await page.getByTestId('swarm-files-member-m1-toggle').click()
+    await expect(page.getByTestId('swarm-file-members/m1/pad.txt')).toBeVisible(STATE_WAIT)
+    await page.getByTestId('swarm-file-members/m1/pad.txt').click()
+    await expect(page.getByTestId('swarm-file-text')).toHaveText('scratch note from ada')
+    await page.getByTestId('swarm-files-member-m2-toggle').click()
+    await expect(page.getByTestId('swarm-files-member-m2-empty')).toBeVisible()
+    await page.screenshot({ path: process.env.SWARM_E2E_SCREENSHOT || 'test-results/swarm-files-tab.png' })
+    await tab(page, 'agents')
     // Fix 1: the members are the panel's to list; the session list leaves them out
     // while their Swarm mode chat is listed, as it does a Conductor mode worker.
     await expect(sidebarRow(page, root).first()).toBeVisible()

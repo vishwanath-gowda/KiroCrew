@@ -8830,7 +8830,16 @@
       "runs_cap": "In questa chat possono essere aperte fino a {{n}} esecuzioni insieme (in corso o in attesa di Avvia).",
       "own_folder": "Cartella propria",
       "shared_folder": "Cartella condivisa",
-      "auto_started": "avviata subito con {{mode}}"
+      "auto_started": "avviata subito con {{mode}}",
+      "tab_files": "File",
+      "copy_path": "Copia percorso",
+      "copied": "Copiato",
+      "folder_empty": "Cartella vuota",
+      "download": "Scarica",
+      "preview_cut": "Anteprima tagliata a {{size}}; scarica il file per vederlo tutto.",
+      "binary_file": "Non è un file di testo o immagine; scaricalo per aprirlo.",
+      "files_none": "Questa esecuzione non ha ancora cartelle (non è iniziata).",
+      "files_truncated": "L'elenco è stato tagliato; contiene troppi file."
     }
   },
   "hooks": {

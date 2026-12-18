@@ -10,7 +10,7 @@
  * Needs the gateway's data home in SWARM_E2E_HOME (the secret and the socket live
  * there); the port comes from PLAYWRIGHT_BASE_URL.
  */
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
@@ -196,4 +196,23 @@ export async function dispatchStandInWorker(page: Page, rootKey: string, title: 
   const itemId = String(JSON.parse(run.stdout.trim().split('\n').pop() || '{}').item_id || '')
   if (!itemId) throw new Error(`no item id from ${run.stdout}`)
   return { itemId, worker }
+}
+
+/**
+ * A stand-in for a member writing files (its own folder and the run's shared one):
+ * STUB members run no tools, so the drive writes them where a member's fs_write
+ * would, under the run root the panel's own route reports. Returns that root.
+ */
+export async function writeRunFiles(page: Page, rootKey: string, files: Record<string, string>): Promise<string> {
+  const listing = await page.evaluate(async root => {
+    const r = await fetch(`/api/chat/slots/${encodeURIComponent(root)}/swarm/files`)
+    return r.ok ? await r.json() as { root: string } : null
+  }, rootKey)
+  if (!listing?.root) throw new Error(`no run folders for ${rootKey}`)
+  for (const [rel, text] of Object.entries(files)) {
+    const target = join(listing.root, rel)
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, text)
+  }
+  return listing.root
 }
