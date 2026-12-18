@@ -8499,7 +8499,13 @@
       "viewing": "正在查看",
       "view_run": "查看",
       "viewing_old": "你正在查看较早的一次运行,即其结束时的样子。",
-      "back_to_current": "返回当前运行"
+      "back_to_current": "返回当前运行",
+      "worker": "工作者",
+      "workers": "工作者",
+      "workers_outside_budget": "工作者不计入任何蜂群的预算;停止蜂群不会影响它们。",
+      "chat_total": "聊天合计",
+      "chat_total_parts": "成员 {{members}},协调者 {{facilitator}},工作者 {{workers}}",
+      "runs_cap": "此聊天最多可同时开启 {{n}} 次运行(进行中或等待开始)。"
     }
   },
   "hooks": {

@@ -205,3 +205,40 @@ describe('session list', () => {
     expect(crewModeView([{ key: 'm1', swarm_root: 'root' }]).map(r => r.key)).toEqual(['m1'])
   })
 })
+
+describe('SwarmPanel hybrid', () => {
+  it('lists two live runs and workers in Agents and acts on the picked run', async () => {
+    const run2Members = [{ slot: 'm1', state: 'joined', session: 'r2s1', role: 'member' }]
+    const board = vi.spyOn(api, 'swarmBoard').mockImplementation(async (_root, run) => ({
+      exists: true, state: 'running', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 },
+      slots: [{ slot: 'm1', role: 'member', state: 'joined', session: run === 1 ? 's1' : 'r2s1', attempts: 1, replaced: false, reason: '', interrupted: [] }],
+      runs: [{ run: 1, state: 'running', objective: 'first', members: [{ slot: 'm1', state: 'joined', session: 's1', role: 'member' }] },
+        { run: 2, state: 'running', objective: 'second', members: run2Members }],
+      current_run: 2, run: run ?? 2, max_live_runs: 3,
+      workers: [{ item_id: 'it_1', title: 'write the summary', state: 'open', status: 'progress', summary: 'halfway', session: 'w1', spend: 0.5 }],
+      chat_spend: { members: 2, facilitator: 1, workers: 0.5, total: 3.5 },
+    }))
+    const action = vi.spyOn(api, 'swarmAction').mockResolvedValue({ ok: true })
+    const store = configureStore({ reducer: { chat: (s: Record<string, unknown> = {}) => s } })
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <SwarmPanel root="root-1" />
+        </QueryClientProvider>
+      </Provider>,
+    )
+    expect(await screen.findByTestId('swarm-chat-spend')).toHaveTextContent('3.5')
+    fireEvent.click(screen.getByTestId('swarm-tab-agents'))
+    expect(screen.getByTestId('swarm-agents-heading-run-2')).toBeTruthy()
+    expect(screen.getByTestId('swarm-run-1-member-m1')).toBeTruthy()
+    expect(screen.getByTestId('swarm-worker-it_1')).toHaveTextContent('write the summary')
+    expect(screen.getByTestId('swarm-worker-open-it_1')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('swarm-tab-runs'))
+    fireEvent.click(screen.getByTestId('swarm-run-view-1'))
+    await waitFor(() => expect(board).toHaveBeenCalledWith('root-1', 1))
+    expect(screen.queryByTestId('swarm-viewing-old')).toBeNull()
+    fireEvent.click(await screen.findByTestId('swarm-stop'))
+    await waitFor(() => expect(action).toHaveBeenCalledWith('root-1', 'stop', { run: 1 }))
+  })
+})
+

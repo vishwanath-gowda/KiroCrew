@@ -32,6 +32,13 @@ export interface SwarmProposal {
 export interface SwarmRun {
   run: number; state: string; objective?: string; started_at?: number | null
   outcome?: { kind?: string; reason?: string; proposal?: string | null }; spend?: number | null
+  /** That run's members (slot, state, session), for Agents' other-run groups. */
+  members?: { slot: string; state: string; session: string; role: string }[]
+}
+/** One worker item from the orchestrator's own work ledger. */
+export interface SwarmWorker {
+  item_id: string; title: string; state: string; status: string; summary: string
+  session: string; last_report_at?: string | null; spend?: number | null
 }
 export interface SwarmBrief {
   objective: string; done_when: string; style: 'free' | 'research'; style_reason: string
@@ -74,4 +81,10 @@ export interface SwarmBoard {
   current_run?: number
   /** The run this view shows. */
   run?: number
+  /** Most runs proposed or live at once (`agent.swarm_max_live_runs`). */
+  max_live_runs?: number
+  /** The orchestrator's workers, outside every swarm's budget. */
+  workers?: SwarmWorker[]
+  /** The chat's total: every run's members, the facilitator once, every worker. */
+  chat_spend?: { members: number; facilitator: number; workers: number; total: number }
 }

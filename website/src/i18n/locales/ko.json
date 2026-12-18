@@ -8499,7 +8499,13 @@
       "viewing": "보는 중",
       "view_run": "보기",
       "viewing_old": "이전 실행을 종료된 상태로 보고 있습니다.",
-      "back_to_current": "현재 실행으로 돌아가기"
+      "back_to_current": "현재 실행으로 돌아가기",
+      "worker": "워커",
+      "workers": "워커",
+      "workers_outside_budget": "워커는 어떤 스웜 예산에도 포함되지 않으며, 스웜을 멈춰도 영향이 없습니다.",
+      "chat_total": "채팅 합계",
+      "chat_total_parts": "멤버 {{members}}, 오케스트레이터 {{facilitator}}, 워커 {{workers}}",
+      "runs_cap": "이 채팅에서는 최대 {{n}}개의 실행을 동시에 열 수 있습니다(실행 중이거나 시작 대기 중)."
     }
   },
   "hooks": {

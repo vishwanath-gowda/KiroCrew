@@ -3957,7 +3957,13 @@
       "viewing": "viewing",
       "view_run": "View",
       "viewing_old": "You are viewing an earlier run, as it ended.",
-      "back_to_current": "Back to the current run"
+      "back_to_current": "Back to the current run",
+      "worker": "worker",
+      "workers": "Workers",
+      "workers_outside_budget": "Workers are outside every swarm's budget; a swarm's Stop does not touch them.",
+      "chat_total": "Chat total",
+      "chat_total_parts": "members {{members}}, orchestrator {{facilitator}}, workers {{workers}}",
+      "runs_cap": "Up to {{n}} runs may be open at once in this chat (live or waiting for Start)."
     },
     "crewMode": {
       "chip_off": "Conductor mode",

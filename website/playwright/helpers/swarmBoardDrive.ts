@@ -151,3 +151,25 @@ export async function postAsOpenChecker(page: Page, rootKey: string, post: Recor
   }
   throw new Error(`no open checker took the post on ${rootKey} within ${timeoutMs} ms: ${last}`)
 }
+
+/**
+ * A stand-in for the orchestrator's `work_dispatch`: the four routes that tool
+ * calls, in its order and as the Swarm mode chat (open the ledger once, create the
+ * item marked as a dispatch, open the worker session, bind it, seed it). A STUB
+ * gateway's facilitator cannot call the tool itself. Returns the item id and the
+ * worker's session key.
+ */
+export async function dispatchStandInWorker(rootKey: string, title: string): Promise<{ itemId: string; worker: string }> {
+  await ok('/api/work-ledger/record', rootKey, { action: 'goal', goal: 'Swarm mode e2e: workers beside swarms' })
+  const created = await ok('/api/work-ledger/record', rootKey, {
+    action: 'create', title, acceptance: { kind: 'human_approval' }, dispatch: true,
+  })
+  const itemId = String((created.item as { item_id?: string } | undefined)?.item_id || '')
+  if (!itemId) throw new Error(`no item id in ${JSON.stringify(created)}`)
+  const opened = await ok('/api/session-control/create', rootKey, { title, agent: '' })
+  const worker = String(opened.target || '')
+  if (!worker) throw new Error(`no worker session in ${JSON.stringify(opened)}`)
+  await ok('/api/work-ledger/record', rootKey, { action: 'bind', item_id: itemId, worker_session_key: worker })
+  await ok('/api/session-control/send', rootKey, { target: worker, message: `Work item ${itemId}: ${title}`, steer: false })
+  return { itemId, worker }
+}

@@ -8821,7 +8821,13 @@
       "viewing": "em exibição",
       "view_run": "Ver",
       "viewing_old": "Você está vendo uma execução anterior, como terminou.",
-      "back_to_current": "Voltar à execução atual"
+      "back_to_current": "Voltar à execução atual",
+      "worker": "worker",
+      "workers": "Workers",
+      "workers_outside_budget": "Os workers ficam fora do orçamento de cada enxame; parar um enxame não os afeta.",
+      "chat_total": "Total do chat",
+      "chat_total_parts": "membros {{members}}, orquestrador {{facilitator}}, workers {{workers}}",
+      "runs_cap": "Até {{n}} execuções podem estar abertas ao mesmo tempo neste chat (em execução ou aguardando Iniciar)."
     }
   },
   "hooks": {

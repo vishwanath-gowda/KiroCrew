@@ -8499,7 +8499,13 @@
       "viewing": "表示中",
       "view_run": "表示",
       "viewing_old": "以前の実行を終了時の状態で表示しています。",
-      "back_to_current": "現在の実行に戻る"
+      "back_to_current": "現在の実行に戻る",
+      "worker": "ワーカー",
+      "workers": "ワーカー",
+      "workers_outside_budget": "ワーカーはどのスウォームの予算にも含まれません。スウォームを停止しても影響しません。",
+      "chat_total": "チャット合計",
+      "chat_total_parts": "メンバー {{members}}、オーケストレーター {{facilitator}}、ワーカー {{workers}}",
+      "runs_cap": "このチャットでは最大 {{n}} 件の実行を同時に開けます(実行中または開始待ち)。"
     }
   },
   "hooks": {

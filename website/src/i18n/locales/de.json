@@ -8660,7 +8660,13 @@
       "viewing": "angezeigt",
       "view_run": "Ansehen",
       "viewing_old": "Du siehst einen früheren Lauf, so wie er endete.",
-      "back_to_current": "Zurück zum aktuellen Lauf"
+      "back_to_current": "Zurück zum aktuellen Lauf",
+      "worker": "Worker",
+      "workers": "Worker",
+      "workers_outside_budget": "Worker zählen zu keinem Schwarm-Budget; Stoppen eines Schwarms betrifft sie nicht.",
+      "chat_total": "Chat gesamt",
+      "chat_total_parts": "Mitglieder {{members}}, Orchestrator {{facilitator}}, Worker {{workers}}",
+      "runs_cap": "In diesem Chat dürfen bis zu {{n}} Läufe gleichzeitig offen sein (laufend oder wartend auf Start)."
     }
   },
   "hooks": {

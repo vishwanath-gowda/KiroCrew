@@ -8821,7 +8821,13 @@
       "viewing": "viendo",
       "view_run": "Ver",
       "viewing_old": "Estás viendo una ejecución anterior, tal como terminó.",
-      "back_to_current": "Volver a la ejecución actual"
+      "back_to_current": "Volver a la ejecución actual",
+      "worker": "trabajador",
+      "workers": "Trabajadores",
+      "workers_outside_budget": "Los trabajadores quedan fuera del presupuesto de cada enjambre; detener un enjambre no los afecta.",
+      "chat_total": "Total del chat",
+      "chat_total_parts": "miembros {{members}}, orquestador {{facilitator}}, trabajadores {{workers}}",
+      "runs_cap": "En este chat pueden estar abiertas hasta {{n}} ejecuciones a la vez (en curso o esperando Iniciar)."
     }
   },
   "hooks": {

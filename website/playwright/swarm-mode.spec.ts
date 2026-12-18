@@ -1,5 +1,5 @@
 import { test, expect, type BrowserContext, type Page, type Locator } from '@playwright/test'
-import { facilitatorStart, joinWhenDispatched, memberPost, postAsOpenChecker } from './helpers/swarmBoardDrive'
+import { dispatchStandInWorker, facilitatorStart, joinWhenDispatched, memberPost, postAsOpenChecker } from './helpers/swarmBoardDrive'
 
 /**
  * Swarm mode in the browser: the steps of SWARM-MODE-RUN.md section 1 for free mode
@@ -441,6 +441,66 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(checks).toContainText(/p1: pass/)
     await expect(page.getByTestId('swarm-outcome')).toContainText(/accepted/)
     await expectMembersClosed(page, ['m1', 'm2', checker])
+  })
+
+  test('hybrid: two swarms at once and a worker, all in Agents; Stop on one leaves the rest', async () => {
+    test.setTimeout(RUN_TIMEOUT_MS)
+    const root = await openNewChat(page)
+    await turnOnSwarm(page)
+    await recordBrief(page, root, { objective: 'First question: which cache?', members_at_start: 2, member_cap: 2 })
+    await page.getByTestId('swarm-start').click()
+    await expectState(page, 'running')
+    const run1 = await joinWhenDispatched(page, root, ['m1', 'm2'])
+
+    // A second brief while run 1 is live opens run 2 beside it.
+    await facilitatorStart(root, {
+      run: 'new', objective: 'Second question: which eviction policy?', done_when: 'one proposal passes',
+      style: 'free', style_reason: 'independent open question', members_at_start: 2, member_cap: 2, time_limit_min: 30, budget_credits: 40,
+    })
+    await expect(page.getByTestId('swarm-run-label')).toHaveText('Run 2', STATE_WAIT)
+    await expectState(page, 'proposed')
+    await page.getByTestId('swarm-start').click()
+    await expectState(page, 'running')
+
+    // A worker dispatched the way work_dispatch does it, while both swarms run.
+    const { itemId, worker } = await dispatchStandInWorker(root, 'Write the comparison table')
+
+    await tab(page, 'agents')
+    await expect(page.getByTestId('swarm-agents-heading-run-2')).toBeVisible(STATE_WAIT)
+    for (const s of ['m1', 'm2']) await expect(memberRow(page, s)).toBeVisible()
+    await expect(page.getByTestId('swarm-agents-heading-run-1')).toBeVisible()
+    await expect(page.getByTestId('swarm-run-1-member-m1')).toBeVisible()
+    const w = page.getByTestId(`swarm-worker-${itemId}`)
+    await expect(w).toContainText('Write the comparison table', STATE_WAIT)
+    await expect(w).toContainText('worker')
+    await expect(page.getByTestId(`swarm-worker-open-${itemId}`)).toBeVisible()
+    await expect(page.getByTestId('swarm-workers')).toContainText("outside every swarm's budget")
+    // Members of both runs and the worker stay out of the session list.
+    await expect(sidebarRow(page, root).first()).toBeVisible()
+    for (const k of [...Object.values(run1), worker]) await expect(sidebarRow(page, k)).toHaveCount(0)
+
+    await tab(page, 'runs')
+    await expect(page.getByTestId('swarm-run-state-1')).toHaveText('running')
+    await expect(page.getByTestId('swarm-run-state-2')).toHaveText('running')
+    await expect(page.getByTestId('swarm-runs-cap')).toContainText('3')
+
+    // Stop run 1 from its own view: run 2 and the worker go on.
+    await page.getByTestId('swarm-run-view-1').click()
+    await expect(page.getByTestId('swarm-run-label')).toHaveText('Run 1')
+    await expectState(page, 'running')
+    await expect(page.getByTestId('swarm-chat-spend')).toBeVisible()
+    await page.getByTestId('swarm-stop').click()
+    await expectState(page, 'stopped')
+    await tab(page, 'runs')
+    await expect(page.getByTestId('swarm-run-state-1')).toHaveText('stopped', STATE_WAIT)
+    await expect(page.getByTestId('swarm-run-state-2')).toHaveText('running')
+    await tab(page, 'agents')
+    await expect(page.getByTestId(`swarm-worker-${itemId}`)).toBeVisible()
+    await page.getByTestId('swarm-tab-runs').click()
+    await page.getByTestId('swarm-run-view-2').click()
+    await expectState(page, 'running')
+    await page.getByTestId('swarm-stop').click()
+    await expectState(page, 'stopped')
   })
 
   test('Stop ends a running swarm and closes its members', async () => {
