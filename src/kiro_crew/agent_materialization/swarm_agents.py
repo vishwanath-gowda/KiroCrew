@@ -180,8 +180,27 @@ def _board_entry() -> dict[str, Any]:
     return managed_mcp._managed_opt_in_entry(BOARD_INVOCATION)
 
 
-def _person_servers() -> dict[str, Any]:
-    """The default agent's ``mcpServers`` that are not Kiro Crew's own (5.10 open spec)."""
+#: Edition servers kept on the open member though their names start ``kirocrew-``.
+EDITION_SERVERS: Final[frozenset[str]] = frozenset({"kirocrew-aim"})
+
+
+def _default_agent_servers() -> dict[str, Any]:
+    """The ``mcpServers`` of the default agent as written: the merged spec.
+
+    The default spec (``kirocrew.json``) is written before the sibling specs, and it
+    is the one that merges the person's ``mcp.json`` files, managed servers and
+    edition servers (``spec_rebuild``). When it cannot be read, the derived config
+    (without ``mcp.json``) is the fallback.
+    """
+    from kiro_crew.agent_files import AGENT_FILENAME
+
+    try:
+        spec = agent_mod._read_spec_capped(agent_mod.kiro_agents_dir_path() / AGENT_FILENAME)
+        servers = (spec or {}).get("mcpServers")
+        if isinstance(servers, dict) and servers:
+            return servers
+    except Exception:
+        agent_mod.logger.debug("swarm installer: default spec unreadable", exc_info=True)
     try:
         servers = agent_mod.build_agent_config().get("mcpServers") or {}
     except Exception:
@@ -189,10 +208,23 @@ def _person_servers() -> dict[str, Any]:
             "swarm installer: could not read the default agent's servers", exc_info=True
         )
         return {}
-    if not isinstance(servers, dict):
-        return {}
+    return servers if isinstance(servers, dict) else {}
+
+
+def _person_servers() -> dict[str, Any]:
+    """The default agent's servers, whole, without Kiro Crew's own (5.10 open spec).
+
+    Kiro Crew's own servers (``kirocrew-*``) stay off a member: the board is its one
+    Kiro Crew server. An edition's servers are the person's tools and are kept, the
+    ``kirocrew-aim`` one and any ``extra_mcp_servers`` entry included.
+    """
+    servers = _default_agent_servers()
+    # Fails closed like every spec writer: a context that cannot compose re-raises.
+    keep = set(agent_mod._extra_mcp_servers()) | EDITION_SERVERS
     return {
-        k: v for k, v in servers.items() if isinstance(k, str) and not k.startswith("kirocrew-")
+        k: v
+        for k, v in servers.items()
+        if isinstance(k, str) and (not k.startswith("kirocrew-") or k in keep)
     }
 
 

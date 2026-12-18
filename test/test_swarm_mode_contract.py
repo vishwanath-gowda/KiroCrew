@@ -326,3 +326,58 @@ def test_member_rows_name_their_listed_swarm_root_and_crew_stamps_are_untouched(
     assert restored["swarm_root"] == "r" and fenced["swarm_root"] == "r"
     for row, old in zip(rows, before):
         assert {k: v for k, v in row.items() if k != "swarm_root"} == old
+
+
+def test_open_member_gets_the_default_specs_servers_and_edition_servers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The open member mounts the merged default spec's servers whole (its ``mcp.json``
+    entries included), drops Kiro Crew's own ``kirocrew-*`` servers, and keeps an
+    edition's, ``kirocrew-aim`` and the edition's ``extra_mcp_servers`` alike."""
+    import json
+
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.agent_materialization import swarm_agents
+
+    entry = {"command": "/bin/true", "args": []}
+    (tmp_path / "kirocrew.json").write_text(
+        json.dumps(
+            {
+                "name": "kirocrew",
+                "mcpServers": {
+                    "slack": entry,
+                    "cc_veritas": entry,
+                    "kirocrew-core": entry,
+                    "kirocrew-cron": entry,
+                    "kirocrew-aim": entry,
+                    "kirocrew-edition-extra": entry,
+                },
+            }
+        )
+    )
+    monkeypatch.setattr(agent_mod, "kiro_agents_dir_path", lambda: tmp_path)
+    monkeypatch.setattr(
+        agent_mod, "_extra_mcp_servers", lambda: {"kirocrew-edition-extra": dict(entry)}
+    )
+    opened = swarm_agents.member_config(True)
+    assert set(opened["mcpServers"]) == {
+        "kirocrew-swarm-board",
+        "slack",
+        "cc_veritas",
+        "kirocrew-aim",
+        "kirocrew-edition-extra",
+    }
+    for name in ("slack", "cc_veritas", "kirocrew-aim", "kirocrew-edition-extra"):
+        assert f"@{name}" in opened["tools"]
+    assert "@kirocrew-core" not in opened["tools"]
+    # The read-only member mounts none of them.
+    assert set(swarm_agents.member_config(False)["mcpServers"]) == {"kirocrew-swarm-board"}
+    # No default spec on disk: the derived config is the fallback.
+    (tmp_path / "kirocrew.json").unlink()
+    monkeypatch.setattr(
+        agent_mod, "build_agent_config", lambda **kw: {"mcpServers": {"github": entry}}
+    )
+    assert set(swarm_agents.member_config(True)["mcpServers"]) == {
+        "kirocrew-swarm-board",
+        "github",
+    }
