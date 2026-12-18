@@ -10,7 +10,7 @@
     "deny": [
       "*Example-Prod-Profile*",
       "*111122223333*",
-      "*ada credentials update*",
+      "*example-cred refresh*",
       "*example_prod_write_tool*",
       "cr",
       "cr *",

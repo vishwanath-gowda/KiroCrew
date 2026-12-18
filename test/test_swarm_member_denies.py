@@ -36,9 +36,9 @@ _KEY = "dashboard:chat-1-swarm-m1"
 _PROD_COMMANDS = [
     "aws s3 ls --profile Example-Prod-Profile",
     "AWS_PROFILE=Example-Prod-Profile python3 run.py",
-    "ada credentials update --account 111122223333 --role Admin",
+    "example-cred refresh --account 111122223333 --role Admin",
     "aws sts assume-role --role-arn arn:aws:iam::111122223333:role/x --role-session-name s",
-    "ada credentials update --profile dev",
+    "example-cred refresh --profile dev",
     "python3 call.py example_prod_write_tool --id 4",
 ]
 _WRITE_COMMANDS = [
@@ -49,7 +49,7 @@ _WRITE_COMMANDS = [
     "raw tags /Some/Page set a b",
 ]
 _READ_COMMANDS = ["ls -la", "raw read /Some/Page", "aws s3 ls --profile dev"]
-_PROD_MCP = [("ce3", "example_prod_write_tool"), ("any-server", "example_prod_write_tool")]
+_PROD_MCP = [("prod-api", "example_prod_write_tool"), ("any-server", "example_prod_write_tool")]
 _WRITE_MCP = [
     ("slack", "post_message"),
     ("mail", "email_send"),
@@ -132,7 +132,7 @@ def test_a_worker_production_command_is_refused(profiles, command):
 def test_a_worker_keeps_its_write_tools_and_misses_the_production_tool(profiles):
     assert _mcp(profiles, _WORKER, "slack", "post_message").action != TOOL_DENY
     assert _shell(profiles, _WORKER, "cr --parent HEAD^").action != TOOL_DENY
-    assert _mcp(profiles, _WORKER, "ce3", "example_prod_write_tool").action == TOOL_DENY
+    assert _mcp(profiles, _WORKER, "prod-api", "example_prod_write_tool").action == TOOL_DENY
 
 
 def test_another_agent_is_not_governed_by_them(profiles):
@@ -164,7 +164,7 @@ _MCP_EVENTS = [
         title="example_prod_write_tool",
         tool_kind="other",
         tool_input="{}",
-        mcp_server_name="ce3",
+        mcp_server_name="prod-api",
         tool_name="example_prod_write_tool",
         mcp_identity_trusted=True,
     ),

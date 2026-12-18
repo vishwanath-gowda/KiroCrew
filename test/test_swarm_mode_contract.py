@@ -346,7 +346,7 @@ def test_open_member_gets_the_default_specs_servers_and_edition_servers(
                 "name": "kirocrew",
                 "mcpServers": {
                     "slack": entry,
-                    "cc_veritas": entry,
+                    "cc_eval": entry,
                     "kirocrew-core": entry,
                     "kirocrew-cron": entry,
                     "kirocrew-aim": entry,
@@ -363,11 +363,11 @@ def test_open_member_gets_the_default_specs_servers_and_edition_servers(
     assert set(opened["mcpServers"]) == {
         "kirocrew-swarm-board",
         "slack",
-        "cc_veritas",
+        "cc_eval",
         "kirocrew-aim",
         "kirocrew-edition-extra",
     }
-    for name in ("slack", "cc_veritas", "kirocrew-aim", "kirocrew-edition-extra"):
+    for name in ("slack", "cc_eval", "kirocrew-aim", "kirocrew-edition-extra"):
         assert f"@{name}" in opened["tools"]
     assert "@kirocrew-core" not in opened["tools"]
     # The read-only member mounts none of them.

@@ -24,8 +24,8 @@ What to replace:
 - `Example-Prod-Profile` and `111122223333`: the production AWS profile name and
   account id. A command that names either is refused, whatever the tool (`aws`,
   your credential helper, an environment assignment).
-- `ada credentials update`: a credential command no member should run. Keep or
-  replace it with yours.
+- `example-cred refresh`: a credential-refresh command no member should run.
+  Replace it with yours.
 - `example_prod_write_tool`: an MCP tool that writes to production. The `tools`
   rule matches it by name on any server; the `commands` rule catches a script that
   names it.
