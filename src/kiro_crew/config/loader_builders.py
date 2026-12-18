@@ -978,6 +978,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         # the `_validate_config_data` call. `_safe_bool` here is the
         # final guard for a real bool.
         member_dispatch=section.read("member_dispatch", _safe_bool),
+        swarm_max_live_runs=section.read("swarm_max_live_runs", _safe_int, 1, 6),
         member_branch_prefix=coerce_branch_prefix(section.get("member_branch_prefix")),
         # Default true; a present-but-malformed value is coerced to False upstream,
         # with the other fail-closed agent switches.

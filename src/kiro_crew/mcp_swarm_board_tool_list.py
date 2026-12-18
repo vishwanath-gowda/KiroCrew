@@ -31,18 +31,30 @@ def _id(what: str) -> dict[str, Any]:
     }
 
 
+_RUN_NUMBER: dict[str, Any] = {
+    "type": "integer",
+    "minimum": 1,
+    "description": "The run number (the Swarm panel's Runs tab; swarm_status lists them).",
+}
+_RUN_ARG: dict[str, Any] = {
+    "oneOf": [_RUN_NUMBER, {"type": "string", "enum": ["new"]}],
+    "description": 'A run number to replace its brief before Start, or "new" for another run.',
+}
+
 _TOOLS: list[dict[str, Any]] = [
     {
         "name": "swarm_start",
         "description": (
             "Record the swarm brief as PROPOSED. Nothing runs until the person presses "
-            "Start on the Swarm panel; calling this again before Start replaces the brief. "
-            "After a run ended, it opens the chat's next run; refused while one is running. "
-            "The brief sets limits only, never roles, a plan or workstreams."
+            "Start on the Swarm panel. A chat may run several swarms at once, up to its cap: "
+            'run=N replaces run N\'s brief before its Start, run="new" opens another run, '
+            "and with no run the newest brief waiting for Start is replaced (or a new run "
+            "opens). The brief sets limits only, never roles, a plan or workstreams."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
+                "run": _RUN_ARG,
                 "objective": {"type": "string", "description": "The open objective."},
                 "done_when": {"type": "string", "description": "What done means."},
                 "style": {
@@ -111,27 +123,33 @@ _TOOLS: list[dict[str, Any]] = [
         "description": (
             "Read the swarm board (state, members, threads, findings, proposals, asks, "
             "budget, time left). With note=..., first post the person's words as a note "
-            "every member can read (as data)."
+            "every member can read (as data). Names the chat's runs; run=N reads that run "
+            "(default: the only live run, else the newest)."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
+                "run": _RUN_NUMBER,
                 "note": {
                     "type": "string",
                     "maxLength": 4000,
                     "description": "The person's words to post as a note every member reads.",
-                }
+                },
             },
             "additionalProperties": False,
         },
     },
     {
         "name": "swarm_stop",
-        "description": "End the swarm run now. Cannot be undone; members are closed.",
+        "description": (
+            "End one swarm run now (run=N; may be left out when only one run is live). "
+            "Cannot be undone; that run's members are closed. Workers and other runs go on."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "reason": {"type": "string", "maxLength": 480, "description": "Why the run stops."}
+                "run": _RUN_NUMBER,
+                "reason": {"type": "string", "maxLength": 480, "description": "Why the run stops."},
             },
             "additionalProperties": False,
         },

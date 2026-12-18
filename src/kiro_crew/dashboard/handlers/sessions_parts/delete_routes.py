@@ -207,8 +207,10 @@ async def _delete_claimed_session(
             from kiro_crew import swarm_board, swarm_hold
 
             for _swarm_key in {key, *_history_delete_candidate_keys(key)}:
+                _run_keys = await asyncio.to_thread(swarm_board.board_keys, _swarm_key)
                 if await asyncio.to_thread(swarm_board.delete_board, _swarm_key):
-                    await asyncio.to_thread(swarm_hold.drop, _swarm_key)
+                    for _run_key in {_swarm_key, *_run_keys}:
+                        await asyncio.to_thread(swarm_hold.drop, _run_key)
         except Exception:
             logger.warning("swarm board cleanup failed for session %s", key, exc_info=True)
         state.push_slots_update()

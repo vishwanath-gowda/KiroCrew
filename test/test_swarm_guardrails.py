@@ -630,18 +630,15 @@ def test_raise_reopens_and_lifts_only_the_budget_reason(env: dict[str, Any]) -> 
     assert sorted((swarm_hold.record(ROOT) or {}).get("reasons") or {}) == ["person"]
 
 
-def test_facilitator_allowance_before_and_after_budget_reached(env: dict[str, Any]) -> None:
+def test_facilitator_is_never_gated_by_a_run_budget(env: dict[str, Any]) -> None:
+    # The orchestrator runs other swarms and workers: no run's budget silences it.
     _start(env, members_at_start=2, budget_credits=10)
     rt = env["rt"]
     _run(_settle_dispatch(rt))
     fac = env["state"].slots[ROOT]
-    rt.budgets[ROOT].settled = 5.0
-    assert rt.admit_turn(fac) == ""
     _run(rt.budget_reached(ROOT))
-    rt.budgets[ROOT].facilitator_spent_after = 0.5
-    assert rt.admit_turn(fac) == ""  # allowance 1.0, 0.5 left
-    rt.budgets[ROOT].facilitator_spent_after = 1.0
-    assert "allowance" in rt.admit_turn(fac)
+    rt.budgets[ROOT].facilitator_spent_after = 5.0
+    assert rt.admit_turn(fac) == ""
     member = env["state"].slots[sb.slots_of(_events())["m1"]["session"]]
     assert rt.admit_turn(member) != ""
 
@@ -1079,3 +1076,70 @@ def test_ended_run_cleans_up_once_and_a_new_brief_settles_it_first(
     sb.record_brief(ROOT, sb.parse_brief({"objective": "next", "done_when": "d"}))
     assert sb.run_numbers(ROOT) == [1, 2]
     assert any(e.get("final") for e in sb.read_events(ROOT, None, 1) if e["kind"] == "spend")
+
+
+# ── several runs at once in one chat ──────────────────────────────────────
+
+
+def _start_run2(env: dict[str, Any], **brief: Any) -> str:
+    rt: _Runtime = env["rt"]
+    b = sb.parse_brief({"objective": "second", "done_when": "d", **brief})
+    key = str(sb.record_brief(ROOT, b, run="new")["board"])
+    sb.start(key, allowance=1.0, now=env["clock"][0])
+    rt.track(key)
+    return key
+
+
+def test_two_runs_are_isolated_in_members_budget_hold_and_stop(env: dict[str, Any]) -> None:
+    rt = env["rt"]
+    _start(env, members_at_start=2, budget_credits=40)
+    k2 = _start_run2(env, members_at_start=2, budget_credits=40)
+    for key in (ROOT, k2):
+        for _ in range(4):
+            _run(rt.tick_root(key))
+    run1 = set(sb.member_sessions(sb.read_events(ROOT)))
+    run2 = set(sb.member_sessions(sb.read_events(k2)))
+    assert len(run1) == 2 and len(run2) == 2 and not run1 & run2
+    # Each member is created by the chat, and indexed under its own run.
+    assert {c["caller"] for c in env["created"]} == {ROOT}
+    assert all(rt.index[k] == ROOT for k in run1) and all(rt.index[k] == k2 for k in run2)
+    assert any("run 2 " in c.get("title", "") for c in env["created"])
+    # Separate budget ledgers.
+    assert rt.budgets[ROOT] is not rt.budgets[k2]
+    rt.budgets[k2].settled = 39.9
+    _run(rt.budget_reached(k2))
+    assert sb.run_state(sb.read_events(k2)) == sb.STATE_BUDGET
+    assert sb.run_state(sb.read_events(ROOT)) == sb.STATE_RUNNING
+    for key in run1:
+        assert rt.admit_turn(env["state"].slots[key]) == ""
+    # A pause on run 1 holds run 1's members only.
+    _run(rt.pause(ROOT))
+    assert set((swarm_hold.record(ROOT) or {}).get("members") or []) == run1
+    assert set((swarm_hold.record(k2) or {}).get("members") or []) == run2
+    _run(rt.resume(ROOT))
+    assert "person" not in ((swarm_hold.record(ROOT) or {}).get("reasons") or {})
+    # Stop on run 2 closes run 2's members only.
+    _run(rt.finish(k2, sb.STATE_STOPPED, "person", who=sb.PERSON))
+    assert set(rt.closed) == run2
+    assert sb.run_state(sb.read_events(ROOT)) == sb.STATE_RUNNING
+    assert swarm_hold.record(k2) is None
+    assert any("run 2: the swarm run ended" in t for k, t in rt.delivered if k == ROOT)
+
+
+def test_restart_reads_every_run_and_rebinds_members_to_their_run(
+    env: dict[str, Any],
+) -> None:
+    rt = env["rt"]
+    _start(env, members_at_start=2)
+    k2 = _start_run2(env, members_at_start=2)
+    for key in (ROOT, k2):
+        for _ in range(4):
+            _run(rt.tick_root(key))
+    run2 = sb.member_sessions(sb.read_events(k2))
+    fresh = _Runtime(env["state"], env["clock"])
+    fresh._roots = set(sb.list_board_keys())
+    assert fresh._roots == {ROOT, k2}
+    _run(fresh.reconcile_boot())
+    for key in (ROOT, k2):
+        _run(fresh.events(key))
+    assert all(fresh.root_of_member(k) == k2 for k in run2)

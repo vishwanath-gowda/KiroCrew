@@ -82,12 +82,58 @@ def test_facilitator_spec_is_the_exact_allowlist() -> None:
         "@kirocrew-swarm-board/swarm_start",
         "@kirocrew-swarm-board/swarm_status",
         "@kirocrew-swarm-board/swarm_stop",
+        # The worker half: Conductor mode's ledger and dispatch verbs, named one by one.
+        "@kirocrew-work/work_ledger_read",
+        "@kirocrew-work/work_ledger_record",
+        "@kirocrew-work/work_ask_record",
+        "@kirocrew-work/accept_eval",
+        "@kirocrew-dashboard/work_dispatch",
+        "@kirocrew-dashboard/session_read_message",
+        "@kirocrew-dashboard/session_status",
+        "@kirocrew-dashboard/worker_capabilities",
+        "@kirocrew-dashboard/session_send",
+        "@kirocrew-dashboard/session_close",
     }
-    assert "@kirocrew-swarm-board/swarm_stop" not in cfg["allowedTools"]
+    for asks in (
+        "@kirocrew-swarm-board/swarm_stop",
+        "@kirocrew-dashboard/session_send",
+        "@kirocrew-dashboard/session_close",
+    ):
+        assert asks not in cfg["allowedTools"]
     assert cfg["managedToolPolicy"]["honourToolRefs"] is True
-    assert set(cfg["mcpServers"]) == {"kirocrew-core", "kirocrew-swarm-board"}
-    for banned in ("execute_bash", "fs_write", "session", "@kirocrew-core", "@kirocrew-dashboard"):
+    assert set(cfg["mcpServers"]) == {
+        "kirocrew-core",
+        "kirocrew-swarm-board",
+        "kirocrew-dashboard",
+        "kirocrew-work",
+    }
+    for banned in (
+        "execute_bash",
+        "fs_write",
+        "session",
+        "@kirocrew-core",
+        "@kirocrew-dashboard",
+        "@kirocrew-work",
+        "@kirocrew-dashboard/session_create",
+    ):
         assert banned not in cfg["tools"]
+
+
+def test_facilitator_mounts_the_conductor_servers_as_they_are() -> None:
+    from kiro_crew.agent_materialization import conductor_agents, swarm_agents
+
+    cfg = swarm_agents.facilitator_config()
+    same = conductor_agents._conductor_mcp_servers({"mcpServers": {}})
+    for name in ("kirocrew-dashboard", "kirocrew-work"):
+        assert cfg["mcpServers"][name] == same[name]
+
+
+def test_the_facilitator_is_not_a_conductor_and_gets_no_bypass() -> None:
+    from kiro_crew.dashboard.chat_turn import tool_approval
+
+    assert "kirocrew-swarm" not in crew_mode.CONDUCTOR_TEMPLATES
+    assert "kirocrew-swarm" not in crew_mode.conductor_agents()
+    assert "kirocrew-swarm" not in tool_approval._CONDUCTOR_OWN_CHILD_AGENTS
 
 
 def test_member_specs_are_the_exact_allowlists() -> None:
@@ -253,12 +299,16 @@ def test_member_rows_name_their_listed_swarm_root_and_crew_stamps_are_untouched(
     member = {"key": "m", "agent": swarm_mode.SWARM_MEMBER_READ_AGENT, "created_by": "r"}
     saved = {"key": "s", "agent": swarm_mode.SWARM_MEMBER_OPEN_AGENT}
     orphan = {"key": "o", "agent": swarm_mode.SWARM_MEMBER_READ_AGENT, "created_by": "gone"}
-    plain = {"key": "p", "agent": "kirocrew", "created_by": "r"}
-    rows = [root, member, saved, orphan, plain]
+    worker = {"key": "p", "agent": "kirocrew", "created_by": "r"}
+    stranger = {"key": "x", "agent": "kirocrew", "created_by": "other"}
+    rows = [root, member, saved, orphan, worker, stranger]
     crew_mode.stamp_rows(rows)
     before = [dict(r) for r in rows]
     swarm_mode.stamp_member_rows(rows, {"s": "r"})
     assert member["swarm_root"] == "r" and saved["swarm_root"] == "r"
-    assert "swarm_root" not in orphan and "swarm_root" not in plain and "swarm_root" not in root
+    # A worker the orchestrator dispatched leaves the list with the members.
+    assert worker["swarm_root"] == "r"
+    assert "swarm_root" not in orphan and "swarm_root" not in stranger
+    assert "swarm_root" not in root
     for row, old in zip(rows, before):
         assert {k: v for k, v in row.items() if k != "swarm_root"} == old

@@ -16,8 +16,11 @@ The Swarm panel's, owner-only with no app caller (``crew_workers._gate``):
 * ``POST .../swarm/stop``, ``/pause``, ``/resume``, ``/budget``, ``/recruit``.
 * ``POST .../swarm/post`` -- the person's post in a board thread (or a new one).
 
-A chat runs one swarm at a time and any number in turn; ``GET ...?run=N`` reads
-an earlier run, and every view lists the chat's runs (``runs``).
+A chat may run several swarms at once (up to ``agent.swarm_max_live_runs``) beside
+the facilitator's workers. Every panel route acts on the run its ``run`` names (in
+the body, or the query for the GET), else the chat's newest run; every view lists
+the chat's runs (``runs``), its workers (read from the facilitator's own work
+ledger) and the chat's total spend.
 
 Every route is refused while the ``swarm_mode`` Feature Preview is off.
 """
@@ -57,10 +60,11 @@ def _swarm_error(exc: sb.SwarmError) -> web.Response:
             "already_started",
             "not_proposed",
             "member_cap",
+            "swarm_cap",
             "board_corrupt",
             "stale_check",
         )
-        else 400
+        else 404 if exc.code == "unknown_run" else 400
     )
     return _refuse(exc.code, exc.message, status)
 
@@ -89,22 +93,23 @@ async def _body(request: web.Request) -> dict[str, Any] | web.Response:
     return raw
 
 
-#: ``{(root, run): ((size, mtime_ns), summary)}``: one line per run for the Runs list.
-_RUN_SUMMARIES: dict[tuple[str, int], tuple[tuple[int, int], dict[str, Any]]] = {}
+#: ``{board key: ((size, mtime_ns), summary)}``: one line per run for the Runs list.
+_RUN_SUMMARIES: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
 
 
-def _run_summary(root: str, run: int) -> dict[str, Any]:
-    path = sb.events_path(root, None, run)
+def _run_summary(key: str) -> dict[str, Any]:
+    run = sb.run_of(key)
+    path = sb.events_path(key)
     try:
         st = path.stat()
         sig = (st.st_size, st.st_mtime_ns)
     except FileNotFoundError:
         return {"run": run, "state": ""}
-    held = _RUN_SUMMARIES.get((root, run))
+    held = _RUN_SUMMARIES.get(key)
     if held is not None and held[0] == sig:
         return held[1]
     try:
-        events = sb.read_events(root, None, run)
+        events = sb.read_events(key)
     except sb.SwarmError:
         return {"run": run, "state": "board_corrupt"}
     view = sb.board_view(events, 0.0)
@@ -115,35 +120,134 @@ def _run_summary(root: str, run: int) -> dict[str, Any]:
         "started_at": view.get("started_at"),
         "outcome": view.get("outcome") or {},
         "spend": (view.get("spend") or {}).get("settled"),
+        "members": [
+            {"slot": r["slot"], "state": r["state"], "session": r["session"], "role": r["role"]}
+            for r in view.get("slots") or []
+        ],
     }
-    _RUN_SUMMARIES[(root, run)] = (sig, out)
+    _RUN_SUMMARIES[key] = (sig, out)
     return out
 
 
-def _runs(root: str) -> list[dict[str, Any]]:
-    """Every run of *root*'s chat, oldest first."""
-    return [_run_summary(root, n) for n in sb.run_numbers(root)]
+def _runs(rt: swarm_runtime.SwarmRuntime, root: str) -> list[dict[str, Any]]:
+    """Every run of *root*'s chat, oldest first; a live run's spend from its ledger."""
+    out = []
+    for key in sb.board_keys(root):
+        row = dict(_run_summary(key))
+        ledger = rt.budgets.get(key)
+        if ledger is not None:
+            row["spend"] = round(ledger.settled + sum(ledger.in_flight.values()), 4)
+        out.append(row)
+    return out
+
+
+def max_live_runs() -> int:
+    """``agent.swarm_max_live_runs``: runs proposed or live at once in one chat."""
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        value = int(KiroCrewConfig.load().agent.swarm_max_live_runs)
+    except Exception:
+        value = sb.DEFAULT_MAX_LIVE_RUNS
+    return max(1, min(value, 6))
+
+
+def _usage_total(key: str, since: float | None = None) -> float:
+    """*key*'s billed credits from the usage log (since *since*, when given)."""
+    from datetime import datetime
+
+    from kiro_crew.dashboard.handlers.usage_spend import slot_turn_usage
+
+    total = 0.0
+    for row in slot_turn_usage(key, 31.0):
+        if not isinstance(row.get("credits"), (int, float)):
+            continue
+        if since is not None:
+            try:
+                ts = datetime.fromisoformat(str(row.get("ts") or "").replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if ts.timestamp() < since:
+                continue
+        total += float(row["credits"])
+    return total
+
+
+def _workers(root: str) -> list[dict[str, Any]]:
+    """The facilitator's worker items (its own work ledger), newest first.
+
+    Read only; the ledger, dispatch and patrol are Conductor mode's, unchanged.
+    """
+    from kiro_crew import work_ledger
+
+    try:
+        items = work_ledger.list_work_items(root)
+    except Exception:
+        logger.debug("swarm panel: no work ledger read for %s", root, exc_info=True)
+        return []
+    out = []
+    for it in items:
+        key = it.worker_session_key or ""
+        try:
+            spend = round(_usage_total(key), 4) if key else None
+        except Exception:
+            spend = None
+        out.append(
+            {
+                "item_id": it.item_id,
+                "title": it.title,
+                "state": it.state,
+                "status": it.status or "",
+                "summary": it.summary,
+                "session": key,
+                "last_report_at": it.last_report_at,
+                "spend": spend,
+            }
+        )
+    out.sort(key=lambda r: str(r.get("last_report_at") or ""), reverse=True)
+    return out
+
+
+def _pick_run(root: str, raw: Any) -> str:
+    """The board key a panel or facilitator call names (``run``), else the newest run."""
+    runs = sb.run_numbers(root)
+    if raw in (None, ""):
+        return sb.board_key(root, runs[-1] if runs else 1)
+    if isinstance(raw, bool) or not str(raw).isdigit() or int(raw) not in runs:
+        raise sb.SwarmError("unknown_run", "this chat has no such run")
+    return sb.board_key(root, int(raw))
+
+
+def _live_run(root: str, raw: Any, what: str) -> str:
+    """The run a facilitator call means: the named one, else the only live one."""
+    if raw not in (None, ""):
+        return _pick_run(root, raw)
+    states = sb.run_states(root)
+    live = [n for n, st in states.items() if st in sb.LIVE_STATES]
+    if len(live) > 1:
+        raise sb.SwarmError(
+            "run_required",
+            f"{len(live)} swarm runs are live ({', '.join(map(str, live))}); name one with "
+            f"run=N to {what}",
+        )
+    if live:
+        return sb.board_key(root, live[0])
+    return _pick_run(root, None)
 
 
 def _view(
     rt: swarm_runtime.SwarmRuntime,
-    root: str,
+    key: str,
     events: list[dict[str, Any]],
-    *,
-    run: int | None = None,
 ) -> dict[str, Any]:
+    root = sb.chat_of(key)
     view = sb.board_view(events, rt.clock())
-    runs = _runs(root)
-    current = runs[-1]["run"] if runs else 1
+    runs = _runs(rt, root)
     view["runs"] = runs
-    view["current_run"] = current
-    view["run"] = run or current
-    if run is not None and run != current:
-        # An earlier run: its board as it ended, nothing live.
-        view["start_enabled"] = False
-        view["hold"] = {"reasons": [], "owed": 0}
-        return view
-    ledger = rt.budgets.get(root)
+    view["current_run"] = runs[-1]["run"] if runs else 1
+    view["run"] = sb.run_of(key)
+    view["max_live_runs"] = max_live_runs()
+    ledger = rt.budgets.get(key)
     names = {r["session"]: r["slot"] for r in view.get("slots", []) if r.get("session")}
     if ledger is not None:
         view["spend"] = {
@@ -159,15 +263,55 @@ def _view(
                 for k, v in ledger.settled_by.items()
             },
         }
-    view["start_enabled"] = swarm_runtime.START_ENABLED
-    rec = swarm_runtime.swarm_hold.record(root)
+    view["start_enabled"] = swarm_runtime.START_ENABLED and view["state"] == sb.STATE_PROPOSED
+    rec = swarm_runtime.swarm_hold.record(key)
     view["hold"] = {
         "reasons": sorted((rec or {}).get("reasons") or {}),
         "owed": len((rec or {}).get("owed") or []),
     }
     for row in view.get("slots", []):
-        row["dispatch_note"] = rt.dispatch_refusals.get((root, row["slot"]), "")
+        row["dispatch_note"] = rt.dispatch_refusals.get((key, row["slot"]), "")
+    workers = _workers(root)
+    view["workers"] = workers
+    # The chat total: every run's members once, the facilitator once over the whole
+    # chat, every worker. Workers are outside every swarm's budget.
+    member_total = 0.0
+    for r in runs:
+        by = None
+        led = rt.budgets.get(sb.board_key(root, r["run"]))
+        if led is not None:
+            by = {k: v for k, v in led.settled_by.items() if k != root}
+            member_total += sum(by.values()) + sum(v for k, v in led.in_flight.items() if k != root)
+        else:
+            final = (view if r["run"] == view["run"] else None) or {}
+            spend_by = ((final.get("spend") or {}).get("by")) if final else None
+            if spend_by is None:
+                spend_by = _final_by(sb.board_key(root, r["run"]))
+            member_total += sum(v for k, v in (spend_by or {}).items() if k != sb.FACILITATOR)
+    try:
+        fac_total = _usage_total(root)
+    except Exception:
+        fac_total = 0.0
+    worker_total = sum(w["spend"] or 0.0 for w in workers)
+    view["chat_spend"] = {
+        "members": round(member_total, 4),
+        "facilitator": round(fac_total, 4),
+        "workers": round(worker_total, 4),
+        "total": round(member_total + fac_total + worker_total, 4),
+    }
     return view
+
+
+def _final_by(key: str) -> dict[str, float]:
+    """An ended run's final per-agent spend from its board, ``{}`` when none."""
+    try:
+        events = sb.read_events(key)
+    except sb.SwarmError:
+        return {}
+    for ev in reversed(events):
+        if ev.get("kind") == "spend" and ev.get("final"):
+            return {k: float(v) for k, v in (ev.get("by") or {}).items()}
+    return {}
 
 
 # ── MCP routes ────────────────────────────────────────────────────────────
@@ -197,22 +341,27 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
     rt = _runtime(request)
     try:
         if op == "start":
+            run = body.pop("run", None)
             brief = sb.parse_brief(body)
-            await rt.settle_ended(root)
-            await rt.call(root, sb.record_brief, brief)
-            rt.track(root)
-            audit(root, "brief", "ok", f"style={brief.style}")
+            written = await asyncio.to_thread(
+                sb.record_brief, root, brief, run=run, cap=max_live_runs()
+            )
+            key = str(written["board"])
+            rt.track(key)
+            audit(key, "brief", "ok", f"style={brief.style}")
             return _json(
                 {
                     "ok": True,
+                    "run": written["run"],
                     "state": sb.STATE_PROPOSED,
                     "brief": brief.text_lines(),
-                    "next": "Nothing runs yet. Ask the person to check the brief on the Swarm "
-                    "panel and press Start.",
+                    "next": f"Nothing runs yet. Ask the person to check run {written['run']}'s "
+                    "brief on the Swarm panel and press Start.",
                 }
             )
         if op == "status":
             note = body.get("note")
+            root = _live_run(root, body.get("run"), "post a note")
             if note:
                 written, events = await rt.call(
                     root,
@@ -229,11 +378,18 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             events = await rt.events(root)
             if not events:
                 return _refuse("not_started", "no brief yet; call swarm_start", 404)
-            return _json(sb.board_view(events, rt.clock()))
+            view = sb.board_view(events, rt.clock())
+            view["run"] = sb.run_of(root)
+            view["runs"] = [
+                {k: r.get(k) for k in ("run", "state", "objective", "outcome", "spend")}
+                for r in _runs(rt, sb.chat_of(root))
+            ]
+            return _json(view)
         if op == "stop":
+            root = _live_run(root, body.get("run"), "stop")
             reason = str(body.get("reason") or "stopped by the facilitator")[:480]
             done = await rt.finish(root, sb.STATE_STOPPED, reason, who=sb.FACILITATOR)
-            return _json({"ok": True, "stopped": done})
+            return _json({"ok": True, "run": sb.run_of(root), "stopped": done})
     except sb.SwarmError as exc:
         audit(root, f"facilitator_{op}", "denied", exc.code)
         return _swarm_error(exc)
@@ -258,7 +414,7 @@ async def api_swarm_member(request: web.Request) -> web.Response:
     root = rt.root_of_member(skey) or rt.root_of_member(key)
     if not root:
         # Not in the live index: look the board up from disk (a just-dispatched member).
-        for r in sb.list_board_roots():
+        for r in sb.list_board_keys():
             try:
                 if sb.slot_for_session(await rt.events(r), skey):
                     root = r
@@ -335,30 +491,52 @@ async def _panel_gate(request: web.Request, operation: str) -> tuple[str, web.Re
     return root, None
 
 
+async def _panel_run(
+    request: web.Request, chat: str, *, with_body: bool = True
+) -> tuple[str, dict[str, Any], web.Response | None]:
+    """``(board key, body, refusal)`` for a panel action on the run it names.
+
+    The run is ``run`` in the body or the query; with none, the chat's newest run.
+    """
+    body: dict[str, Any] = {}
+    if with_body:
+        try:
+            got = await request.json()
+        except Exception:
+            if request.can_read_body:
+                return "", {}, _refuse("invalid_json", "the body must be a JSON object")
+            got = {}
+        if not isinstance(got, dict):
+            return "", {}, _refuse("invalid_json", "the body must be a JSON object")
+        body = dict(got)
+    try:
+        key = _pick_run(chat, body.pop("run", None) or request.query.get("run"))
+    except sb.SwarmError as exc:
+        return "", body, _refuse(exc.code, exc.message, 404)
+    return key, body, None
+
+
 async def api_chat_swarm(request: web.Request) -> web.Response:
     """GET /api/chat/slots/{slot}/swarm -- the board of Swarm mode chat *slot*."""
     root, refused = await _panel_gate(request, "swarm.read")
     if refused is not None:
         return refused
     rt = _runtime(request)
-    raw_run = request.query.get("run", "")
-    run: int | None = None
-    if raw_run:
-        if not raw_run.isdigit() or int(raw_run) not in sb.run_numbers(root):
-            return _refuse("unknown_run", "this chat has no such run", 404)
-        run = int(raw_run)
+    key, _, bad = await _panel_run(request, root, with_body=False)
+    if bad is not None:
+        return bad
     try:
-        if run is not None and run != (sb.run_numbers(root) or [1])[-1]:
-            events = await asyncio.to_thread(sb.read_events, root, None, run)
-        else:
-            events = await rt.events(root)
+        events = await rt.events(key)
     except sb.BoardCorrupt as exc:
         return _json({"exists": True, "state": "board_corrupt", "error": exc.message})
-    if events and run is None:
-        rt.track(root)
-    view = await asyncio.to_thread(lambda: _view(rt, root, events, run=run))
-    if not view.get("exists") and len(view.get("runs") or []) > 1:
-        view["exists"] = True  # a next run opened and waits for its brief
+    if events:
+        rt.track(key)
+    view = await asyncio.to_thread(_view, rt, key, events)
+    if not view.get("exists") and view.get("runs"):
+        view["exists"] = True  # a run opened and waits for its brief
+        view["state"] = ""
+    if not view.get("exists") and view.get("workers"):
+        view["exists"] = True  # workers only, no swarm yet
         view["state"] = ""
     return _json(view)
 
@@ -368,7 +546,11 @@ def _allowance(root: str) -> float:
     try:
         from kiro_crew.dashboard.handlers.usage_spend import slot_turn_usage
 
-        rows = [r for r in slot_turn_usage(root, 1.0) if isinstance(r.get("credits"), (int, float))]
+        rows = [
+            r
+            for r in slot_turn_usage(sb.chat_of(root), 1.0)
+            if isinstance(r.get("credits"), (int, float))
+        ]
         per = sum(float(r["credits"]) for r in rows) / len(rows) if rows else 0.0
     except Exception:
         per = 0.0
@@ -400,9 +582,9 @@ async def api_chat_swarm_start(request: web.Request) -> web.Response:
     if why:
         audit(root, "start", "denied", "backend")
         return _refuse("backend_not_accepted", why, 409)
-    body = await _body(request)
-    if isinstance(body, web.Response):
-        return body
+    root, body, bad = await _panel_run(request, root)
+    if bad is not None:
+        return bad
     rt = _runtime(request)
     try:
         if isinstance(body.get("brief"), dict):
@@ -410,7 +592,13 @@ async def api_chat_swarm_start(request: web.Request) -> web.Response:
             if sb.run_state(events) != sb.STATE_PROPOSED:
                 raise sb.SwarmError("not_proposed", "no brief waits for Start")
             merged = {**(sb.brief_of(events) or {}), **body["brief"]}
-            await rt.call(root, sb.record_brief, sb.parse_brief(merged))
+            await rt.call(
+                root,
+                sb.record_brief,
+                sb.parse_brief(merged),
+                run=sb.run_of(root),
+                cap=max_live_runs(),
+            )
         allowance = await asyncio.to_thread(_allowance, root)
         brief = sb.parse_brief(sb.brief_of(await rt.events(root)) or {})
         floor = swarm_runtime.smallest_budget(brief, allowance)
@@ -425,7 +613,7 @@ async def api_chat_swarm_start(request: web.Request) -> web.Response:
                 409,
             )
         async with rt.lock(root):
-            await rt.call(root, sb.start, allowance=allowance, now=rt.clock())
+            await rt.call(root, sb.start, allowance=allowance, now=rt.clock(), cap=max_live_runs())
     except sb.SwarmError as exc:
         audit(root, "start", "denied", exc.code)
         return _swarm_error(exc)
@@ -440,15 +628,21 @@ async def api_chat_swarm_stop(request: web.Request) -> web.Response:
     root, refused = await _panel_gate(request, "swarm.stop")
     if refused is not None:
         return refused
+    root, _, bad = await _panel_run(request, root)
+    if bad is not None:
+        return bad
     rt = _runtime(request)
     done = await rt.finish(root, sb.STATE_STOPPED, "stopped by the person", who=sb.PERSON)
-    return _json({"ok": True, "stopped": done})
+    return _json({"ok": True, "run": sb.run_of(root), "stopped": done})
 
 
 async def api_chat_swarm_pause(request: web.Request) -> web.Response:
     root, refused = await _panel_gate(request, "swarm.pause")
     if refused is not None:
         return refused
+    root, _, bad = await _panel_run(request, root)
+    if bad is not None:
+        return bad
     rt = _runtime(request)
     events = await rt.events(root)
     if sb.run_state(events) not in sb.LIVE_STATES:
@@ -461,6 +655,9 @@ async def api_chat_swarm_resume(request: web.Request) -> web.Response:
     root, refused = await _panel_gate(request, "swarm.resume")
     if refused is not None:
         return refused
+    root, _, bad = await _panel_run(request, root)
+    if bad is not None:
+        return bad
     rt = _runtime(request)
     if sb.run_state(await rt.events(root)) not in sb.LIVE_STATES:
         return _refuse("not_running", "the swarm is not running", 409)
@@ -474,9 +671,9 @@ async def api_chat_swarm_budget(request: web.Request) -> web.Response:
     root, refused = await _panel_gate(request, "swarm.budget")
     if refused is not None:
         return refused
-    body = await _body(request)
-    if isinstance(body, web.Response):
-        return body
+    root, body, bad = await _panel_run(request, root)
+    if bad is not None:
+        return bad
     to = body.get("to")
     if isinstance(to, bool) or not isinstance(to, (int, float)):
         return _refuse("invalid_value", "to must be a number")
@@ -489,9 +686,9 @@ async def api_chat_swarm_recruit(request: web.Request) -> web.Response:
     root, refused = await _panel_gate(request, "swarm.recruit")
     if refused is not None:
         return refused
-    body = await _body(request)
-    if isinstance(body, web.Response):
-        return body
+    root, body, bad = await _panel_run(request, root)
+    if bad is not None:
+        return bad
     rt = _runtime(request)
     events = await rt.events(root)
     if (sb.brief_of(events) or {}).get("style") != sb.STYLE_RESEARCH:
@@ -515,9 +712,9 @@ async def api_chat_swarm_post(request: web.Request) -> web.Response:
     root, refused = await _panel_gate(request, "swarm.post")
     if refused is not None:
         return refused
-    body = await _body(request)
-    if isinstance(body, web.Response):
-        return body
+    root, body, bad = await _panel_run(request, root)
+    if bad is not None:
+        return bad
     rt = _runtime(request)
     try:
         if "note" in body:

@@ -89,35 +89,39 @@ MEMBER_ROOT_FIELD: Final[str] = "swarm_root"
 def stamp_member_rows(
     rows: list[dict[str, Any]], saved_creators: Mapping[str, str] | None = None
 ) -> None:
-    """Stamp :data:`MEMBER_ROOT_FIELD` on each member row whose Swarm mode root is listed. IN PLACE.
+    """Stamp :data:`MEMBER_ROOT_FIELD` on each row a listed Swarm mode root created. IN PLACE.
 
+    That is every swarm member and every worker the chat's orchestrator dispatched.
     The person's list leaves those rows out while the root is in it, the way it
-    leaves a Crew Mode root's workers out (``crewModeView``); the Swarm panel lists
-    them. A member is a session of a swarm member agent created by a Swarm mode
-    root row of the same list. Display only: it grants no control.
+    leaves a Crew Mode root's workers out (``crewModeView``); the Swarm panel's
+    Agents tab lists them. A row that already carries a Crew Mode stamp is left
+    as it is. Display only: it grants no control.
     """
     roots = {str(r.get("key")) for r in rows if row_is_swarm_root(r)}
     if not roots:
         return
     saved = saved_creators or {}
     for row in rows:
-        if row.get("agent") not in (SWARM_MEMBER_READ_AGENT, SWARM_MEMBER_OPEN_AGENT):
+        if row.get("crew_root") or row.get("crew_mode_root"):
             continue
         parent = row.get("parent")
         creator = parent.get("slot") if isinstance(parent, Mapping) else None
         creator = creator or row.get("created_by") or saved.get(str(row.get("key")), "")
-        if isinstance(creator, str) and creator in roots:
+        if isinstance(creator, str) and creator in roots and creator != row.get("key"):
             row[MEMBER_ROOT_FIELD] = creator
 
 
 def swarm_member_keys(root: str, home: Any = None) -> list[str]:
-    """The member and checker session keys *root*'s board names (5.3). Board only."""
+    """The member and checker session keys of every run on *root*'s chat (5.3)."""
     from kiro_crew import swarm_board
 
+    out: list[str] = []
     try:
-        return swarm_board.member_sessions(swarm_board.read_events(root, home))
+        for key in swarm_board.board_keys(root, home):
+            out += swarm_board.member_sessions(swarm_board.read_events(key, home))
     except swarm_board.SwarmError:
-        return []
+        return out
+    return out
 
 
 def preview_on(cfg: Any = None) -> bool:

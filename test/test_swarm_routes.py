@@ -263,24 +263,40 @@ def test_resume_is_refused_when_not_paused(app: dict[str, Any]) -> None:
     assert status == 409 and body["code"] == "not_paused"
 
 
-def test_second_run_in_the_same_chat_and_the_first_stays_readable(app: dict[str, Any]) -> None:
+def test_two_runs_at_once_and_each_route_targets_its_run(app: dict[str, Any]) -> None:
     sb.record_brief(ROOT, sb.parse_brief({"objective": "first", "done_when": "d"}))
     sb.start(ROOT)
     fac = {"op": "start", "objective": "second", "done_when": "d"}
     status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/f", fac))
-    assert status == 409 and body["code"] == "run_active"
-    sb.end_run(ROOT, sb.STATE_STOPPED, "stopped by the person", who=sb.PERSON)
-    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/f", fac))
-    assert status == 200 and body["state"] == "proposed"
+    assert status == 200 and body["run"] == 2
+    k2 = sb.board_key(ROOT, 2)
+    sb.start(k2)
+    status, view = _call(routes.api_chat_swarm, _req(app["app"], "GET", "/swarm?run=1"))
+    assert status == 200 and view["run"] == 1 and view["brief"]["objective"] == "first"
+    assert [(r["run"], r["state"]) for r in view["runs"]] == [(1, "running"), (2, "running")]
     status, view = _call(routes.api_chat_swarm, _req(app["app"], "GET", "/swarm"))
-    assert status == 200 and view["state"] == "proposed" and view["run"] == 2
-    assert [(r["run"], r["state"]) for r in view["runs"]] == [(1, "stopped"), (2, "proposed")]
-    assert view["runs"][0]["objective"] == "first"
-    status, old = _call(routes.api_chat_swarm, _req(app["app"], "GET", "/swarm?run=1"))
-    assert status == 200 and old["state"] == "stopped" and old["run"] == 1
-    assert old["brief"]["objective"] == "first" and old["start_enabled"] is False
+    assert view["run"] == 2 and view["brief"]["objective"] == "second"
+    # The facilitator must name a run once two are live.
+    status, body = _call(
+        routes.api_swarm_facilitator, _req(app["app"], "POST", "/f", {"op": "stop"})
+    )
+    assert status == 409 and body["code"] == "run_required"
+    status, body = _call(routes.api_chat_swarm_stop, _req(app["app"], "POST", "/stop", {"run": 2}))
+    assert status == 200 and body["run"] == 2
+    assert sb.run_states(ROOT) == {1: "running", 2: "stopped"}
     status, body = _call(routes.api_chat_swarm, _req(app["app"], "GET", "/swarm?run=9"))
     assert status == 404 and body["code"] == "unknown_run"
+
+
+def test_the_chat_cap_refuses_a_new_run_with_its_reason(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(routes, "max_live_runs", lambda: 1)
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "first", "done_when": "d"}))
+    fac = {"op": "start", "objective": "second", "done_when": "d", "run": "new"}
+    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/f", fac))
+    assert status == 409 and body["code"] == "swarm_cap"
+    assert "agent.swarm_max_live_runs" in body["error"]
 
 
 def test_person_post_route_writes_and_is_refused_like_a_member_post(app: dict[str, Any]) -> None:

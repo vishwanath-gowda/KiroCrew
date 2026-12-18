@@ -1,8 +1,10 @@
 """Swarm mode's board: one append-only event log per Swarm mode chat.
 
-A Swarm mode chat runs one swarm at a time (``docs/request-for-change/rfc-swarm-mode.md``)
-and may run any number of them, one after another: a new brief after a run ended
-opens the next run (``run-2``, ``run-3``...), and earlier runs stay readable.
+A Swarm mode chat runs any number of swarms (``docs/request-for-change/rfc-swarm-mode.md``),
+several at once up to a cap. Each run has its own board, addressed by a board key:
+the chat's key for run 1 (``<root>/events.jsonl``) and ``<root>~N`` for run N
+(``<root>/run-N/events.jsonl``). Every board function takes a board key, so each
+run's lock, log and integrity check are its own.
 Its members coordinate through this board and nothing else: they open threads and
 post in them, publish findings whose every change is a new version, propose that
 the objective is met (citing the exact finding versions the proposal rests on),
@@ -336,11 +338,39 @@ def swarms_root(home: Path | None = None) -> Path:
     return home / SWARMS_DIR_NAME
 
 
-def swarm_dir(root_key: str, home: Path | None = None) -> Path:
-    """The directory holding *root_key*'s board."""
-    if not isinstance(root_key, str) or not root_key:
+#: Separates a chat's key from its run number in a board key (``<root>~N``).
+RUN_SEP: Final[str] = "~"
+
+
+def split_key(board_key: str) -> tuple[str, int]:
+    """``(chat key, run)`` of *board_key*: the chat's own key is run 1."""
+    if not isinstance(board_key, str) or not board_key:
         raise SwarmError("invalid_value", "no swarm chat key")
-    return swarms_root(home) / _ROOT_SAFE_RE.sub("_", root_key)
+    root, sep, tail = board_key.rpartition(RUN_SEP)
+    if sep and root and tail.isdigit() and 1 < int(tail) < 1_000_000:
+        return root, int(tail)
+    return board_key, 1
+
+
+def board_key(root: str, run: int) -> str:
+    """The board key of *root*'s run *run*."""
+    return root if run == 1 else f"{root}{RUN_SEP}{run}"
+
+
+def chat_of(board_key_: str) -> str:
+    """The chat (facilitator session) key a board key belongs to."""
+    return split_key(board_key_)[0]
+
+
+def run_of(board_key_: str) -> int:
+    """The run number of a board key."""
+    return split_key(board_key_)[1]
+
+
+def swarm_dir(root_key: str, home: Path | None = None) -> Path:
+    """The directory holding the boards of *root_key*'s chat (any board key of it)."""
+    root = chat_of(root_key)
+    return swarms_root(home) / _ROOT_SAFE_RE.sub("_", root)
 
 
 _RUN_DIR_RE: Final[re.Pattern[str]] = re.compile(r"^run-(\d{1,6})$")
@@ -360,12 +390,22 @@ def run_numbers(root_key: str, home: Path | None = None) -> list[int]:
 
 
 def events_path(root_key: str, home: Path | None = None, run: int | None = None) -> Path:
-    """The event log of *root_key*'s run *run* (default: its current, newest run)."""
+    """The event log of board *root_key* (or of its chat's run *run* when given)."""
     d = swarm_dir(root_key, home)
     if run is None:
-        runs = run_numbers(root_key, home)
-        run = runs[-1] if runs else 1
+        run = run_of(root_key)
     return d / EVENTS_FILE_NAME if run == 1 else d / f"run-{run}" / EVENTS_FILE_NAME
+
+
+def board_keys(root_key: str, home: Path | None = None) -> list[str]:
+    """Every run's board key in *root_key*'s chat, oldest first."""
+    root = chat_of(root_key)
+    return [board_key(root, n) for n in run_numbers(root, home)]
+
+
+def list_board_keys(home: Path | None = None) -> list[str]:
+    """Every run's board key in every chat with a board."""
+    return [k for root in list_board_roots(home) for k in board_keys(root, home)]
 
 
 def board_exists(root_key: str, home: Path | None = None) -> bool:
@@ -1177,42 +1217,91 @@ def _with_check_status(
 # ── writes ────────────────────────────────────────────────────────────────
 
 
-def record_brief(
-    root_key: str, brief: Brief, *, home: Path | None = None, now: float | None = None
-) -> dict[str, Any]:
-    """Record *brief* as ``proposed`` (or replace the proposed one). Arms nothing.
+#: The default cap on a chat's runs that are proposed or live at once
+#: (``agent.swarm_max_live_runs``).
+DEFAULT_MAX_LIVE_RUNS: Final[int] = 3
 
-    One active run per chat: refused while a run is live. After a run ended, the
-    brief opens the chat's next run; the ended run stays on disk as it was.
+
+def _open_run_count(states: dict[int, str]) -> int:
+    return sum(1 for st in states.values() if st == STATE_PROPOSED or st in LIVE_STATES)
+
+
+def run_states(root_key: str, home: Path | None = None) -> dict[int, str]:
+    """``{run: state}`` for every run of *root_key*'s chat."""
+    root = chat_of(root_key)
+    return {n: run_state(read_events(board_key(root, n), home)) for n in run_numbers(root, home)}
+
+
+def _cap_refusal(states: dict[int, str], cap: int, what: str) -> SwarmError:
+    live = sorted(n for n, st in states.items() if st in LIVE_STATES)
+    proposed = sorted(n for n, st in states.items() if st == STATE_PROPOSED)
+    return SwarmError(
+        "swarm_cap",
+        f"{what}: this chat already has {cap} swarm runs open at once (live: "
+        f"{', '.join(map(str, live)) or 'none'}; waiting for Start: "
+        f"{', '.join(map(str, proposed)) or 'none'}), the cap set by "
+        "agent.swarm_max_live_runs. Let one end, stop one, or start a proposed one.",
+    )
+
+
+def record_brief(
+    root_key: str,
+    brief: Brief,
+    *,
+    run: int | str | None = None,
+    cap: int = DEFAULT_MAX_LIVE_RUNS,
+    home: Path | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Record *brief* as ``proposed`` in one run of *root_key*'s chat. Arms nothing.
+
+    *run* ``N`` replaces run N's brief, which must still wait for Start; ``"new"``
+    opens a new run; ``None`` replaces the newest proposed run, else opens a new
+    one. A new run is refused (``swarm_cap``) when *cap* runs are already proposed
+    or live. Other runs, live or ended, are never touched. The returned event
+    carries the run's board key under ``board``.
     """
-    current = events_path(root_key, home)
-    if current.exists():
-        with _locked(current):
-            if run_state(_read_path(current)) in TERMINAL_STATES:
-                runs = run_numbers(root_key, home)
-                nxt = swarm_dir(root_key, home) / f"run-{(runs[-1] if runs else 1) + 1}"
-                nxt.mkdir(parents=True, exist_ok=True, mode=0o700)
-                (nxt / EVENTS_FILE_NAME).touch(mode=0o600)
+    root = chat_of(root_key)
+    d = swarm_dir(root, home)
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with _locked(d / "runs"):
+        states = run_states(root, home)
+        if isinstance(run, bool) or (run is not None and run != "new" and not isinstance(run, int)):
+            raise SwarmError("invalid_value", 'run must be a run number or "new"')
+        if isinstance(run, int):
+            if run not in states:
+                raise SwarmError("unknown_run", f"this chat has no run {run}")
+            target = run
+        else:
+            proposed = [n for n, st in states.items() if st == STATE_PROPOSED]
+            if run is None and proposed:
+                target = proposed[-1]
+            else:
+                if _open_run_count(states) >= cap:
+                    raise _cap_refusal(states, cap, "a new swarm run is refused")
+                target = (max(states) + 1) if states else 1
+                if target > 1:
+                    nxt = d / f"run-{target}"
+                    nxt.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    (nxt / EVENTS_FILE_NAME).touch(mode=0o600)
+    key = board_key(root, target)
 
     def check(events: list[dict[str, Any]]) -> None:
         state = run_state(events)
-        if state and state not in (STATE_PROPOSED, *TERMINAL_STATES):
+        if state and state != STATE_PROPOSED:
             raise SwarmError(
-                "run_active",
-                "a swarm is running in this chat; it must end (accepted, stopped or "
-                "expired) before the next brief",
+                "not_proposed",
+                f"run {target} is {state}; only a run waiting for Start takes a new brief",
             )
-        if state in TERMINAL_STATES:
-            raise SwarmError("run_active", "the previous run ended while this brief was written")
 
     written, _ = append(
-        root_key,
+        key,
         {"kind": "brief", "who": FACILITATOR, "brief": brief.as_dict()},
         home=home,
         now=now,
         check=check,
     )
-    return written[-1]
+    return {**written[-1], "board": key, "run": target}
 
 
 def plan_slot_event(slot: str, role: str, by: str, **extra: Any) -> dict[str, Any]:
@@ -1235,10 +1324,15 @@ def start(
     home: Path | None = None,
     now: float | None = None,
     brief_override: dict[str, Any] | None = None,
+    cap: int | None = None,
 ) -> list[dict[str, Any]]:
     """Move ``proposed`` to ``running``: stamp ``started_at`` and the deadline, plan
     the first cohort ``m1..mN``, in one board write (5.3 step 2-3)."""
     t = float(now if now is not None else time.time())
+    if cap is not None:
+        others = {n: st for n, st in run_states(root_key, home).items() if n != run_of(root_key)}
+        if sum(1 for st in others.values() if st in LIVE_STATES) >= cap:
+            raise _cap_refusal(others, cap, "Start is refused")
 
     def check(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         state = run_state(events)

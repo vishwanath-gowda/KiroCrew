@@ -1639,6 +1639,17 @@ class AgentConfig:
             "binds a member when Session Control is on.",
         ),
     )
+    swarm_max_live_runs: int = field(
+        default=3,
+        metadata=_meta(
+            "Swarm mode: runs at once per chat",
+            "How many swarm runs one Swarm mode chat may have open at once, counting "
+            "runs that are live and briefs waiting for Start. A new brief or a Start "
+            "past it is refused with a reason. Each run still has its own member cap "
+            "(at most 12), so this also bounds the member sessions one chat opens. "
+            "Workers the chat dispatches are not counted. Clamped to 1..6.",
+        ),
+    )
     member_branch_prefix: str = field(
         default=_BRANCH_PREFIX,
         metadata=_meta(

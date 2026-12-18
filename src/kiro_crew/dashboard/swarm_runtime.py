@@ -245,7 +245,7 @@ class SwarmRuntime:
         if self._task is not None and not self._task.done():
             return
         swarm_hold.ensure_loaded()
-        self._roots = set(sb.list_board_roots())
+        self._roots = set(sb.list_board_keys())
         self._task = asyncio.get_event_loop().create_task(self._loop(), name="swarm-runtime")
         logger.info("swarm runtime started (%d boards)", len(self._roots))
 
@@ -313,7 +313,8 @@ class SwarmRuntime:
         for k in [k for k, r in self.index.items() if r == root]:
             del self.index[k]
         if sb.run_state(events) in sb.LIVE_STATES:
-            self.index[root] = root
+            # Members only: the facilitator orchestrates every run and its workers,
+            # so no run's budget or hold gates its turns.
             for key in sb.member_sessions(events):
                 self.index[key] = root
 
@@ -354,19 +355,8 @@ class SwarmRuntime:
         allowance = float(start.get("allowance") or 0.0)
         past = sb.run_state(events) == sb.STATE_BUDGET
         others = {k: v for k, v in ledger.in_flight.items() if k != key}
-        running = sum(1 for k in others if k != root)
+        running = sum(1 for k in others if k != sb.chat_of(root))
         allowance_unspent = max(0.0, allowance - ledger.facilitator_spent_after)
-        if key == root:
-            ok = sb.facilitator_admits(
-                budget=budget,
-                settled=ledger.settled,
-                in_flight=others.values(),
-                reserve=ledger.reserve(),
-                running=running,
-                allowance_unspent=allowance_unspent,
-                past_limit=past or ledger.settled >= budget - allowance,
-            )
-            return "" if ok else "the swarm's budget is spent, closeout allowance included"
         if past:
             return "the swarm is at its budget"
         ok = sb.admits(
@@ -615,7 +605,7 @@ class SwarmRuntime:
         from kiro_crew.dashboard import session_control as sc
 
         state = self.state
-        fac = state.get_slot(root)
+        fac = state.get_slot(sb.chat_of(root))
         if fac is None:
             await self._refuse_dispatch(
                 root, sid, "the facilitator's chat is closed; reopen it to continue"
@@ -642,7 +632,11 @@ class SwarmRuntime:
         brief = sb.brief_of(events) or {}
         row = sb.slots_of(events).get(sid) or {}
         attempt = uuid.uuid4().hex[:8]
-        title = f"swarm {root[-6:]} {sid} attempt {row.get('attempts', 0) + 1}"
+        run = sb.run_of(root)
+        title = (
+            f"swarm {sb.chat_of(root)[-6:]} {'' if run == 1 else f'run {run} '}{sid} "
+            f"attempt {row.get('attempts', 0) + 1}"
+        )
         async with self.lock(root):
             claimed = await self.call(
                 root,
@@ -672,7 +666,7 @@ class SwarmRuntime:
             await sc.prewarm_enabled_check()
             created = await sc.create_session(
                 state,
-                caller_session_key=root,
+                caller_session_key=sb.chat_of(root),
                 title=title,
                 agent=agent,
                 agent_kind="template",
@@ -886,7 +880,7 @@ class SwarmRuntime:
             else:
                 ledger = self.budgets.get(root)
                 if ledger is not None:
-                    running = sum(1 for k in ledger.in_flight if k != root)
+                    running = sum(1 for k in ledger.in_flight if k != sb.chat_of(root))
                     start = sb.start_event(events) or {}
                     if not sb.admits(
                         budget=float(sb.budget_of(events) or 0),
@@ -957,7 +951,7 @@ class SwarmRuntime:
 
     async def _flush_wakes(self, root: str) -> None:
         now = self.clock()
-        for key in [k for k in self._wake_pending if self.index.get(k) == root and k != root]:
+        for key in [k for k in self._wake_pending if self.index.get(k) == root]:
             pending = self._wake_pending.get(key) or []
             if not pending:
                 continue
@@ -981,7 +975,8 @@ class SwarmRuntime:
             await self._deliver(root, key, wake_text(reasons))
 
     async def wake_facilitator(self, root: str, reason: str) -> None:
-        await self._deliver(root, root, facilitator_wake_text(reason))
+        run = sb.run_of(root)
+        await self._deliver(root, sb.chat_of(root), facilitator_wake_text(f"run {run}: {reason}"))
 
     async def _deliver(self, root: str, key: str, text: str, *, seed: bool = False) -> bool:
         """Queue or run *text* on *key* as the ``swarm`` gateway prompt kind."""
@@ -1026,7 +1021,7 @@ class SwarmRuntime:
         budget = sb.budget_of(events)
         if ledger is None:
             return
-        keys = [root, *sb.member_sessions(events)]
+        keys = [sb.chat_of(root), *sb.member_sessions(events)]
         for key in keys:
             credits = self._live_credits(key)
             if credits is None:
@@ -1039,7 +1034,7 @@ class SwarmRuntime:
             return
         start = sb.start_event(events) or {}
         allowance = float(start.get("allowance") or 0.0)
-        running = [k for k in ledger.in_flight if k != root]
+        running = [k for k in ledger.in_flight if k != sb.chat_of(root)]
         total = ledger.settled + sum(ledger.in_flight.values())
         if total > budget:
             over = total - budget
@@ -1091,7 +1086,10 @@ class SwarmRuntime:
         ledger.last_settle = now
         start = sb.start_event(events) or {}
         started_at = float(start.get("at") or now)
-        keys = [root, *[r["session"] for r in sb.slots_of(events).values() if r["session"]]]
+        keys = [
+            sb.chat_of(root),
+            *[r["session"] for r in sb.slots_of(events).values() if r["session"]],
+        ]
 
         def _sum() -> dict[str, float]:
             from kiro_crew.dashboard.handlers.usage_spend import slot_turn_usage
@@ -1126,7 +1124,7 @@ class SwarmRuntime:
         if budget is not None:
             allowance = float(start.get("allowance") or 0.0)
             limit = budget - allowance
-            fac = by.get(root, 0.0)
+            fac = by.get(sb.chat_of(root), 0.0)
             members = ledger.settled - fac
             ledger.facilitator_spent_after = (
                 max(0.0, ledger.settled - limit) if members + fac > limit else 0.0
@@ -1170,7 +1168,7 @@ class SwarmRuntime:
 
         now = self.clock()
         for key in keys:
-            if key == root:
+            if key == sb.chat_of(root):
                 continue
             slot = self.state.get_slot(key)
             if slot is None or not getattr(slot, "running", False):
@@ -1415,7 +1413,7 @@ class SwarmRuntime:
         ledger = self.budgets[root]
         names = {r["session"]: r["slot"] for r in sb.slots_of(events).values() if r["session"]}
         by = {
-            (sb.FACILITATOR if key == root else names.get(key, key)): round(v, 4)
+            (sb.FACILITATOR if key == sb.chat_of(root) else names.get(key, key)): round(v, 4)
             for key, v in ledger.settled_by.items()
         }
         await self.call(
@@ -1433,7 +1431,7 @@ class SwarmRuntime:
 
     async def _orphans(self, root: str, *, corrupt: bool) -> None:
         """A corrupt board: close any session this runtime knows it bound (5.3 Orphans)."""
-        for key in [k for k, r in self.index.items() if r == root and k != root]:
+        for key in [k for k, r in self.index.items() if r == root]:
             await self._close_session(root, key)
             self.index.pop(key, None)
         self._roots.discard(root)

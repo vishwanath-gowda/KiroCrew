@@ -97,8 +97,11 @@ def test_start_plans_first_cohort_and_cannot_repeat(tmp_path: Path) -> None:
     with pytest.raises(sb.SwarmError) as exc:
         sb.start(ROOT, home=tmp_path)
     assert exc.value.code == "already_started"
-    with pytest.raises(sb.SwarmError):
-        sb.record_brief(ROOT, _brief(), home=tmp_path)
+    # The started run takes no new brief; a brief with no run opens another run.
+    with pytest.raises(sb.SwarmError) as exc:
+        sb.record_brief(ROOT, _brief(), run=1, home=tmp_path)
+    assert exc.value.code == "not_proposed"
+    assert sb.record_brief(ROOT, _brief(), home=tmp_path)["run"] == 2
 
 
 def test_transition_claim_is_exclusive(tmp_path: Path) -> None:
@@ -403,25 +406,69 @@ def test_view_shape(tmp_path: Path) -> None:
 # ── many runs per chat ────────────────────────────────────────────────────
 
 
-def test_brief_after_an_ended_run_opens_the_next_run(tmp_path: Path) -> None:
+def _run2_events(home: Path) -> list[dict[str, Any]]:
+    return sb.read_events(sb.board_key(ROOT, 2), home)
+
+
+def test_board_keys_name_each_run() -> None:
+    assert sb.split_key(ROOT) == (ROOT, 1)
+    assert sb.split_key(f"{ROOT}~3") == (ROOT, 3)
+    assert sb.board_key(ROOT, 1) == ROOT and sb.board_key(ROOT, 2) == f"{ROOT}~2"
+    assert sb.chat_of(f"{ROOT}~2") == ROOT
+
+
+def test_two_runs_run_at_once_with_their_own_members_and_end(tmp_path: Path) -> None:
     _running(tmp_path, 2)
-    with pytest.raises(sb.SwarmError) as exc:
-        sb.record_brief(ROOT, _brief(objective="second"), home=tmp_path)
-    assert exc.value.code == "run_active"
-    sb.end_run(ROOT, sb.STATE_STOPPED, "stopped by the person", home=tmp_path)
-    sb.record_brief(ROOT, _brief(objective="second"), home=tmp_path, now=T0 + 100)
+    second = sb.record_brief(ROOT, _brief(objective="second", members_at_start=2), home=tmp_path)
+    assert second["run"] == 2 and second["board"] == sb.board_key(ROOT, 2)
+    k2 = second["board"]
+    sb.start(k2, home=tmp_path, now=T0 + 10)
     assert sb.run_numbers(ROOT, tmp_path) == [1, 2]
-    # The new run is the current one; the ended run reads as it was.
-    assert sb.run_state(_events(tmp_path)) == sb.STATE_PROPOSED
-    assert sb.brief_of(_events(tmp_path))["objective"] == "second"
-    first = sb.read_events(ROOT, tmp_path, 1)
-    assert sb.run_state(first) == sb.STATE_STOPPED
-    assert sb.brief_of(first)["objective"] == "find the best cache design"
-    sb.start(ROOT, home=tmp_path, now=T0 + 110)
+    for i in (1, 2):
+        sb.transition(k2, f"m{i}", sb.SLOT_DISPATCHING, home=tmp_path, attempt="b", now=T0 + 11)
+        sb.transition(k2, f"m{i}", sb.SLOT_DISPATCHED, home=tmp_path, session=f"r2s{i}")
+        sb.transition(k2, f"m{i}", sb.SLOT_SEEDED, home=tmp_path)
+        sb.join(k2, f"r2s{i}", home=tmp_path)
+    # Members belong to one run: run 1's s1 is no member of run 2, and the reverse.
+    assert sb.slot_for_session(_run2_events(tmp_path), "s1") is None
+    assert sb.slot_for_session(_events(tmp_path), "r2s1") is None
+    assert sb.member_sessions(_run2_events(tmp_path)) == ["r2s1", "r2s2"]
+    # Stop on run 2 ends run 2 only.
+    sb.end_run(k2, sb.STATE_STOPPED, "stopped by the person", home=tmp_path)
+    assert sb.run_state(_run2_events(tmp_path)) == sb.STATE_STOPPED
     assert sb.run_state(_events(tmp_path)) == sb.STATE_RUNNING
-    assert list(sb.slots_of(_events(tmp_path))) == ["m1", "m2", "m3"]
-    # A member of run 1 is no member of run 2.
-    assert sb.slot_for_session(_events(tmp_path), "s1") is None
+    sb.post(ROOT, "m1", "post", {"thread": "t", "text": "still on"}, home=tmp_path)
+    assert sb.run_states(ROOT, tmp_path) == {1: sb.STATE_RUNNING, 2: sb.STATE_STOPPED}
+
+
+def test_brief_targets_a_named_run_or_the_newest_proposed(tmp_path: Path) -> None:
+    sb.record_brief(ROOT, _brief(objective="a"), home=tmp_path)
+    sb.record_brief(ROOT, _brief(objective="b"), run="new", home=tmp_path)
+    assert sb.run_numbers(ROOT, tmp_path) == [1, 2]
+    sb.record_brief(ROOT, _brief(objective="b2"), home=tmp_path)  # newest proposed: run 2
+    sb.record_brief(ROOT, _brief(objective="a2"), run=1, home=tmp_path)
+    assert sb.brief_of(_events(tmp_path))["objective"] == "a2"
+    assert sb.brief_of(_run2_events(tmp_path))["objective"] == "b2"
+    with pytest.raises(sb.SwarmError) as exc:
+        sb.record_brief(ROOT, _brief(), run=7, home=tmp_path)
+    assert exc.value.code == "unknown_run"
+
+
+def test_the_cap_counts_proposed_and_live_runs(tmp_path: Path) -> None:
+    sb.record_brief(ROOT, _brief(), cap=2, home=tmp_path)
+    sb.start(ROOT, home=tmp_path, cap=2)
+    sb.record_brief(ROOT, _brief(), cap=2, home=tmp_path)
+    with pytest.raises(sb.SwarmError) as exc:
+        sb.record_brief(ROOT, _brief(), run="new", cap=2, home=tmp_path)
+    assert exc.value.code == "swarm_cap" and "agent.swarm_max_live_runs" in exc.value.message
+    # Start counts live runs only: one live, cap 1 refuses the second Start.
+    with pytest.raises(sb.SwarmError) as exc:
+        sb.start(sb.board_key(ROOT, 2), home=tmp_path, cap=1)
+    assert exc.value.code == "swarm_cap"
+    sb.end_run(ROOT, sb.STATE_STOPPED, "done", home=tmp_path)
+    sb.start(sb.board_key(ROOT, 2), home=tmp_path, cap=1)
+    assert sb.run_states(ROOT, tmp_path)[2] == sb.STATE_RUNNING
+    assert sb.record_brief(ROOT, _brief(), run="new", cap=2, home=tmp_path)["run"] == 3
 
 
 def test_person_post_wakes_thread_followers_or_everyone(tmp_path: Path) -> None:
