@@ -1274,7 +1274,15 @@ def _finish_rows(
     from kiro_crew import swarm_mode
 
     try:
-        swarm_mode.stamp_member_rows(out, saved_creators)
+        from kiro_crew import swarm_board
+        from kiro_crew.dashboard import swarm_runtime
+
+        _rt = swarm_runtime.get()
+        swarm_mode.stamp_member_rows(
+            out,
+            saved_creators,
+            {k: swarm_board.chat_of(v) for k, v in (_rt.index.items() if _rt is not None else ())},
+        )
     except Exception:  # pragma: no cover - a stamp fault must cost the stamp only
         logger.warning("Swarm mode member rows not stamped", exc_info=True)
     try:

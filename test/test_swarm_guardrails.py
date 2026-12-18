@@ -1143,3 +1143,20 @@ def test_restart_reads_every_run_and_rebinds_members_to_their_run(
     for key in (ROOT, k2):
         _run(fresh.events(key))
     assert all(fresh.root_of_member(k) == k2 for k in run2)
+
+
+def test_turns_kiro_crew_starts_count_at_once_and_can_reach_the_budget(
+    env: dict[str, Any],
+) -> None:
+    # Two seed turns that start and end between two samples still reach the stop.
+    _start(env, members_at_start=2, budget_credits=2.4)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    keys = sb.member_sessions(_events())
+    for key in keys:
+        env["state"].slots[key].running = True
+    _run(rt._turn_started(ROOT, keys[0]))
+    assert sb.run_state(_events()) == sb.STATE_RUNNING  # one turn: 1 + 1.3 < 2.4
+    _run(rt._turn_started(ROOT, keys[1]))
+    assert sb.run_state(_events()) == sb.STATE_BUDGET
+    _run(rt._turn_started(ROOT, ROOT))  # the facilitator's own turns are not members

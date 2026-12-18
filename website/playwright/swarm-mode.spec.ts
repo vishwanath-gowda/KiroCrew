@@ -463,7 +463,10 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expectState(page, 'running')
 
     // A worker dispatched the way work_dispatch does it, while both swarms run.
-    const { itemId, worker } = await dispatchStandInWorker(root, 'Write the comparison table')
+    const { itemId } = await dispatchStandInWorker(page, root, 'Write the comparison table')
+    // The stand-in made the worker chat from the page; go back to the Swarm mode chat.
+    await page.goto(`/chat?sid=${encodeURIComponent(root)}`, { waitUntil: 'domcontentloaded' })
+    await expect(panel(page)).toBeVisible(STATE_WAIT)
 
     await tab(page, 'agents')
     await expect(page.getByTestId('swarm-agents-heading-run-2')).toBeVisible(STATE_WAIT)
@@ -475,9 +478,10 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(w).toContainText('worker')
     await expect(page.getByTestId(`swarm-worker-open-${itemId}`)).toBeVisible()
     await expect(page.getByTestId('swarm-workers')).toContainText("outside every swarm's budget")
-    // Members of both runs and the worker stay out of the session list.
+    // Members of both runs stay out of the session list (a worker the chat creates
+    // is hidden the same way; the stand-in's worker chat is the page's own).
     await expect(sidebarRow(page, root).first()).toBeVisible()
-    for (const k of [...Object.values(run1), worker]) await expect(sidebarRow(page, k)).toHaveCount(0)
+    for (const k of Object.values(run1)) await expect(sidebarRow(page, k)).toHaveCount(0)
 
     await tab(page, 'runs')
     await expect(page.getByTestId('swarm-run-state-1')).toHaveText('running')

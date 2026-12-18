@@ -12,7 +12,9 @@
  */
 import { readFileSync, existsSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
-import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { Page } from '@playwright/test'
 
 function home(): string {
@@ -153,23 +155,42 @@ export async function postAsOpenChecker(page: Page, rootKey: string, post: Recor
 }
 
 /**
- * A stand-in for the orchestrator's `work_dispatch`: the four routes that tool
- * calls, in its order and as the Swarm mode chat (open the ledger once, create the
- * item marked as a dispatch, open the worker session, bind it, seed it). A STUB
- * gateway's facilitator cannot call the tool itself. Returns the item id and the
- * worker's session key.
+ * A stand-in for the orchestrator's `work_dispatch`, which a STUB gateway's
+ * facilitator cannot call. Inside an agent sandbox no agent process starts, so the
+ * facilitator chat has no execution record and no crew log unit, and the dispatch
+ * routes refuse it (`member_identity_unavailable`, `crew_log_unit_unknown`); from
+ * the owner's terminal the real `work_dispatch` runs. So the stand-in opens the
+ * worker as a plain chat from the page (*page*'s own sign-in) and writes the item,
+ * bound to it, with the work ledger's own store functions in the gateway's data
+ * home. The route-level dispatch is covered by `test/test_swarm_workers.py`, and
+ * hiding a worker the chat created from the session list by
+ * `test/test_swarm_mode_contract.py`. Returns the item id and the worker's key.
  */
-export async function dispatchStandInWorker(rootKey: string, title: string): Promise<{ itemId: string; worker: string }> {
-  await ok('/api/work-ledger/record', rootKey, { action: 'goal', goal: 'Swarm mode e2e: workers beside swarms' })
-  const created = await ok('/api/work-ledger/record', rootKey, {
-    action: 'create', title, acceptance: { kind: 'human_approval' }, dispatch: true,
+export async function dispatchStandInWorker(page: Page, rootKey: string, title: string): Promise<{ itemId: string; worker: string }> {
+  const made = await page.evaluate(async () => {
+    const r = await fetch('/api/chat/slots', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ memory_mode: 'persistent', start_mode_default: true }) })
+    return { ok: r.ok, body: await r.text() }
   })
-  const itemId = String((created.item as { item_id?: string } | undefined)?.item_id || '')
-  if (!itemId) throw new Error(`no item id in ${JSON.stringify(created)}`)
-  const opened = await ok('/api/session-control/create', rootKey, { title, agent: '' })
-  const worker = String(opened.target || '')
-  if (!worker) throw new Error(`no worker session in ${JSON.stringify(opened)}`)
-  await ok('/api/work-ledger/record', rootKey, { action: 'bind', item_id: itemId, worker_session_key: worker })
-  await ok('/api/session-control/send', rootKey, { target: worker, message: `Work item ${itemId}: ${title}`, steer: false })
+  if (!made.ok) throw new Error(`worker chat not made: ${made.body}`)
+  const worker = String((JSON.parse(made.body) as { key?: string }).key || '')
+  if (!worker) throw new Error(`no worker key in ${made.body}`)
+  const repo = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+  const script = [
+    'import json, sys',
+    'from kiro_crew import work_ledger as wl',
+    'from kiro_crew.work_ledger_writes import create_bound_item, ensure_conductor',
+    'root, worker, title = sys.argv[1:4]',
+    'ensure_conductor(root, goal="Swarm mode e2e: workers beside swarms")',
+    'item_id = wl.mint_item_id()',
+    'create_bound_item(root, item_id, title=title, acceptance={"kind": "human_approval"}, decision="", worker_session_key=worker)',
+    'print(json.dumps({"item_id": item_id}))',
+  ].join('\n')
+  const run = spawnSync(process.env.SWARM_E2E_PYTHON || join(repo, '.venv', 'bin', 'python'), ['-B', '-c', script, rootKey, worker, title], {
+    env: { ...process.env, KIROCREW_HOME: home(), PYTHONPATH: join(repo, 'src') },
+    encoding: 'utf8',
+  })
+  if (run.status !== 0) throw new Error(`ledger stand-in failed: ${run.stderr}`)
+  const itemId = String(JSON.parse(run.stdout.trim().split('\n').pop() || '{}').item_id || '')
+  if (!itemId) throw new Error(`no item id from ${run.stdout}`)
   return { itemId, worker }
 }

@@ -82,12 +82,18 @@ def slot_is_swarm_root(slot: Any) -> bool:
     return row_is_swarm_root(row)
 
 
+#: The prefix of the fenced creator a restore writes for a claim it could not
+#: confirm (``session_revive.UNVERIFIED_CREATOR``).
+_UNVERIFIED_PREFIX: Final[str] = "unverified:"
+
 #: The slot payload field naming the Swarm mode root a member session belongs to.
 MEMBER_ROOT_FIELD: Final[str] = "swarm_root"
 
 
 def stamp_member_rows(
-    rows: list[dict[str, Any]], saved_creators: Mapping[str, str] | None = None
+    rows: list[dict[str, Any]],
+    saved_creators: Mapping[str, str] | None = None,
+    members: Mapping[str, str] | None = None,
 ) -> None:
     """Stamp :data:`MEMBER_ROOT_FIELD` on each row a listed Swarm mode root created. IN PLACE.
 
@@ -95,7 +101,9 @@ def stamp_member_rows(
     The person's list leaves those rows out while the root is in it, the way it
     leaves a Crew Mode root's workers out (``crewModeView``); the Swarm panel's
     Agents tab lists them. A row that already carries a Crew Mode stamp is left
-    as it is. Display only: it grants no control.
+    as it is. *members* (member key -> chat key, the swarm runtime's index of live
+    runs) places a member whose creator a restart did not restore. Display only:
+    it grants no control.
     """
     roots = {str(r.get("key")) for r in rows if row_is_swarm_root(r)}
     if not roots:
@@ -105,8 +113,17 @@ def stamp_member_rows(
         if row.get("crew_root") or row.get("crew_mode_root"):
             continue
         parent = row.get("parent")
-        creator = parent.get("slot") if isinstance(parent, Mapping) else None
-        creator = creator or row.get("created_by") or saved.get(str(row.get("key")), "")
+        created_by = str(row.get("created_by") or "")
+        if created_by.startswith(_UNVERIFIED_PREFIX):
+            # A restored claim the crew log did not back yet: the saved line or the
+            # board places the row instead (display only).
+            created_by = ""
+        creator = (
+            (members or {}).get(str(row.get("key")), "")
+            or (parent.get("slot") if isinstance(parent, Mapping) else None)
+            or created_by
+            or saved.get(str(row.get("key")), "")
+        )
         if isinstance(creator, str) and creator in roots and creator != row.get("key"):
             row[MEMBER_ROOT_FIELD] = creator
 

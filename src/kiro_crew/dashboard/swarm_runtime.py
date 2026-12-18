@@ -1000,6 +1000,8 @@ class SwarmRuntime:
             if not ran and not getattr(slot, "running", False):
                 ran = await drain_behind_waiting(self.state, slot, ids_before)
             self.state.push_slots_update()
+            if ran:
+                await self._turn_started(root, key)
             return bool(ran)
         except Exception:
             logger.warning("swarm: delivery to %s failed", key, exc_info=True)
@@ -1032,8 +1034,6 @@ class SwarmRuntime:
             ledger.observe(key, credits, now)
         if budget is None:
             return
-        start = sb.start_event(events) or {}
-        allowance = float(start.get("allowance") or 0.0)
         running = [k for k in ledger.in_flight if k != sb.chat_of(root)]
         total = ledger.settled + sum(ledger.in_flight.values())
         if total > budget:
@@ -1054,15 +1054,43 @@ class SwarmRuntime:
         if sb.run_state(events) == sb.STATE_BUDGET:
             await self._drain(root, running)
             return
+        await self._drain_check(root, events, ledger, budget, len(running))
+
+    async def _drain_check(
+        self, root: str, events: list[dict[str, Any]], ledger: _Budget, budget: float, running: int
+    ) -> None:
+        """Reach the budget when the running turns' reserve no longer fits (5.4)."""
+        start = sb.start_event(events) or {}
+        allowance = float(start.get("allowance") or 0.0)
         if sb.must_drain(
             budget=budget,
             settled=ledger.settled,
             in_flight=ledger.in_flight.values(),
             reserve=ledger.reserve(),
-            running=len(running),
+            running=running,
             allowance_unspent=max(0.0, allowance - ledger.facilitator_spent_after),
         ):
             await self.budget_reached(root)
+
+    async def _turn_started(self, root: str, key: str) -> None:
+        """A turn Kiro Crew just started on member *key*: count it now, not at the next sample.
+
+        Turns can start and end between two samples, so without this a run could
+        miss its budget stop for turns it started itself.
+        """
+        ledger = self.budgets.get(root)
+        if ledger is None or key == sb.chat_of(root):
+            return
+        credits = self._live_credits(key)
+        if credits is None:
+            return
+        ledger.observe(key, credits, self.clock())
+        events = await self.events(root)
+        budget = sb.budget_of(events)
+        if budget is None or sb.run_state(events) != sb.STATE_RUNNING:
+            return
+        running = sum(1 for k in ledger.in_flight if k != sb.chat_of(root))
+        await self._drain_check(root, events, ledger, budget, running)
 
     async def _settle(
         self,

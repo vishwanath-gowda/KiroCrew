@@ -310,5 +310,9 @@ def test_member_rows_name_their_listed_swarm_root_and_crew_stamps_are_untouched(
     assert worker["swarm_root"] == "r"
     assert "swarm_root" not in orphan and "swarm_root" not in stranger
     assert "swarm_root" not in root
+    restored = {"key": "q", "agent": swarm_mode.SWARM_MEMBER_READ_AGENT}
+    fenced = {"key": "f", "agent": "kirocrew", "created_by": "unverified:creator"}
+    swarm_mode.stamp_member_rows([root, restored, fenced], {"f": "r"}, {"q": "r"})
+    assert restored["swarm_root"] == "r" and fenced["swarm_root"] == "r"
     for row, old in zip(rows, before):
         assert {k: v for k, v in row.items() if k != "swarm_root"} == old
