@@ -525,6 +525,16 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
 
     if job.silent or not text.strip():
         return _record("")
+    if self.dashboard_state:
+        # A wake a Swarm mode orchestrator scheduled lands in its own chat as a turn
+        # (swarm_mode.deliver_wake); every other reminder is delivered as before.
+        from kiro_crew import swarm_mode
+
+        try:
+            if await swarm_mode.deliver_wake(self.dashboard_state, job, text):
+                return _record("")
+        except Exception:
+            logger.warning("Cron '%s': swarm wake delivery failed", job.name, exc_info=True)
     bell = False
     if self.dashboard_state:
         title, _ = redact_exfiltration_urls(f"Reminder: {job.name}")

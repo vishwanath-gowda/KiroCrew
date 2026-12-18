@@ -299,6 +299,16 @@ async def api_cron_tools(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    # A Swarm mode orchestrator's cron is a wake into its own chat only (additive:
+    # every other caller is answered below as before).
+    from kiro_crew import swarm_mode
+
+    if swarm_mode.swarm_root_of(state, actual) is not None:
+        why = swarm_mode.orchestrator_cron_refusal(name, arguments)
+        if why:
+            return web.json_response({"result": f"Error: {why}"})
+        if name == "cron_add":
+            arguments = {**arguments, "notify_only": True}
     from kiro_crew.dashboard.card_send import card_turn_cron_tool_refusal
 
     card_refusal = card_turn_cron_tool_refusal(request, actual, name)

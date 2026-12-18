@@ -73,6 +73,14 @@ FACILITATOR_WORKER_TOOLS: Final[tuple[str, ...]] = (
     "@kirocrew-dashboard/session_send",
     "@kirocrew-dashboard/session_close",
 )
+#: Wakes the orchestrator schedules into its own chat (owner ruling 2026-12-18), so a
+#: goal can run without end. The gateway refuses any other cron use from a Swarm mode
+#: chat: no script, command, other agent or channel (``swarm_mode.orchestrator_cron_refusal``).
+FACILITATOR_CRON_TOOLS: Final[tuple[str, ...]] = (
+    "@kirocrew-cron/cron_add",
+    "@kirocrew-cron/cron_list",
+    "@kirocrew-cron/cron_remove",
+)
 _ASKS: Final[frozenset[str]] = frozenset(
     {
         f"@{BOARD_SERVER}/swarm_stop",
@@ -83,7 +91,9 @@ _ASKS: Final[frozenset[str]] = frozenset(
 #: ``swarm_stop`` asks under the person's approval rules (it cannot be undone), and
 #: so do steering and closing a worker.
 FACILITATOR_ALLOWED: Final[tuple[str, ...]] = tuple(
-    t for t in (*FACILITATOR_TOOLS, *FACILITATOR_WORKER_TOOLS) if t not in _ASKS
+    t
+    for t in (*FACILITATOR_TOOLS, *FACILITATOR_WORKER_TOOLS, *FACILITATOR_CRON_TOOLS)
+    if t not in _ASKS
 )
 
 MEMBER_READ_TOOLS: Final[tuple[str, ...]] = (
@@ -136,6 +146,12 @@ prefer one unless the pieces are independent open questions.
 after opening your work ledger (work_ledger_record action=goal), read its reports and \
 verify them with accept_eval, as goal-conductor says.
 - Swarms and workers may run at the same time. Workers are outside every swarm's budget.
+- A brief may name the run (name: a slug no other run of this chat has) and a model \
+(model, and member_models for a mixed roster) the person picked.
+- To keep a goal going over hours or days, schedule wakes into this chat: cron_add \
+with a name, a message and a schedule (it lands here as a turn), cron_list and \
+cron_remove. A wake carries no script, command or other agent. You have no shell and \
+no file write: Slack, email and file work go to a dispatched worker.
 - While a swarm runs, read swarm_status when woken, relay members' asks to the person, \
 post the person's answers with swarm_status note=..., and report what it has.
 
@@ -191,7 +207,7 @@ def facilitator_config() -> dict[str, Any]:
         "model": _model(),
         "includeMcpJson": False,
         "prompt": _FACILITATOR_PROMPT,
-        "tools": [*FACILITATOR_TOOLS, *FACILITATOR_WORKER_TOOLS],
+        "tools": [*FACILITATOR_TOOLS, *FACILITATOR_WORKER_TOOLS, *FACILITATOR_CRON_TOOLS],
         "allowedTools": list(FACILITATOR_ALLOWED),
         "mcpServers": {
             # kirocrew-dashboard and kirocrew-work exactly as every conductor mounts them.
@@ -200,9 +216,10 @@ def facilitator_config() -> dict[str, Any]:
             ),
             BOARD_SERVER: _board_entry(),
         },
-        # The control plane mounts kirocrew-cron on every session whether or not a
-        # spec names it; denied whole here, so no cron job can start outside the run.
-        "managedToolPolicy": {"honourToolRefs": True, "excludeServers": ["kirocrew-cron"]},
+        # The control plane mounts kirocrew-cron on every session; with refs honoured
+        # only the three wake verbs above are served, and the gateway holds a Swarm
+        # mode chat's cron to wakes into its own chat.
+        "managedToolPolicy": {"honourToolRefs": True},
     }
     skill_resources.map_prompt_skills(config, SKILL_KEY)
     return config

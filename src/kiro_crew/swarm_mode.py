@@ -148,6 +148,90 @@ def autostart_posture(state: Any, slot: Any) -> str:
     return "trust" if getattr(slot, "_trust", False) is True else ""
 
 
+#: The cron tools a Swarm mode root (the orchestrator) is granted, and the
+#: ``cron_add`` arguments it may set: a wake into its own chat, nothing else.
+ORCHESTRATOR_CRON_TOOLS: Final[tuple[str, ...]] = ("cron_add", "cron_list", "cron_remove")
+_WAKE_ADD_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        "name",
+        "message",
+        "every",
+        "cron_expr",
+        "at",
+        "at_time",
+        "delay",
+        "timezone",
+        "skip_dates",
+        "strict_schedule",
+        "notify_only",
+    }
+)
+
+
+def orchestrator_cron_refusal(name: str, arguments: Mapping[str, Any]) -> str:
+    """Why a Swarm mode root may not make this cron call, or ``""``.
+
+    A root may add, list and remove its own wakes only. A wake carries a name, a
+    message and a schedule, and lands in the root's own chat as a turn: no script,
+    command, other agent, Bot, channel, approval mode or tab of its own, so a
+    cron cannot give the orchestrator a shell, a write or another session's tools.
+    """
+    if name not in ORCHESTRATOR_CRON_TOOLS:
+        return f"a Swarm mode chat may use only {', '.join(ORCHESTRATOR_CRON_TOOLS)}"
+    if name == "cron_add":
+        extra = sorted(set(arguments) - _WAKE_ADD_FIELDS)
+        if extra:
+            return (
+                "a Swarm mode chat's cron is a wake into its own chat: name, message and a "
+                f"schedule only (refused: {', '.join(extra)})"
+            )
+        if arguments.get("notify_only") is False:
+            return "a Swarm mode chat's cron is a wake (notify_only), not an agent job"
+    return ""
+
+
+def swarm_root_of(state: Any, session_key: str) -> Any:
+    """The live Swarm mode root slot whose session is *session_key*, or ``None``.
+
+    *session_key* is a caller's or a cron job creator's key: a slot key or the
+    history key a slot writes (``session_control.caller_slot_key``).
+    """
+    if not session_key or state is None:
+        return None
+    from kiro_crew.dashboard.session_control import caller_slot_key
+
+    try:
+        slot = state.get_slot(session_key)
+        if slot is None:
+            slot = state.get_slot(caller_slot_key(state, session_key) or "")
+    except Exception:
+        # A state with no slot directory (a bare gateway, a test double) has no root.
+        return None
+    return slot if slot is not None and slot_is_swarm_root(slot) else None
+
+
+async def deliver_wake(state: Any, job: Any, text: str) -> bool:
+    """Deliver a wake a Swarm mode root scheduled into that root's own chat as a turn.
+
+    ``True`` when *job* was made by a live Swarm mode root and the message was
+    delivered (or queued) there; ``False`` for every other job, which keeps its
+    reminder delivery unchanged.
+    """
+    slot = swarm_root_of(state, str(getattr(job, "session_key", "") or ""))
+    if slot is None:
+        return False
+    from kiro_crew.dashboard import session_deliver
+    from kiro_crew.dashboard.state import CRON_NOTIFY_END, CRON_NOTIFY_PREFIX
+
+    label = str(getattr(job, "name", "") or "wake")
+    wrapped = f'{CRON_NOTIFY_PREFIX}"{label}"]\n{text}\n{CRON_NOTIFY_END}'
+    outcome = await session_deliver.deliver(
+        state, slot, wrapped, session_deliver.cron(label), evict_oldest=True
+    )
+    state.push_slots_update()
+    return outcome not in (session_deliver.QUEUE_FULL, session_deliver.NOT_DELIVERED)
+
+
 def swarm_member_keys(root: str, home: Any = None) -> list[str]:
     """The member and checker session keys of every run on *root*'s chat (5.3)."""
     from kiro_crew import swarm_board

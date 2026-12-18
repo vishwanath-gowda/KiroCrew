@@ -93,6 +93,10 @@ def test_facilitator_spec_is_the_exact_allowlist() -> None:
         "@kirocrew-dashboard/worker_capabilities",
         "@kirocrew-dashboard/session_send",
         "@kirocrew-dashboard/session_close",
+        # Wakes into its own chat (the gateway refuses every other cron use).
+        "@kirocrew-cron/cron_add",
+        "@kirocrew-cron/cron_list",
+        "@kirocrew-cron/cron_remove",
     }
     for asks in (
         "@kirocrew-swarm-board/swarm_stop",
@@ -269,7 +273,7 @@ def test_managed_servers_serve_exactly_the_allowlists() -> None:
     fac = include(swarm_agents.facilitator_config())
     assert fac["kirocrew-core"] == ["skill_fetch", "skill_search"]
     assert fac["kirocrew-swarm-board"] == ["swarm_start", "swarm_status", "swarm_stop"]
-    assert fac["kirocrew-cron"] == []
+    assert fac["kirocrew-cron"] == ["cron_add", "cron_list", "cron_remove"]
     for opened in (False, True):
         mem = include(swarm_agents.member_config(opened))
         assert mem["kirocrew-swarm-board"] == ["swarm_post", "swarm_read"]
