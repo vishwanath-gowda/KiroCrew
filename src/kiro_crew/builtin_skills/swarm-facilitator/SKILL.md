@@ -51,7 +51,7 @@ and its limits only, never roles, a plan or workstreams.
 | done_when | one sentence a member could check |
 | style | `free` (see below) |
 | style_reason | one line, e.g. "an open design question with several competing approaches" |
-| members_at_start / member_cap | 3 / 5 (at least 2 at start; cap at most 12) |
+| members_at_start / member_cap | 3 / 5 (at least 2 at start; the cap at most the host's member cap setting, 12 unless the person raised it, up to 60). A member is not opened while host free memory is below the floor setting (3.5 GB by default); `swarm_status` then shows `memory_hold`, and the member opens when memory frees |
 | time_limit_min | 30 |
 | budget_credits | the person's number. Say: "best-effort: a running turn can go over it". With no budget, members cannot bring in more members |
 | tools | `read-only` (read files and the web). `open` lets members write files and run commands under the person's approval rules; under Trust all or YOLO those run with no card. Only when the person asks |

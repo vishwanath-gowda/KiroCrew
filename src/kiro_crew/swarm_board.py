@@ -60,7 +60,11 @@ MAX_EVENTS: Final[int] = 5000
 MAX_THREADS: Final[int] = 100
 MAX_FINDINGS: Final[int] = 200
 
-MAX_MEMBER_CAP: Final[int] = 12
+#: The largest member cap a brief can name at all; the host's own ceiling is the
+#: ``agent.swarm_max_member_cap`` setting (``DEFAULT_MAX_MEMBER_CAP`` unless set),
+#: checked where a brief is recorded (``swarm_mode.member_cap_refusal``).
+MAX_MEMBER_CAP: Final[int] = 60
+DEFAULT_MAX_MEMBER_CAP: Final[int] = 12
 MIN_MEMBERS_AT_START: Final[int] = 2
 DEFAULT_MEMBERS_AT_START: Final[int] = 3
 DEFAULT_MEMBER_CAP: Final[int] = 5

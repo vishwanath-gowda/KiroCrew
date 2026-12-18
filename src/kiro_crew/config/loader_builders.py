@@ -979,6 +979,10 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         # final guard for a real bool.
         member_dispatch=section.read("member_dispatch", _safe_bool),
         swarm_max_live_runs=section.read("swarm_max_live_runs", _safe_int, 1, 6),
+        swarm_max_member_cap=section.read("swarm_max_member_cap", _safe_int, 2, 60),
+        swarm_member_memory_floor_gb=section.read(
+            "swarm_member_memory_floor_gb", _safe_float, 0.0, 1024.0
+        ),
         member_branch_prefix=coerce_branch_prefix(section.get("member_branch_prefix")),
         # Default true; a present-but-malformed value is coerced to False upstream,
         # with the other fail-closed agent switches.

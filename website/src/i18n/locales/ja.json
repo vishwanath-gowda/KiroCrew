@@ -8520,7 +8520,9 @@
       "files_truncated": "ファイルが多すぎるため一覧は途中までです。",
       "default_model": "既定のモデル",
       "model_label": "モデル",
-      "run_name": "名前"
+      "run_name": "名前",
+      "memory_wait": "メモリ待ち",
+      "memory_wait_detail": "空き {{free}} GB、下限 {{floor}} GB 未満です。メモリが空くと新しいメンバーが開きます"
     }
   },
   "hooks": {

@@ -8842,7 +8842,9 @@
       "files_truncated": "L'elenco è stato tagliato; contiene troppi file.",
       "default_model": "modello predefinito",
       "model_label": "Modello",
-      "run_name": "Nome"
+      "run_name": "Nome",
+      "memory_wait": "In attesa di memoria",
+      "memory_wait_detail": "{{free}} GB liberi, sotto la soglia di {{floor}} GB; i nuovi membri si aprono quando la memoria si libera"
     }
   },
   "hooks": {

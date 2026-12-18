@@ -286,6 +286,10 @@ def _view(
     view["current_run"] = runs[-1]["run"] if runs else 1
     view["run"] = sb.run_of(key)
     view["max_live_runs"] = max_live_runs()
+    view["max_member_cap"] = swarm_mode.max_member_cap()
+    hold = rt.memory_holds.get(key)
+    if hold is not None and view.get("state") in sb.LIVE_STATES:
+        view["memory_hold"] = hold
     ledger = rt.budgets.get(key)
     names = {r["session"]: r["slot"] for r in view.get("slots", []) if r.get("session")}
     if ledger is not None:
@@ -382,6 +386,10 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
         if op == "start":
             run = body.pop("run", None)
             brief = sb.parse_brief(body)
+            over = swarm_mode.member_cap_refusal(brief.member_cap)
+            if over:
+                audit(root, "brief", "denied", "member_cap")
+                return _refuse("invalid_value", over, 400)
             bad_model = await _model_refusal(request, slot, brief)
             if bad_model is not None:
                 audit(root, "brief", "denied", "model_unavailable")
@@ -443,6 +451,8 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
                 return _refuse("not_started", "no brief yet; call swarm_start", 404)
             view = sb.board_view(events, rt.clock())
             view["run"] = sb.run_of(root)
+            if root in rt.memory_holds and view.get("state") in sb.LIVE_STATES:
+                view["memory_hold"] = rt.memory_holds[root]
             view["runs"] = [
                 {k: r.get(k) for k in ("run", "name", "state", "objective", "outcome", "spend")}
                 for r in _runs(rt, sb.chat_of(root))
@@ -746,6 +756,9 @@ async def api_chat_swarm_start(request: web.Request) -> web.Response:
                 raise sb.SwarmError("not_proposed", "no brief waits for Start")
             merged = {**(sb.brief_of(events) or {}), **body["brief"]}
             edited = sb.parse_brief(merged)
+            over = swarm_mode.member_cap_refusal(edited.member_cap)
+            if over:
+                return _refuse("invalid_value", over, 400)
             bad_model = await _model_refusal(request, state.get_slot(sb.chat_of(root)), edited)
             if bad_model is not None:
                 return bad_model

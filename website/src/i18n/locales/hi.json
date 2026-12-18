@@ -8681,7 +8681,9 @@
       "files_truncated": "सूची कटी; बहुत अधिक फ़ाइलें हैं।",
       "default_model": "डिफ़ॉल्ट मॉडल",
       "model_label": "मॉडल",
-      "run_name": "नाम"
+      "run_name": "नाम",
+      "memory_wait": "मेमोरी की प्रतीक्षा",
+      "memory_wait_detail": "{{free}} GB खाली, {{floor}} GB सीमा से कम; मेमोरी खाली होने पर नए सदस्य खुलेंगे"
     }
   },
   "hooks": {

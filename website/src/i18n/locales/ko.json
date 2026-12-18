@@ -8520,7 +8520,9 @@
       "files_truncated": "파일이 너무 많아 목록이 잘렸습니다.",
       "default_model": "기본 모델",
       "model_label": "모델",
-      "run_name": "이름"
+      "run_name": "이름",
+      "memory_wait": "메모리 대기 중",
+      "memory_wait_detail": "여유 {{free}} GB, 하한 {{floor}} GB 미만입니다. 메모리가 확보되면 새 멤버가 열립니다"
     }
   },
   "hooks": {

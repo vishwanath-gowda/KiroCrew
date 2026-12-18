@@ -8661,7 +8661,9 @@
       "files_truncated": "Liste kesildi; çok fazla dosya var.",
       "default_model": "varsayılan model",
       "model_label": "Model",
-      "run_name": "Ad"
+      "run_name": "Ad",
+      "memory_wait": "Bellek bekleniyor",
+      "memory_wait_detail": "{{free}} GB boş, {{floor}} GB alt sınırının altında; bellek boşalınca yeni üyeler açılır"
     }
   },
   "connectedComputers": {

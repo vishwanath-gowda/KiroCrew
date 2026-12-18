@@ -467,3 +467,29 @@ def test_swarm_status_reports_each_runs_name_and_a_reused_name_is_refused(
     )
     assert status == 200 and out["name"] == "loss"
     assert [r["name"] for r in out["runs"]] == ["loss"]
+
+
+def test_a_member_cap_over_the_setting_is_refused_and_the_view_names_it(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import swarm_mode
+
+    body = {"op": "start", "objective": "o", "done_when": "d", "member_cap": 40}
+    monkeypatch.setattr(swarm_mode, "max_member_cap", lambda cfg=None: 12)
+    status, out = _call(
+        routes.api_swarm_facilitator, _req(app["app"], "POST", "/api/swarm/facilitator", body)
+    )
+    assert status == 400 and "agent.swarm_max_member_cap" in out["error"]
+    monkeypatch.setattr(swarm_mode, "max_member_cap", lambda cfg=None: 60)
+    status, out = _call(
+        routes.api_swarm_facilitator, _req(app["app"], "POST", "/api/swarm/facilitator", body)
+    )
+    assert status == 200
+    assert sb.brief_of(sb.read_events(ROOT))["member_cap"] == 40
+    sb.start(ROOT, allowance=1.0)
+    app["rt"].memory_holds[ROOT] = {"free_gb": 2.0, "floor_gb": 3.5}
+    status, out = _call(
+        routes.api_swarm_facilitator,
+        _req(app["app"], "POST", "/api/swarm/facilitator", {"op": "status"}),
+    )
+    assert status == 200 and out["memory_hold"] == {"free_gb": 2.0, "floor_gb": 3.5}

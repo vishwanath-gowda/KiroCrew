@@ -8681,7 +8681,9 @@
       "files_truncated": "তালিকা কাটা হয়েছে; ফাইল খুব বেশি।",
       "default_model": "ডিফল্ট মডেল",
       "model_label": "মডেল",
-      "run_name": "নাম"
+      "run_name": "নাম",
+      "memory_wait": "মেমরির অপেক্ষায়",
+      "memory_wait_detail": "{{free}} GB খালি, {{floor}} GB সীমার নিচে; মেমরি খালি হলে নতুন সদস্য খুলবে"
     }
   },
   "hooks": {

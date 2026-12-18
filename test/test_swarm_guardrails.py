@@ -119,6 +119,9 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     swarm_hold.set_home(tmp_path)
     monkeypatch.setattr(srt.swarm_mode, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(srt, "audit", lambda *a, **k: None)
+    # Host free memory is the test's input, never the machine's (``memory["hold"]``).
+    memory: dict[str, Any] = {"hold": None}
+    monkeypatch.setattr(srt.swarm_mode, "member_memory_hold", lambda cfg=None: memory["hold"])
     state = _State()
     clock = [time.time()]
     created: list[dict[str, Any]] = []
@@ -160,6 +163,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "refuse": refuse,
         "can": can,
         "home": tmp_path,
+        "memory": memory,
     }
     swarm_hold.set_home(None)
 
@@ -1225,3 +1229,64 @@ def test_two_live_runs_with_different_models_stay_separate(env: dict[str, Any]) 
     models = {c["key"]: c["model"] for c in env["created"]}
     assert {models[k] for k in run1} == {"model-a"}
     assert {models[k] for k in run2} == {"model-b"}
+
+
+# ── the free-memory floor ─────────────────────────────────────────────────
+
+
+def test_a_member_waits_while_host_memory_is_below_the_floor(env: dict[str, Any]) -> None:
+    env["memory"]["hold"] = {"free_gb": 2.1, "floor_gb": 3.5}
+    _start(env, members_at_start=2)
+    _run(_settle_dispatch(env["rt"]))
+    assert env["created"] == []
+    slots = sb.slots_of(_events())
+    assert {s["state"] for s in slots.values()} == {sb.SLOT_PLANNED}
+    assert "below the 3.5 GB floor" in slots["m1"]["reason"]
+    assert env["rt"].memory_holds[ROOT] == {"free_gb": 2.1, "floor_gb": 3.5}
+    # One reason text per slot, so a retry while still held writes no board event.
+    before = len(_events())
+    env["clock"][0] += srt.DISPATCH_RETRY_SECS + 1
+    env["memory"]["hold"] = {"free_gb": 1.9, "floor_gb": 3.5}
+    _run(_settle_dispatch(env["rt"]))
+    assert len(_events()) == before
+    # Memory frees: the members open and the hold clears.
+    env["memory"]["hold"] = None
+    env["clock"][0] += srt.DISPATCH_RETRY_SECS + 1
+    _run(_settle_dispatch(env["rt"]))
+    assert len(env["created"]) == 2
+    assert ROOT not in env["rt"].memory_holds
+
+
+def test_the_memory_hold_reads_the_floor_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import swarm_mode
+    from kiro_crew.subagent_parts import host_memory
+
+    def cfg(floor: float) -> Any:
+        return SimpleNamespace(agent=SimpleNamespace(swarm_member_memory_floor_gb=floor))
+
+    monkeypatch.setattr(host_memory, "check_memory_available", lambda gb: (2.0 >= gb, 2.0))
+    assert swarm_mode.member_memory_hold(cfg(3.5)) == {"free_gb": 2.0, "floor_gb": 3.5}
+    assert swarm_mode.member_memory_hold(cfg(1.5)) is None
+    assert swarm_mode.member_memory_hold(cfg(0)) is None  # 0 turns the check off
+    monkeypatch.setattr(host_memory, "check_memory_available", lambda gb: (True, -1.0))
+    assert swarm_mode.member_memory_hold(cfg(3.5)) is None  # unreadable: not held
+
+
+def test_the_member_cap_setting_allows_up_to_60() -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import swarm_mode
+
+    def cfg(cap: int) -> Any:
+        return SimpleNamespace(agent=SimpleNamespace(swarm_max_member_cap=cap))
+
+    assert swarm_mode.max_member_cap(cfg(12)) == 12
+    assert swarm_mode.max_member_cap(cfg(99)) == 60
+    assert swarm_mode.member_cap_refusal(12, cfg(12)) == ""
+    assert "agent.swarm_max_member_cap" in swarm_mode.member_cap_refusal(20, cfg(12))
+    assert swarm_mode.member_cap_refusal(60, cfg(60)) == ""
+    assert sb.parse_brief({"objective": "o", "done_when": "d", "member_cap": 60}).member_cap == 60
+    with pytest.raises(sb.SwarmError):
+        sb.parse_brief({"objective": "o", "done_when": "d", "member_cap": 61})

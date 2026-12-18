@@ -1646,8 +1646,28 @@ class AgentConfig:
             "How many swarm runs one Swarm mode chat may have open at once, counting "
             "runs that are live and briefs waiting for Start. A new brief or a Start "
             "past it is refused with a reason. Each run still has its own member cap "
-            "(at most 12), so this also bounds the member sessions one chat opens. "
+            "(agent.swarm_max_member_cap), so this also bounds the member sessions one chat opens. "
             "Workers the chat dispatches are not counted. Clamped to 1..6.",
+        ),
+    )
+    swarm_max_member_cap: int = field(
+        default=12,
+        metadata=_meta(
+            "Swarm mode: member cap per run",
+            "The largest member cap one swarm run's brief may set: at most this many "
+            "members live at once, and twice that many member sessions over the run. "
+            "A brief over it is refused with a reason, and the Swarm panel's inputs "
+            "stop at it. Clamped to 2..60.",
+        ),
+    )
+    swarm_member_memory_floor_gb: float = field(
+        default=3.5,
+        metadata=_meta(
+            "Swarm mode: free memory floor (GB)",
+            "A swarm member is not opened while the host's free memory is below this "
+            "many GB; it waits and is tried again, and the Swarm panel's Status says "
+            "why. Members already open keep running. 0 turns the check off. Clamped "
+            "to 0..1024.",
         ),
     )
     member_branch_prefix: str = field(

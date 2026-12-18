@@ -319,3 +319,17 @@ describe('SwarmPanel run name', () => {
     expect(screen.getByTestId('swarm-run-name-1')).toHaveTextContent('loss-51')
   })
 })
+
+describe('SwarmPanel member cap and memory floor', () => {
+  it('lets the brief inputs reach the host cap and says why members wait', async () => {
+    renderPanel({ exists: true, state: 'proposed', brief: BRIEF, brief_lines: [], start_enabled: true, max_member_cap: 60 })
+    expect(await screen.findByTestId('swarm-brief-cap')).toHaveAttribute('max', '60')
+    expect(screen.getByTestId('swarm-brief-at-start')).toHaveAttribute('max', '60')
+    cleanup()
+    renderPanel({
+      exists: true, state: 'running', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, slots: [],
+      memory_hold: { free_gb: 2.1, floor_gb: 3.5 },
+    })
+    expect(await screen.findByTestId('swarm-memory-hold')).toHaveTextContent('2.1 GB free, below the 3.5 GB floor')
+  })
+})

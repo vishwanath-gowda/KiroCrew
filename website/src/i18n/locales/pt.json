@@ -8842,7 +8842,9 @@
       "files_truncated": "A lista foi cortada; tem arquivos demais.",
       "default_model": "modelo padrão",
       "model_label": "Modelo",
-      "run_name": "Nome"
+      "run_name": "Nome",
+      "memory_wait": "Aguardando memória",
+      "memory_wait_detail": "{{free}} GB livres, abaixo do mínimo de {{floor}} GB; novos membros abrem quando a memória liberar"
     }
   },
   "hooks": {

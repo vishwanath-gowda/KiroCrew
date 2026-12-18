@@ -79,8 +79,8 @@ function Section({ title, testId, children }: { title: string; testId: string; c
   )
 }
 
-function BriefEditor({ brief, onStart, starting, enabled }: {
-  brief: SwarmBrief; onStart: (edits: Partial<SwarmBrief>) => void; starting: boolean; enabled: boolean
+function BriefEditor({ brief, onStart, starting, enabled, maxCap = 12 }: {
+  brief: SwarmBrief; onStart: (edits: Partial<SwarmBrief>) => void; starting: boolean; enabled: boolean; maxCap?: number
 }) {
   const [style, setStyle] = useState(brief.style)
   const [atStart, setAtStart] = useState(brief.members_at_start)
@@ -104,10 +104,10 @@ function BriefEditor({ brief, onStart, starting, enabled }: {
         </select>
       </label>
       <label>{i18nT('components.swarmMode.members_at_start')}
-        <input className={field} type="number" min={2} max={12} value={atStart} onChange={e => setAtStart(Number(e.target.value))} data-testid="swarm-brief-at-start" />
+        <input className={field} type="number" min={2} max={maxCap} value={atStart} onChange={e => setAtStart(Number(e.target.value))} data-testid="swarm-brief-at-start" />
       </label>
       <label>{i18nT('components.swarmMode.member_cap')}
-        <input className={field} type="number" min={2} max={12} value={cap} onChange={e => setCap(Number(e.target.value))} data-testid="swarm-brief-cap" />
+        <input className={field} type="number" min={2} max={maxCap} value={cap} onChange={e => setCap(Number(e.target.value))} data-testid="swarm-brief-cap" />
       </label>
       <label>{i18nT('components.swarmMode.time_limit')}
         <input className={field} type="number" min={1} max={1440} value={minutes} onChange={e => setMinutes(Number(e.target.value))} data-testid="swarm-brief-minutes" />
@@ -174,6 +174,7 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld }: {
             </dd>
             {live && <><dt className="text-muted">{i18nT('components.swarmMode.reserve')}</dt><dd>{n(b.spend?.reserve)} ({n(b.spend?.margin)} + {n(b.spend?.rate)}/s)</dd></>}
             {!!b.spend?.over && <><dt className="text-warn-text">{i18nT('components.swarmMode.over')}</dt><dd className="text-warn-text">{n(b.spend.over)}</dd></>}
+            {live && b.memory_hold && <><dt className="text-warn-text">{i18nT('components.swarmMode.memory_wait')}</dt><dd className="text-warn-text" data-testid="swarm-memory-hold">{i18nT('components.swarmMode.memory_wait_detail', { free: b.memory_hold.free_gb, floor: b.memory_hold.floor_gb })}</dd></>}
             {(b.hold?.reasons?.length ?? 0) > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.held')}</dt><dd>{b.hold!.reasons.join(', ')}</dd></>}
           </dl>
         )}
@@ -211,7 +212,7 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld }: {
         <ul className="text-[12px] space-y-0.5">{(b.brief_lines ?? []).map((line, i) => <li key={i}>{line}</li>)}</ul>
         {b.state === 'proposed' && b.brief && !viewingOld && (
           <div className="mt-2">
-            <BriefEditor key={b.run ?? 1} brief={b.brief} enabled={b.start_enabled !== false} starting={act.isPending}
+            <BriefEditor key={b.run ?? 1} brief={b.brief} maxCap={b.max_member_cap} enabled={b.start_enabled !== false} starting={act.isPending}
               onStart={edits => act.mutate({ action: 'start', body: { brief: edits } })} />
           </div>
         )}

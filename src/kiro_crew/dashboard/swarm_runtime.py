@@ -237,6 +237,8 @@ class SwarmRuntime:
         #: Ended roots whose members are already closed, waiting for the final settle.
         self._ended: set[str] = set()
         self.dispatch_refusals: dict[tuple[str, str], str] = {}
+        #: Per run: the last memory-floor hold that kept a member from opening.
+        self.memory_holds: dict[str, dict[str, float]] = {}
 
     # ── lifecycle ──────────────────────────────────────────────────────────
 
@@ -628,6 +630,19 @@ class SwarmRuntime:
                 return
         except Exception:
             logger.debug("swarm: backend probe failed for %s", backend, exc_info=True)
+        hold = await asyncio.to_thread(swarm_mode.member_memory_hold)
+        if hold is not None:
+            self.memory_holds[root] = hold
+            await self._refuse_dispatch(
+                root,
+                sid,
+                # The live free figure is on Status (memory_holds); the slot's reason
+                # stays one text, so a retry writes no new board event.
+                f"waiting for memory: host free memory is below the {hold['floor_gb']:g} GB "
+                "floor (agent.swarm_member_memory_floor_gb)",
+            )
+            return
+        self.memory_holds.pop(root, None)
         events = await self.events(root)
         brief = sb.brief_of(events) or {}
         row = sb.slots_of(events).get(sid) or {}

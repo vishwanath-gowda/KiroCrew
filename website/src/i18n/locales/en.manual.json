@@ -3978,7 +3978,9 @@
       "files_truncated": "The listing was cut; it holds too many files.",
       "default_model": "default model",
       "model_label": "Model",
-      "run_name": "Name"
+      "run_name": "Name",
+      "memory_wait": "Waiting for memory",
+      "memory_wait_detail": "{{free}} GB free, below the {{floor}} GB floor; new members open when memory frees"
     },
     "crewMode": {
       "chip_off": "Conductor mode",

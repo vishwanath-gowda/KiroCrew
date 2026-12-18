@@ -176,3 +176,66 @@ def preview_on(cfg: Any = None) -> bool:
         return isinstance(previews, Mapping) and previews.get(PREVIEW_NAME) is True
     except Exception:
         return False
+
+
+def max_member_cap(cfg: Any = None) -> int:
+    """``agent.swarm_max_member_cap``: the largest member cap a brief may set (2..60)."""
+    from kiro_crew import swarm_board as sb
+
+    try:
+        if cfg is None:
+            from kiro_crew.config.loader import KiroCrewConfig
+
+            cfg = KiroCrewConfig.load()
+        value = int(cfg.agent.swarm_max_member_cap)
+    except Exception:
+        value = sb.DEFAULT_MAX_MEMBER_CAP
+    return max(sb.MIN_MEMBERS_AT_START, min(value, sb.MAX_MEMBER_CAP))
+
+
+def member_cap_refusal(member_cap: int, cfg: Any = None) -> str:
+    """Why a brief's *member_cap* is over the host's setting, or ``""``."""
+    cap = max_member_cap(cfg)
+    if member_cap <= cap:
+        return ""
+    return (
+        f"member_cap {member_cap} is over this host's cap of {cap} "
+        "(agent.swarm_max_member_cap, at most 60)"
+    )
+
+
+#: Default of ``agent.swarm_member_memory_floor_gb``.
+DEFAULT_MEMBER_MEMORY_FLOOR_GB: Final[float] = 3.5
+
+
+def member_memory_floor_gb(cfg: Any = None) -> float:
+    """``agent.swarm_member_memory_floor_gb``: free memory a member needs to open (0 = off)."""
+    try:
+        if cfg is None:
+            from kiro_crew.config.loader import KiroCrewConfig
+
+            cfg = KiroCrewConfig.load()
+        value = float(cfg.agent.swarm_member_memory_floor_gb)
+    except Exception:
+        value = DEFAULT_MEMBER_MEMORY_FLOOR_GB
+    return max(0.0, min(value, 1024.0))
+
+
+def member_memory_hold(cfg: Any = None) -> dict[str, float] | None:
+    """``{"free_gb", "floor_gb"}`` when host free memory is below the floor, else ``None``.
+
+    Blocking (reads ``/proc/meminfo`` or the platform reader): call it off the event
+    loop. A host whose free memory cannot be read is not held.
+    """
+    floor = member_memory_floor_gb(cfg)
+    if floor <= 0:
+        return None
+    from kiro_crew.subagent_parts.host_memory import check_memory_available
+
+    try:
+        ok, free = check_memory_available(floor)
+    except Exception:
+        return None
+    if ok or free < 0:
+        return None
+    return {"free_gb": round(free, 2), "floor_gb": floor}

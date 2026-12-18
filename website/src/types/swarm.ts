@@ -92,6 +92,10 @@ export interface SwarmBoard {
   shared_folder?: string
   /** `yolo` / `trust` when the run started without a Start press. */
   auto_started?: string
+  /** The largest member cap a brief may set (`agent.swarm_max_member_cap`). */
+  max_member_cap?: number
+  /** Set while host free memory below the floor keeps a member from opening. */
+  memory_hold?: { free_gb: number; floor_gb: number }
   /** Most runs proposed or live at once (`agent.swarm_max_live_runs`). */
   max_live_runs?: number
   /** The orchestrator's workers, outside every swarm's budget. */

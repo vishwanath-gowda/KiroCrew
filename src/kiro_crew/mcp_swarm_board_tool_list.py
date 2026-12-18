@@ -68,7 +68,7 @@ _TOOLS: list[dict[str, Any]] = [
                 },
                 "member_models": {
                     "type": "array",
-                    "maxItems": 12,
+                    "maxItems": 60,
                     "items": {"type": "string", "maxLength": 128},
                     "description": "Optional mixed roster: member N runs on entry (N-1) mod length.",
                 },
@@ -82,14 +82,14 @@ _TOOLS: list[dict[str, Any]] = [
                 "members_at_start": {
                     "type": "integer",
                     "minimum": 2,
-                    "maximum": 12,
+                    "maximum": 60,
                     "description": "Members opened at Start (default 3).",
                 },
                 "member_cap": {
                     "type": "integer",
                     "minimum": 2,
-                    "maximum": 12,
-                    "description": "Most members the run may plan (default 5).",
+                    "maximum": 60,
+                    "description": "Most members the run may plan (default 5); at most this host's agent.swarm_max_member_cap (12 unless set, up to 60).",
                 },
                 "time_limit_min": {
                     "type": "integer",
