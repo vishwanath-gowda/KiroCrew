@@ -1,6 +1,5 @@
 /**
- * Swarm mode's side panel (rfc-swarm-mode.md 5.1, 5.11, 7), in tabs after the
- * CatCrews swarm run page:
+ * Swarm mode's side panel (rfc-swarm-mode.md 5.1, 5.11, 7), in tabs:
  *
  * - Status: the run's state, time left, spend against the best-effort budget and
  *   the member cap; Pause, Resume, Stop and a budget raise; the outcome with the
