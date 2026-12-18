@@ -77,6 +77,11 @@ export function facilitatorStart(rootKey: string, brief: Record<string, unknown>
   return ok('/api/swarm/facilitator', rootKey, { op: 'start', ...brief })
 }
 
+/** swarm_start answered as is, refusals included (status and body). */
+export function facilitatorStartRaw(rootKey: string, brief: Record<string, unknown>) {
+  return internalPost('/api/swarm/facilitator', rootKey, { op: 'start', ...brief })
+}
+
 /** A member's (or checker's) swarm_read. */
 export function memberRead(memberKey: string, name?: string) {
   return ok('/api/swarm/member', memberKey, name ? { op: 'read', name } : { op: 'read' })

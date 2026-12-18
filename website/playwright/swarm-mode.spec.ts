@@ -1,5 +1,5 @@
 import { test, expect, type BrowserContext, type Page, type Locator } from '@playwright/test'
-import { MEMBER_NAMES, dispatchStandInWorker, writeRunFiles, facilitatorStart, joinWhenDispatched, memberPost, memberRead, postAsOpenChecker } from './helpers/swarmBoardDrive'
+import { MEMBER_NAMES, dispatchStandInWorker, writeRunFiles, facilitatorStart, facilitatorStartRaw, joinWhenDispatched, memberPost, memberRead, postAsOpenChecker } from './helpers/swarmBoardDrive'
 
 /**
  * Swarm mode in the browser: the steps of SWARM-MODE-RUN.md section 1 for free mode
@@ -565,6 +565,29 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     } finally {
       await set(false)
     }
+  })
+
+  test('a named run shows its model per member, and its name cannot start twice', async () => {
+    test.setTimeout(RUN_TIMEOUT_MS)
+    const root = await openNewChat(page)
+    await turnOnSwarm(page)
+    await recordBrief(page, root, { name: 'e2e-cache', model: 'model-a', member_models: ['model-b', 'model-a'], members_at_start: 2, member_cap: 2 })
+    await expect(page.getByTestId('swarm-brief')).toContainText('Name: e2e-cache')
+    await page.getByTestId('swarm-start').click()
+    await expectState(page, 'running')
+    await expect(page.getByTestId('swarm-run-name')).toHaveText('e2e-cache')
+    await expect(page.getByTestId('swarm-model')).toHaveText('model-a (model-b, model-a)')
+    await tab(page, 'agents')
+    await expect(page.getByTestId('swarm-agent-model-m1')).toHaveText('model-b')
+    await expect(page.getByTestId('swarm-agent-model-m2')).toHaveText('model-a')
+    const again = await facilitatorStartRaw(root, { objective: 'o', done_when: 'd', name: 'e2e-cache', run: 'new' })
+    expect(again.status).toBe(409)
+    expect(again.json.code).toBe('run_name_taken')
+    await tab(page, 'runs')
+    await expect(page.getByTestId('swarm-run-name-1')).toHaveText('e2e-cache')
+    await tab(page, 'status')
+    await page.getByTestId('swarm-stop').click()
+    await expectState(page, 'stopped')
   })
 
   test('Stop ends a running swarm and closes its members', async () => {
