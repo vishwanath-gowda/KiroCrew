@@ -8827,7 +8827,10 @@
       "workers_outside_budget": "I worker sono fuori dal budget di ogni sciame; fermare uno sciame non li tocca.",
       "chat_total": "Totale chat",
       "chat_total_parts": "membri {{members}}, orchestratore {{facilitator}}, worker {{workers}}",
-      "runs_cap": "In questa chat possono essere aperte fino a {{n}} esecuzioni insieme (in corso o in attesa di Avvia)."
+      "runs_cap": "In questa chat possono essere aperte fino a {{n}} esecuzioni insieme (in corso o in attesa di Avvia).",
+      "own_folder": "Cartella propria",
+      "shared_folder": "Cartella condivisa",
+      "auto_started": "avviata subito con {{mode}}"
     }
   },
   "hooks": {

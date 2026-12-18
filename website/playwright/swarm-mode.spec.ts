@@ -1,5 +1,5 @@
 import { test, expect, type BrowserContext, type Page, type Locator } from '@playwright/test'
-import { dispatchStandInWorker, facilitatorStart, joinWhenDispatched, memberPost, postAsOpenChecker } from './helpers/swarmBoardDrive'
+import { MEMBER_NAMES, dispatchStandInWorker, facilitatorStart, joinWhenDispatched, memberPost, memberRead, postAsOpenChecker } from './helpers/swarmBoardDrive'
 
 /**
  * Swarm mode in the browser: the steps of SWARM-MODE-RUN.md section 1 for free mode
@@ -252,6 +252,13 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     for (const s of ['m1', 'm2', 'm3']) await expect(memberRow(page, s)).toContainText('joined', STATE_WAIT)
     for (const s of ['m1', 'm2', 'm3']) await expect(page.getByTestId(`swarm-open-${s}`)).toBeVisible()
     for (const s of ['m1', 'm2', 'm3']) await expect(page.getByTestId(`swarm-agent-spend-${s}`)).toBeVisible()
+    // Members pick their own names: Agents shows the name, with the slot id below.
+    for (const s of ['m1', 'm2', 'm3']) await expect(page.getByTestId(`swarm-member-name-${s}`)).toHaveText(MEMBER_NAMES[s], STATE_WAIT)
+    // Each member has its own folder and the run one shared folder; Agents shows both.
+    await expect(page.getByTestId('swarm-shared-folder')).toContainText(/swarm-runs\/.+\/run-1\/shared$/)
+    for (const s of ['m1', 'm2', 'm3']) await expect(page.getByTestId(`swarm-member-folder-${s}`)).toContainText(new RegExp(`run-1/members/${s}$`))
+    // A taken name is refused, and a member cannot rename itself.
+    await expect(memberRead(keys.m1, 'lin')).rejects.toThrow(/name_set/)
     // Fix 1: the members are the panel's to list; the session list leaves them out
     // while their Swarm mode chat is listed, as it does a Conductor mode worker.
     await expect(sidebarRow(page, root).first()).toBeVisible()
@@ -277,7 +284,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(threads).toContainText('Taking the in-memory TTL cache.')
     await page.getByTestId('swarm-queue-toggle-t-plan').click()
     const planPosts = page.getByTestId('swarm-queue-posts-t-plan')
-    await expect(planPosts).toContainText(/m1: I will measure ETag revalidation\.[\s\S]*m2: Taking the in-memory TTL cache\./)
+    await expect(planPosts).toContainText(/ada: I will measure ETag revalidation\.[\s\S]*grace: Taking the in-memory TTL cache\./)
     await page.getByTestId('swarm-queue-input-t-plan').fill('Please also measure the 20-tab case.')
     await page.getByTestId('swarm-queue-send-t-plan').click()
     await expect(page.getByTestId('swarm-queue-sent-t-plan')).toBeVisible(STATE_WAIT)
@@ -300,7 +307,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     const p1 = page.getByTestId('swarm-proposal-p1')
     await expect(p1).toContainText('Use ETag revalidation')
     await expect(p1).toContainText('etag-hit-rate v1')
-    await expect(p1).toContainText(/challenged: m2/)
+    await expect(p1).toContainText(/challenged: grace/)
 
     // 9. Pause holds the run for the person; Resume lets it go.
     await tab(page, 'status')
@@ -324,7 +331,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expectState(page, 'accepted')
     await expect(page.getByTestId('swarm-outcome')).toContainText(/accepted: .*p2/)
     // Fix 5: the accepted proposal is shown, first and marked as the one that ended the run.
-    await expect(page.getByTestId('swarm-proposal-p2')).toContainText(/endorsed: .*m2/)
+    await expect(page.getByTestId('swarm-proposal-p2')).toContainText(/endorsed: .*grace/)
     await expect(page.getByTestId('swarm-proposal-p2')).toContainText('ended the run')
     await expect(page.getByTestId('swarm-proposals').locator('[data-testid^="swarm-proposal-p"]').first()).toHaveAttribute('data-testid', 'swarm-proposal-p2')
     await tab(page, 'status')
@@ -505,6 +512,36 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expectState(page, 'running')
     await page.getByTestId('swarm-stop').click()
     await expectState(page, 'stopped')
+  })
+
+  test('YOLO: swarm_start starts the run at once, with no Start press', async () => {
+    test.setTimeout(RUN_TIMEOUT_MS)
+    const root = await openNewChat(page)
+    await turnOnSwarm(page)
+    // Turn YOLO on through the approval-mode route the chat's picker calls, and back to
+    // Normal after.
+    const set = async (on: boolean) => page.evaluate(async ([mode, slot]) => {
+      const r = await fetch('/api/chat/mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, slot }) })
+      return { ok: r.ok, body: await r.text() }
+    }, [on ? 'yolo' : 'normal', root] as const)
+    const on = await set(true)
+    expect(on.ok, on.body).toBeTruthy()
+    try {
+      const reply = await facilitatorStart(root, {
+        objective: 'Auto-start check', done_when: 'one proposal passes', style: 'free', style_reason: 'open question',
+        members_at_start: 2, member_cap: 2, time_limit_min: 30, budget_credits: 40,
+      })
+      expect(reply.auto_started).toBe('yolo')
+      await expect(panel(page)).toBeVisible(STATE_WAIT)
+      await expectState(page, 'running')
+      await expect(page.getByTestId('swarm-auto-started')).toContainText('YOLO')
+      await expect(page.getByTestId('swarm-brief-editor')).toHaveCount(0)
+      await expect(page.getByTestId('swarm-start')).toHaveCount(0)
+      await page.getByTestId('swarm-stop').click()
+      await expectState(page, 'stopped')
+    } finally {
+      await set(false)
+    }
   })
 
   test('Stop ends a running swarm and closes its members', async () => {

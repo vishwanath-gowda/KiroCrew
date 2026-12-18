@@ -12,6 +12,10 @@ export interface SwarmSlot {
   interrupted: { attempt: string; title: string }[]
   /** The dispatch title (the member chat's name). */
   title?: string
+  /** The name the member chose on joining (the slot id stays its key). */
+  name?: string
+  /** The member's own folder (its working directory). */
+  folder?: string
   /** Its board writes: count, and the last one's time and kind. */
   writes?: number
   last_at?: number
@@ -33,7 +37,7 @@ export interface SwarmRun {
   run: number; state: string; objective?: string; started_at?: number | null
   outcome?: { kind?: string; reason?: string; proposal?: string | null }; spend?: number | null
   /** That run's members (slot, state, session), for Agents' other-run groups. */
-  members?: { slot: string; state: string; session: string; role: string }[]
+  members?: { slot: string; state: string; session: string; role: string; name?: string }[]
 }
 /** One worker item from the orchestrator's own work ledger. */
 export interface SwarmWorker {
@@ -81,6 +85,10 @@ export interface SwarmBoard {
   current_run?: number
   /** The run this view shows. */
   run?: number
+  /** The run's shared folder every member reads and writes. */
+  shared_folder?: string
+  /** `yolo` / `trust` when the run started without a Start press. */
+  auto_started?: string
   /** Most runs proposed or live at once (`agent.swarm_max_live_runs`). */
   max_live_runs?: number
   /** The orchestrator's workers, outside every swarm's budget. */

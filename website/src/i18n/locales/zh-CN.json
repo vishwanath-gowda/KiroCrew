@@ -8505,7 +8505,10 @@
       "workers_outside_budget": "工作者不计入任何蜂群的预算;停止蜂群不会影响它们。",
       "chat_total": "聊天合计",
       "chat_total_parts": "成员 {{members}},协调者 {{facilitator}},工作者 {{workers}}",
-      "runs_cap": "此聊天最多可同时开启 {{n}} 次运行(进行中或等待开始)。"
+      "runs_cap": "此聊天最多可同时开启 {{n}} 次运行(进行中或等待开始)。",
+      "own_folder": "自己的文件夹",
+      "shared_folder": "共享文件夹",
+      "auto_started": "在 {{mode}} 下立即开始"
     }
   },
   "hooks": {

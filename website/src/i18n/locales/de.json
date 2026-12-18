@@ -8666,7 +8666,10 @@
       "workers_outside_budget": "Worker zählen zu keinem Schwarm-Budget; Stoppen eines Schwarms betrifft sie nicht.",
       "chat_total": "Chat gesamt",
       "chat_total_parts": "Mitglieder {{members}}, Orchestrator {{facilitator}}, Worker {{workers}}",
-      "runs_cap": "In diesem Chat dürfen bis zu {{n}} Läufe gleichzeitig offen sein (laufend oder wartend auf Start)."
+      "runs_cap": "In diesem Chat dürfen bis zu {{n}} Läufe gleichzeitig offen sein (laufend oder wartend auf Start).",
+      "own_folder": "Eigener Ordner",
+      "shared_folder": "Gemeinsamer Ordner",
+      "auto_started": "sofort gestartet unter {{mode}}"
     }
   },
   "hooks": {

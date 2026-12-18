@@ -78,9 +78,12 @@ export function facilitatorStart(rootKey: string, brief: Record<string, unknown>
 }
 
 /** A member's (or checker's) swarm_read. */
-export function memberRead(memberKey: string) {
-  return ok('/api/swarm/member', memberKey, { op: 'read' })
+export function memberRead(memberKey: string, name?: string) {
+  return ok('/api/swarm/member', memberKey, name ? { op: 'read', name } : { op: 'read' })
 }
+
+/** The name the drive picks for a slot when a member joins (members choose their own). */
+export const MEMBER_NAMES: Record<string, string> = { m1: 'ada', m2: 'grace', m3: 'lin', m4: 'kay', m5: 'rosa' }
 
 /** A member's (or checker's) swarm_post of one board write. */
 export function memberPost(memberKey: string, post: Record<string, unknown>) {
@@ -115,7 +118,7 @@ export async function joinWhenDispatched(page: Page, rootKey: string, slots: str
       last = JSON.stringify((b.slots ?? []).map(r => [r.slot, r.state]))
       for (const r of b.slots ?? []) {
         if (!slots.includes(r.slot) || joined[r.slot] || !r.session || !BOUND.has(r.state)) continue
-        await memberRead(r.session)
+        await memberRead(r.session, MEMBER_NAMES[r.slot] ?? `member-${r.slot}`)
         joined[r.slot] = r.session
       }
       if (Object.keys(joined).length === slots.length) return joined

@@ -8827,7 +8827,10 @@
       "workers_outside_budget": "Los trabajadores quedan fuera del presupuesto de cada enjambre; detener un enjambre no los afecta.",
       "chat_total": "Total del chat",
       "chat_total_parts": "miembros {{members}}, orquestador {{facilitator}}, trabajadores {{workers}}",
-      "runs_cap": "En este chat pueden estar abiertas hasta {{n}} ejecuciones a la vez (en curso o esperando Iniciar)."
+      "runs_cap": "En este chat pueden estar abiertas hasta {{n}} ejecuciones a la vez (en curso o esperando Iniciar).",
+      "own_folder": "Carpeta propia",
+      "shared_folder": "Carpeta compartida",
+      "auto_started": "iniciada al momento con {{mode}}"
     }
   },
   "hooks": {

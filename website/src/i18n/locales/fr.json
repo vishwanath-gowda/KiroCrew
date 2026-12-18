@@ -8827,7 +8827,10 @@
       "workers_outside_budget": "Les workers sont hors du budget de chaque essaim ; arrêter un essaim ne les touche pas.",
       "chat_total": "Total du chat",
       "chat_total_parts": "membres {{members}}, orchestrateur {{facilitator}}, workers {{workers}}",
-      "runs_cap": "Jusqu'à {{n}} exécutions peuvent être ouvertes à la fois dans ce chat (en cours ou en attente de Démarrer)."
+      "runs_cap": "Jusqu'à {{n}} exécutions peuvent être ouvertes à la fois dans ce chat (en cours ou en attente de Démarrer).",
+      "own_folder": "Dossier personnel",
+      "shared_folder": "Dossier partagé",
+      "auto_started": "démarrée aussitôt sous {{mode}}"
     }
   },
   "hooks": {

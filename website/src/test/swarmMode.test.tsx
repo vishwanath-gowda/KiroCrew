@@ -242,3 +242,21 @@ describe('SwarmPanel hybrid', () => {
   })
 })
 
+describe('SwarmPanel names and folders', () => {
+  it('shows each member by its chosen name with its folder, and the shared folder', async () => {
+    renderPanel({
+      exists: true, state: 'running', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, auto_started: 'yolo',
+      shared_folder: '/w/run-1/shared',
+      slots: [{ slot: 'm1', role: 'member', state: 'joined', session: 's1', attempts: 1, replaced: false, reason: '', interrupted: [], name: 'ada', folder: '/w/run-1/members/m1' }],
+      threads: [{ thread: 'plan', title: 'Plan', posts: [{ seq: 1, who: 'ada', text: 'split' }] }],
+    })
+    expect(await screen.findByTestId('swarm-auto-started')).toHaveTextContent('YOLO')
+    fireEvent.click(screen.getByTestId('swarm-tab-agents'))
+    expect(screen.getByTestId('swarm-member-name-m1')).toHaveTextContent('ada')
+    expect(screen.getByTestId('swarm-member-folder-m1')).toHaveTextContent('/w/run-1/members/m1')
+    expect(screen.getByTestId('swarm-shared-folder')).toHaveTextContent('/w/run-1/shared')
+    fireEvent.click(screen.getByTestId('swarm-tab-activity'))
+    expect(screen.getByTestId('swarm-threads')).toHaveTextContent('ada')
+  })
+})
+

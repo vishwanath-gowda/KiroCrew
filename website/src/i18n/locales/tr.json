@@ -8646,7 +8646,10 @@
       "workers_outside_budget": "Çalışanlar hiçbir sürünün bütçesine dahil değildir; bir sürüyü durdurmak onları etkilemez.",
       "chat_total": "Sohbet toplamı",
       "chat_total_parts": "üyeler {{members}}, düzenleyici {{facilitator}}, çalışanlar {{workers}}",
-      "runs_cap": "Bu sohbette aynı anda en fazla {{n}} çalıştırma açık olabilir (çalışan veya Başlat bekleyen)."
+      "runs_cap": "Bu sohbette aynı anda en fazla {{n}} çalıştırma açık olabilir (çalışan veya Başlat bekleyen).",
+      "own_folder": "Kendi klasörü",
+      "shared_folder": "Paylaşılan klasör",
+      "auto_started": "{{mode}} altında hemen başlatıldı"
     }
   },
   "connectedComputers": {

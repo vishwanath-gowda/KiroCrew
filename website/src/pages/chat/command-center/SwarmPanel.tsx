@@ -239,8 +239,11 @@ function AgentRow({ row, spend, running, onOpen, onReopen }: {
   row: SwarmSlot; spend: number | undefined; running: boolean; onOpen: (key: string) => void; onReopen: (row: SwarmSlot) => void
 }) {
   return (
-    <li className="grid grid-cols-[2.2rem_1fr_auto] items-center gap-x-2 py-1 text-[12px] border-b border-border last:border-0" data-testid={`swarm-member-${row.slot}`}>
-      <span className="font-mono font-semibold">{row.slot}</span>
+    <li className="grid grid-cols-[minmax(2.2rem,auto)_1fr_auto] items-center gap-x-2 py-1 text-[12px] border-b border-border last:border-0" data-testid={`swarm-member-${row.slot}`}>
+      <span className="min-w-0">
+        <span className="block font-mono font-semibold truncate" data-testid={`swarm-member-name-${row.slot}`} title={row.slot}>{row.name || row.slot}</span>
+        {row.name && <span className="block text-[10px] text-muted font-mono">{row.slot}</span>}
+      </span>
       <span className="min-w-0">
         <span className="text-muted">{row.state}{running ? `, ${i18nT('components.swarmMode.running_now')}` : ''}{row.replaced ? ` (${i18nT('components.swarmMode.replacement')})` : ''}</span>
         <span className="ml-2" data-testid={`swarm-agent-spend-${row.slot}`}>{i18nT('components.swarmMode.spend')} {n(spend)}</span>
@@ -248,6 +251,7 @@ function AgentRow({ row, spend, running, onOpen, onReopen }: {
           {row.last_at ? `${i18nT('components.swarmMode.last_activity')}: ${row.last_kind} ${timeAgo(row.last_at)} (${row.writes ?? 0} ${i18nT('components.swarmMode.writes')})` : i18nT('components.swarmMode.no_activity')}
         </span>
         {(row.dispatch_note || row.reason) && <span className="block truncate text-[11px] text-warn-text" title={row.dispatch_note || row.reason}>{row.dispatch_note || row.reason}</span>}
+        {row.folder && <span className="block truncate font-mono text-[10px] text-muted" title={row.folder} data-testid={`swarm-member-folder-${row.slot}`}>{i18nT('components.swarmMode.own_folder')}: {row.folder}</span>}
       </span>
       {row.session && row.state !== 'closed' && (
         <button type="button" className="rounded border border-border px-1.5 text-[11px] cursor-pointer hover:bg-bg-hover" onClick={() => onOpen(row.session)} data-testid={`swarm-open-${row.slot}`}>
@@ -268,7 +272,7 @@ function OtherRunRows({ r, onOpen }: { r: SwarmRun; onOpen: (key: string) => voi
     <ul data-testid={`swarm-agents-run-${r.run}`}>
       {(r.members ?? []).map(m => (
         <li key={m.slot} className="grid grid-cols-[2.2rem_1fr_auto] items-center gap-x-2 py-1 text-[12px] border-b border-border last:border-0" data-testid={`swarm-run-${r.run}-member-${m.slot}`}>
-          <span className="font-mono font-semibold">{m.slot}</span>
+          <span className="font-mono font-semibold truncate" title={m.slot}>{m.name || m.slot}</span>
           <span className="text-muted">{m.state}</span>
           {m.session && m.state !== 'closed' && (
             <button type="button" className="rounded border border-border px-1.5 text-[11px] cursor-pointer hover:bg-bg-hover" onClick={() => onOpen(m.session)}>
@@ -318,6 +322,9 @@ function AgentsTab({ b, root, onOpen, onReopen }: { b: SwarmBoard; root: string;
         </li>
       </ul>
       {multi && heading(i18nT('components.swarmMode.run_n', { n: b.run ?? 1 }), `swarm-agents-heading-run-${b.run ?? 1}`)}
+      {b.shared_folder && (
+        <p className="truncate font-mono text-[10px] text-muted" title={b.shared_folder} data-testid="swarm-shared-folder">{i18nT('components.swarmMode.shared_folder')}: {b.shared_folder}</p>
+      )}
       <ul>
         {rows.map(row => <AgentRow key={row.slot} row={row} spend={by[row.slot]} running={!!row.session && running.has(row.session)} onOpen={onOpen} onReopen={onReopen} />)}
       </ul>
@@ -519,6 +526,7 @@ export default function SwarmPanel({ root }: { root: string }) {
           <h2 className="font-semibold">{i18nT('components.swarmMode.title')}</h2>
           {runsCount > 1 && <span className="text-[11px] text-muted" data-testid="swarm-run-label">{i18nT('components.swarmMode.run_n', { n: b.run ?? b.current_run ?? 1 })}</span>}
           <span className={`text-[12px] font-semibold ${stateTone[b.state] ?? ''}`} data-testid="swarm-state">{b.state}</span>
+          {b.auto_started && <span className="text-[11px] text-muted" data-testid="swarm-auto-started">{i18nT('components.swarmMode.auto_started', { mode: b.auto_started === 'yolo' ? 'YOLO' : 'Trust all' })}</span>}
           <span className="text-[11px] text-muted">{research ? i18nT('components.swarmMode.style_research') : i18nT('components.swarmMode.style_free')}</span>
         </div>
         {b.outcome?.kind && (

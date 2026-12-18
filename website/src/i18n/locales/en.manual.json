@@ -3963,7 +3963,10 @@
       "workers_outside_budget": "Workers are outside every swarm's budget; a swarm's Stop does not touch them.",
       "chat_total": "Chat total",
       "chat_total_parts": "members {{members}}, orchestrator {{facilitator}}, workers {{workers}}",
-      "runs_cap": "Up to {{n}} runs may be open at once in this chat (live or waiting for Start)."
+      "runs_cap": "Up to {{n}} runs may be open at once in this chat (live or waiting for Start).",
+      "own_folder": "Own folder",
+      "shared_folder": "Shared folder",
+      "auto_started": "started at once under {{mode}}"
     },
     "crewMode": {
       "chip_off": "Conductor mode",

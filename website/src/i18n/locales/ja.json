@@ -8505,7 +8505,10 @@
       "workers_outside_budget": "ワーカーはどのスウォームの予算にも含まれません。スウォームを停止しても影響しません。",
       "chat_total": "チャット合計",
       "chat_total_parts": "メンバー {{members}}、オーケストレーター {{facilitator}}、ワーカー {{workers}}",
-      "runs_cap": "このチャットでは最大 {{n}} 件の実行を同時に開けます(実行中または開始待ち)。"
+      "runs_cap": "このチャットでは最大 {{n}} 件の実行を同時に開けます(実行中または開始待ち)。",
+      "own_folder": "自分のフォルダー",
+      "shared_folder": "共有フォルダー",
+      "auto_started": "{{mode}} で即時に開始"
     }
   },
   "hooks": {
