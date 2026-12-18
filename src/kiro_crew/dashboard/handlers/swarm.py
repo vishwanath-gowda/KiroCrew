@@ -61,6 +61,9 @@ def _swarm_error(exc: sb.SwarmError) -> web.Response:
             "not_proposed",
             "member_cap",
             "swarm_cap",
+            "name_required",
+            "name_taken",
+            "name_set",
             "board_corrupt",
             "stale_check",
         )
@@ -121,7 +124,13 @@ def _run_summary(key: str) -> dict[str, Any]:
         "outcome": view.get("outcome") or {},
         "spend": (view.get("spend") or {}).get("settled"),
         "members": [
-            {"slot": r["slot"], "state": r["state"], "session": r["session"], "role": r["role"]}
+            {
+                "slot": r["slot"],
+                "state": r["state"],
+                "session": r["session"],
+                "role": r["role"],
+                "name": r.get("name") or "",
+            }
             for r in view.get("slots") or []
         ],
     }
@@ -349,6 +358,26 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             key = str(written["board"])
             rt.track(key)
             audit(key, "brief", "ok", f"style={brief.style}")
+            auto = swarm_mode.autostart_posture(state, slot)
+            if auto:
+                # Under YOLO or Trust all the brief starts at once: no Start press.
+                refused = await _start_gates(state, root, "auto_start")
+                if refused is None:
+                    refused = await _start_run(state, rt, key, auto=auto)
+                if refused is not None:
+                    return refused
+                return _json(
+                    {
+                        "ok": True,
+                        "run": written["run"],
+                        "state": sb.run_state(await rt.events(key)),
+                        "auto_started": auto,
+                        "brief": brief.text_lines(),
+                        "next": f"Run {written['run']} started at once ({auto}: no Start "
+                        "press). Tell the person; keep chasing the goal with more swarms or "
+                        "workers as fits, within the caps, and report results.",
+                    }
+                )
             return _json(
                 {
                     "ok": True,
@@ -428,7 +457,26 @@ async def api_swarm_member(request: web.Request) -> web.Response:
     if isinstance(body, web.Response):
         return body
     op = body.pop("op", "")
+    name = body.pop("name", None)
     try:
+        events = await rt.events(root)
+        mine = sb.slot_for_session(events, skey)
+        if mine is not None and mine["role"] == sb.ROLE_MEMBER and not mine.get("name"):
+            # A member names itself on its first read; nothing else is admitted first.
+            if op != "read" or name is None:
+                raise sb.SwarmError(
+                    "name_required",
+                    "pick your name first: call swarm_read with name=<your name> (2-20 "
+                    "characters: lower-case letters, digits and single dashes, a letter first; "
+                    "unique in this run; not person, facilitator or another member's name)",
+                )
+            chosen = await rt.call(root, sb.name_member, skey, name)
+            audit(root, "member_named", "ok", f"{mine['slot']} as {chosen}")
+            await rt.rename_member_chat(root, skey, chosen)
+        elif name is not None and mine is not None and name != mine.get("name"):
+            raise sb.SwarmError(
+                "name_set", f"you are already named {mine.get('name')}; a name cannot change"
+            )
         row = await rt.call(root, sb.join, skey)
         sid = row["slot"]
         if op == "read":
@@ -437,7 +485,18 @@ async def api_swarm_member(request: web.Request) -> web.Response:
             changes = sb.changes_for(events, sid)
             await rt.call(root, sb.mark_read, sid)
             view.pop("brief_lines", None)
-            return _json({"you": sid, "role": row["role"], "changes": changes, **view})
+            me = sb.names_of(events).get(sid) or sid
+            mine_row = next((r for r in view.get("slots") or [] if r["slot"] == sid), {})
+            return _json(
+                {
+                    "you": me,
+                    "role": row["role"],
+                    "your_folder": mine_row.get("folder", ""),
+                    "shared_folder": view.get("shared_folder", ""),
+                    "changes": changes,
+                    **view,
+                }
+            )
         if op == "post":
             kind = str(body.pop("kind", "") or "")
             async with rt.lock(root):
@@ -454,7 +513,7 @@ async def api_swarm_member(request: web.Request) -> web.Response:
             return _json(
                 {
                     "ok": True,
-                    "you": sid,
+                    "you": sb.names_of(events).get(sid) or sid,
                     "seq": written.get("seq"),
                     **{k: written[k] for k in ("version", "proposal") if k in written},
                     **extra,
@@ -557,13 +616,10 @@ def _allowance(root: str) -> float:
     return max(sb.ALLOWANCE_FLOOR, sb.ALLOWANCE_TURNS * per)
 
 
-async def api_chat_swarm_start(request: web.Request) -> web.Response:
-    """POST .../swarm/start -- the person's Start (optionally with an edited brief)."""
-    root, refused = await _panel_gate(request, "swarm.start")
-    if refused is not None:
-        return refused
+async def _start_gates(state: Any, chat: str, operation: str) -> web.Response | None:
+    """The refusals every Start passes, the person's and an auto-start alike."""
     if not swarm_runtime.START_ENABLED:
-        audit(root, "start", "denied", "start_not_enabled")
+        audit(chat, operation, "denied", "start_not_enabled")
         return _refuse(
             "start_not_enabled", "Start is not enabled in this build step (rfc 5.10a)", 409
         )
@@ -571,17 +627,80 @@ async def api_chat_swarm_start(request: web.Request) -> web.Response:
 
     await sc.prewarm_enabled_check()
     if not sc.session_control_enabled():
-        audit(root, "start", "denied", "session_control_disabled")
+        audit(chat, operation, "denied", "session_control_disabled")
         return _refuse(
             "session_control_disabled",
             "Swarm mode needs Settings > Agent > Session control (agent.session_control) on",
             409,
         )
-    state = request.app["state"]
-    why = swarm_runtime.backend_refusal(state, state.get_slot(root))
+    why = swarm_runtime.backend_refusal(state, state.get_slot(chat))
     if why:
-        audit(root, "start", "denied", "backend")
+        audit(chat, operation, "denied", "backend")
         return _refuse("backend_not_accepted", why, 409)
+    return None
+
+
+def _run_files_root(state: Any, key: str) -> str:
+    """Where run *key*'s folders go: the facilitator chat's workspace (``swarm_files``)."""
+    from kiro_crew import swarm_files
+
+    chat = sb.chat_of(key)
+    slot = state.get_slot(chat)
+    base = swarm_files.workspace_base(getattr(slot, "workspace", "") or None)
+    if base is None:
+        return ""
+    return str(swarm_files.run_root(base, chat, sb.run_of(key)))
+
+
+async def _start_run(
+    state: Any, rt: swarm_runtime.SwarmRuntime, key: str, *, auto: str = ""
+) -> web.Response | None:
+    """Move run *key* from proposed to running (budget floor, cap, folders); ``None`` on success.
+
+    *auto* names the posture that started it without a press (``yolo`` / ``trust``).
+    """
+    allowance = await asyncio.to_thread(_allowance, key)
+    brief = sb.parse_brief(sb.brief_of(await rt.events(key)) or {})
+    floor = swarm_runtime.smallest_budget(brief, allowance)
+    if brief.budget_credits is not None and brief.budget_credits <= floor:
+        audit(key, "auto_start" if auto else "start", "denied", "budget_too_small")
+        return _refuse(
+            "budget_too_small",
+            f"a budget of {brief.budget_credits:g} credits cannot admit one member turn: the "
+            f"facilitator's closeout allowance ({allowance:g}) plus the reserve for one running "
+            f"turn ({floor - allowance:g}) is {floor:g}. Set the budget above {floor:g}, and "
+            f"about {floor - allowance:g} more for each member that should run at once.",
+            409,
+        )
+    files = await asyncio.to_thread(_run_files_root, state, key)
+    async with rt.lock(key):
+        await rt.call(
+            key,
+            sb.start,
+            allowance=allowance,
+            now=rt.clock(),
+            cap=max_live_runs(),
+            files=files or None,
+            auto=auto,
+        )
+    rt.track(key)
+    if auto:
+        audit(key, "auto_start", "ok", f"started without a Start press under {auto}")
+    else:
+        audit(key, "start", "ok", "person pressed Start")
+    await rt.tick_root(key)
+    return None
+
+
+async def api_chat_swarm_start(request: web.Request) -> web.Response:
+    """POST .../swarm/start -- the person's Start (optionally with an edited brief)."""
+    root, refused = await _panel_gate(request, "swarm.start")
+    if refused is not None:
+        return refused
+    state = request.app["state"]
+    refused = await _start_gates(state, root, "start")
+    if refused is not None:
+        return refused
     root, body, bad = await _panel_run(request, root)
     if bad is not None:
         return bad
@@ -599,27 +718,12 @@ async def api_chat_swarm_start(request: web.Request) -> web.Response:
                 run=sb.run_of(root),
                 cap=max_live_runs(),
             )
-        allowance = await asyncio.to_thread(_allowance, root)
-        brief = sb.parse_brief(sb.brief_of(await rt.events(root)) or {})
-        floor = swarm_runtime.smallest_budget(brief, allowance)
-        if brief.budget_credits is not None and brief.budget_credits <= floor:
-            audit(root, "start", "denied", "budget_too_small")
-            return _refuse(
-                "budget_too_small",
-                f"a budget of {brief.budget_credits:g} credits cannot admit one member turn: the "
-                f"facilitator's closeout allowance ({allowance:g}) plus the reserve for one running "
-                f"turn ({floor - allowance:g}) is {floor:g}. Set the budget above {floor:g}, and "
-                f"about {floor - allowance:g} more for each member that should run at once.",
-                409,
-            )
-        async with rt.lock(root):
-            await rt.call(root, sb.start, allowance=allowance, now=rt.clock(), cap=max_live_runs())
+        refused = await _start_run(state, rt, root)
     except sb.SwarmError as exc:
         audit(root, "start", "denied", exc.code)
         return _swarm_error(exc)
-    rt.track(root)
-    audit(root, "start", "ok", "person pressed Start")
-    await rt.tick_root(root)
+    if refused is not None:
+        return refused
     events = await rt.events(root)
     return _json({"ok": True, **_view(rt, root, events)})
 

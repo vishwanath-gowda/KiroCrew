@@ -151,7 +151,12 @@ def test_member_verbs_refuse_the_facilitator_and_facilitator_verbs_refuse_a_memb
     status, body = _call(
         routes.api_swarm_member, _req(app["app"], "POST", "/api/swarm/member", {"op": "read"})
     )
-    assert status == 200 and body["you"] == "m1"
+    assert status == 409 and body["code"] == "name_required"
+    status, body = _call(
+        routes.api_swarm_member,
+        _req(app["app"], "POST", "/api/swarm/member", {"op": "read", "name": "ada"}),
+    )
+    assert status == 200 and body["you"] == "ada"
 
 
 def test_start_is_refused_while_not_enabled(
@@ -323,3 +328,88 @@ def test_person_note_route_reaches_every_member(app: dict[str, Any]) -> None:
     assert status == 200
     notes = [e for e in sb.read_events(ROOT) if e["kind"] == "note"]
     assert notes[-1]["who"] == sb.PERSON and notes[-1]["text"] == "web only"
+
+
+def _open_start_gates(app: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
+    from kiro_crew.dashboard import session_control as sc
+
+    async def _noop() -> None:
+        return None
+
+    async def _tick(root: str) -> None:
+        return None
+
+    monkeypatch.setattr(srt, "START_ENABLED", True)
+    monkeypatch.setattr(sc, "prewarm_enabled_check", _noop)
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    monkeypatch.setattr(srt, "backend_refusal", lambda state, slot: "")
+    monkeypatch.setattr(app["rt"], "tick_root", _tick)
+    monkeypatch.setattr(routes, "_allowance", lambda root: 1.0)
+    monkeypatch.setattr(routes, "_run_files_root", lambda state, key: "/w/swarm-runs/x/run-1")
+    audited: list[tuple] = []
+    monkeypatch.setattr(routes, "audit", lambda *a, **k: audited.append(a))
+    return audited
+
+
+_BRIEF = {"op": "start", "objective": "o", "done_when": "d", "budget_credits": 50}
+
+
+def test_swarm_start_only_proposes_in_the_normal_mode(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _open_start_gates(app, monkeypatch)
+    app["state"].is_yolo_active = lambda: False
+    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/f", _BRIEF))
+    assert status == 200 and body["state"] == "proposed" and "auto_started" not in body
+    assert sb.run_state(sb.read_events(ROOT)) == "proposed"
+
+
+@pytest.mark.parametrize("posture", ["yolo", "trust"])
+def test_swarm_start_starts_at_once_under_yolo_or_trust_all(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch, posture: str
+) -> None:
+    audited = _open_start_gates(app, monkeypatch)
+    app["state"].is_yolo_active = lambda: posture == "yolo"
+    app["state"].yolo_reaches = lambda slot, **k: True
+    if posture == "trust":
+        app["state"].slots[ROOT]._trust = True
+    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/f", _BRIEF))
+    assert status == 200, body
+    assert body["auto_started"] == posture and body["state"] == "running"
+    start = sb.start_event(sb.read_events(ROOT)) or {}
+    assert start["auto"] == posture and start["who"] == sb.KIRO_CREW
+    assert start["files"] == "/w/swarm-runs/x/run-1"
+    assert any(a[1] == "auto_start" and a[2] == "ok" for a in audited)
+    # The cap still holds: with the cap at one live run, the next brief is refused.
+    monkeypatch.setattr(routes, "max_live_runs", lambda: 1)
+    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/f", _BRIEF))
+    assert status == 409 and body["code"] == "swarm_cap"
+
+
+def test_a_member_must_name_itself_before_anything_else(app: dict[str, Any]) -> None:
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
+    sb.start(ROOT)
+    for sid, key in (("m1", "dashboard_m1"), ("m2", "dashboard_m2")):
+        sb.transition(ROOT, sid, sb.SLOT_DISPATCHING, attempt="a")
+        sb.transition(ROOT, sid, sb.SLOT_DISPATCHED, session=key)
+        app["state"].slots[key] = _Slot(key, "kirocrew-swarm-member-read")
+    app["caller"]["key"] = "dashboard_m1"
+    post = {"op": "post", "kind": "post", "thread": "t", "text": "hi"}
+    status, body = _call(routes.api_swarm_member, _req(app["app"], "POST", "/m", post))
+    assert status == 409 and body["code"] == "name_required"
+    read = {"op": "read", "name": "ada"}
+    status, body = _call(routes.api_swarm_member, _req(app["app"], "POST", "/m", read))
+    assert status == 200 and body["you"] == "ada"
+    app["caller"]["key"] = "dashboard_m2"
+    status, body = _call(routes.api_swarm_member, _req(app["app"], "POST", "/m", read))
+    assert status == 409 and body["code"] == "name_taken"
+    status, body = _call(
+        routes.api_swarm_member, _req(app["app"], "POST", "/m", {"op": "read", "name": "grace"})
+    )
+    assert status == 200 and body["you"] == "grace"
+    status, body = _call(routes.api_swarm_member, _req(app["app"], "POST", "/m", post))
+    assert status == 200 and body["you"] == "grace"
+    status, body = _call(
+        routes.api_swarm_member, _req(app["app"], "POST", "/m", {"op": "read", "name": "lin"})
+    )
+    assert status == 409 and body["code"] == "name_set"

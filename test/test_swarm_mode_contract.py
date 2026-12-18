@@ -148,11 +148,17 @@ def test_member_specs_are_the_exact_allowlists() -> None:
         "web_search",
         "@kirocrew-swarm-board/swarm_read",
         "@kirocrew-swarm-board/swarm_post",
+        # Scoped to the member's own folder and the run's shared folder only.
+        "fs_write",
     }
-    assert set(read["allowedTools"]) == _tools(read)
+    assert set(read["allowedTools"]) == _tools(read) - {"fs_write"}
+    assert read["toolsSettings"] == {
+        "fs_write": {"allowedPaths": [".", "../../shared"], "fallbackAction": "deny"}
+    }
     assert set(read["mcpServers"]) == {"kirocrew-swarm-board"}
     opened = swarm_agents.member_config(True)
     assert {"fs_write", "execute_bash", "tool_search"} <= _tools(opened)
+    assert opened["toolsSettings"] == {"fs_write": {"allowedPaths": [".", "../../shared"]}}
     assert "execute_bash" not in opened["allowedTools"] and "fs_write" not in opened["allowedTools"]
     assert not any(
         k.startswith("kirocrew-") and k != "kirocrew-swarm-board" for k in opened["mcpServers"]

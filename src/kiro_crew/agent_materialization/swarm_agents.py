@@ -12,7 +12,8 @@ from the default agent config, so none carries a default or edition MCP server:
   write, no other ``kirocrew-core`` verb.
 * ``kirocrew-swarm-member-read`` -- the read-only member (and the research-mode
   checker): ``fs_read``, ``grep``, ``glob``, ``web_fetch``, ``web_search`` and the two
-  member board verbs, all auto-approved.
+  member board verbs, all auto-approved, and ``fs_write`` confined to its own folder
+  and the run's shared folder (``toolsSettings.fs_write``, ``fallbackAction: "deny"``).
 * ``kirocrew-swarm-member-open`` -- the open member: the read-only set plus
   ``fs_write`` and ``execute_bash`` under the person's approval rules (not in
   ``allowedTools``), ``tool_search``, and the person's own MCP servers whole.
@@ -31,6 +32,7 @@ from __future__ import annotations
 from typing import Any, Final
 
 from kiro_crew import agent as agent_mod
+from kiro_crew import swarm_files
 from kiro_crew.agent_files import (
     SWARM_AGENT_FILENAME,
     SWARM_MEMBER_OPEN_AGENT_FILENAME,
@@ -94,7 +96,23 @@ MEMBER_READ_TOOLS: Final[tuple[str, ...]] = (
     f"@{BOARD_SERVER}/swarm_post",
 )
 MEMBER_READ_ALLOWED: Final[tuple[str, ...]] = MEMBER_READ_TOOLS
-MEMBER_OPEN_EXTRA: Final[tuple[str, ...]] = ("fs_write", "execute_bash", "tool_search")
+MEMBER_OPEN_EXTRA: Final[tuple[str, ...]] = ("execute_bash", "tool_search")
+
+
+def _member_write_settings(confined: bool) -> dict[str, Any]:
+    """``toolsSettings.fs_write`` for a member: its own folder and the run's shared one.
+
+    Both entries are relative to the member's working directory, its own folder
+    (``swarm_files``), so one spec serves every member. The read-only member is
+    confined to them (``fallbackAction: "deny"``: kiro-cli refuses, and on KAS Crew's
+    gate refuses, every other write on every approval mode); the open member writes
+    there with no prompt and elsewhere under the person's approval rules.
+    """
+    out: dict[str, Any] = {"allowedPaths": list(swarm_files.MEMBER_WRITE_SCOPES)}
+    if confined:
+        out["fallbackAction"] = "deny"
+    return out
+
 
 _FACILITATOR_PROMPT: Final[str] = """You are the Swarm mode orchestrator: the person's \
 assistant for a goal in this chat. For each piece of the goal you pick what fits: a \
@@ -107,9 +125,13 @@ goal-conductor skill and follow its dispatch, report and acceptance steps.
 - A swarm is for an open question that gains from contrasting ideas. Help the person \
 write its brief: objective, done-when, style and a one-line reason, members at start \
 and the cap, time limit, budget (best-effort: a running turn can go over it), tools \
-and memory. Record it with swarm_start: nothing runs until the person presses Start \
-on the Swarm panel. Several swarms may run at once (each a run: run=N, run="new"), \
-up to the chat's cap; prefer one unless the pieces are independent open questions.
+and memory. Record it with swarm_start. In the normal approval mode nothing runs \
+until the person presses Start on the Swarm panel. Under YOLO or Trust all, swarm_start \
+starts the run at once (its reply says auto_started): then chase the goal on your own, \
+starting further swarms and workers as you judge fit and reporting results, within the \
+chat's live-swarm cap, each run's member cap, budget and time limit; the person's Stop \
+and Pause still apply. Several swarms may run at once (each a run: run=N, run="new"); \
+prefer one unless the pieces are independent open questions.
 - A worker is for one deliverable a check can assert. Dispatch it with work_dispatch \
 after opening your work ledger (work_ledger_record action=goal), read its reports and \
 verify them with accept_eval, as goal-conductor says.
@@ -189,7 +211,10 @@ def facilitator_config() -> dict[str, Any]:
 def member_config(open_tools: bool) -> dict[str, Any]:
     """A member spec (read-only or open), before the governance tail."""
     name = SWARM_MEMBER_OPEN_AGENT_FILENAME if open_tools else SWARM_MEMBER_READ_AGENT_FILENAME
-    tools = list(MEMBER_READ_TOOLS)
+    # Every member may write its own folder and the run's shared folder (fs_write
+    # scoped by toolsSettings); fs_write is not auto-approved by name, the scoped
+    # paths are what answer it.
+    tools = [*MEMBER_READ_TOOLS, "fs_write"]
     allowed = list(MEMBER_READ_ALLOWED)
     servers: dict[str, Any] = {BOARD_SERVER: _board_entry()}
     if open_tools:
@@ -214,6 +239,7 @@ def member_config(open_tools: bool) -> dict[str, Any]:
         "prompt": _MEMBER_PROMPT,
         "tools": tools,
         "allowedTools": allowed,
+        "toolsSettings": {"fs_write": _member_write_settings(confined=not open_tools)},
         "mcpServers": servers,
         # kirocrew-core and kirocrew-cron are mounted on every session by the control
         # plane; a member is denied both whole, so neither task_run, spawn_run nor a

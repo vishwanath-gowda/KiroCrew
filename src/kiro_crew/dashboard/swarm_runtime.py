@@ -707,10 +707,59 @@ class SwarmRuntime:
         )
         self.dispatch_refusals.pop((root, sid), None)
         audit(root, "dispatched", "ok", f"{sid} -> {key} by swarm dispatcher")
+        mine, _shared = await self._member_files(root, sid)
+        if mine:
+            await self._set_member_cwd(key, mine)
         rec = swarm_hold.record(root)
         if rec and rec.get("reasons"):
             await asyncio.to_thread(swarm_hold.set_members, root, [key])
         await self._seed(root, sid)
+
+    async def _member_files(self, root: str, sid: str) -> tuple[str, str]:
+        """``(own folder, shared folder)`` of *sid* in run *root*, made if needed."""
+        from kiro_crew import swarm_files
+
+        start = sb.start_event(await self.events(root)) or {}
+        files = start.get("files")
+        if not isinstance(files, str) or not files:
+            return "", ""
+        try:
+            mine, shared = await asyncio.to_thread(swarm_files.ensure_member, files, sid)
+        except (OSError, ValueError):
+            logger.warning("swarm: folders for %s in %s not made", sid, root, exc_info=True)
+            return "", ""
+        return str(mine), str(shared)
+
+    async def _set_member_cwd(self, key: str, path: str) -> None:
+        """Start member *key*'s chat in its own folder (its project directory)."""
+        from kiro_crew.dashboard.session_directive_apply_slot import _set_project
+
+        slot = self.state.get_slot(key)
+        if slot is None:
+            return
+        try:
+            said = await _set_project(self.state, slot, {"project": path})
+        except Exception:
+            logger.warning("swarm: %s not moved to %s", key, path, exc_info=True)
+            return
+        if said.startswith("Error"):
+            logger.warning("swarm: %s not moved to %s: %s", key, path, said)
+
+    async def rename_member_chat(self, root: str, key: str, name: str) -> None:
+        """Title member *key*'s chat with the name it chose."""
+        from kiro_crew.dashboard.chat_title_explicit import apply_manual_title
+
+        slot = self.state.get_slot(key)
+        if slot is None:
+            return
+        run = sb.run_of(root)
+        title = f"{name} · swarm {sb.chat_of(root)[-6:]}" + (f" run {run}" if run > 1 else "")
+        try:
+            await apply_manual_title(
+                self.state, slot, title, route="swarm.name", caller="swarm", origin="agent"
+            )
+        except Exception:
+            logger.debug("swarm: title of %s not set", key, exc_info=True)
 
     async def _seed_one(self, root: str, sid: str) -> None:
         try:
@@ -733,7 +782,14 @@ class SwarmRuntime:
                 int(row.get("verification") or 1),
             )
         else:
-            text = sb.member_prompt(brief, sid)
+            mine, shared = await self._member_files(root, sid)
+            text = sb.member_prompt(
+                brief,
+                sid,
+                scratch=mine,
+                shared=shared,
+                read_only=brief.get("tools") != sb.TOOLS_OPEN,
+            )
         async with self.lock(root):
             moved = await self.call(
                 root, sb.transition, sid, sb.SLOT_SEEDING, expect=[sb.SLOT_DISPATCHED]

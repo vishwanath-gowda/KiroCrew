@@ -82,6 +82,13 @@ class _Runtime(srt.SwarmRuntime):
         self.delivered: list[tuple[str, str]] = []
         self.closed: list[str] = []
         self.stopped: list[str] = []
+        self.cwd: dict[str, str] = {}
+
+    async def _set_member_cwd(self, key: str, path: str) -> None:
+        self.cwd[key] = path
+
+    async def rename_member_chat(self, root: str, key: str, name: str) -> None:
+        pass
 
     async def _deliver(self, root: str, key: str, text: str, *, seed: bool = False) -> bool:
         self.delivered.append((key, text))
@@ -1160,3 +1167,23 @@ def test_turns_kiro_crew_starts_count_at_once_and_can_reach_the_budget(
     _run(rt._turn_started(ROOT, keys[1]))
     assert sb.run_state(_events()) == sb.STATE_BUDGET
     _run(rt._turn_started(ROOT, ROOT))  # the facilitator's own turns are not members
+
+
+def test_each_member_starts_in_its_own_folder_and_is_told_both_paths(
+    env: dict[str, Any],
+) -> None:
+    rt = env["rt"]
+    files = env["home"] / "ws" / "swarm-runs" / ROOT / "run-1"
+    b = sb.parse_brief({"objective": "o", "done_when": "d", "members_at_start": 2})
+    sb.record_brief(ROOT, b)
+    sb.start(ROOT, allowance=1.0, now=env["clock"][0], files=str(files))
+    rt.track(ROOT)
+    _run(_settle_dispatch(rt))
+    rows = sb.slots_of(_events())
+    for sid in ("m1", "m2"):
+        key = rows[sid]["session"]
+        mine = files / "members" / sid
+        assert mine.is_dir() and rt.cwd[key] == str(mine)
+        seed = next(t for k, t in rt.delivered if k == key)
+        assert str(mine) in seed and str(files / "shared") in seed
+    assert (files / "shared").is_dir()

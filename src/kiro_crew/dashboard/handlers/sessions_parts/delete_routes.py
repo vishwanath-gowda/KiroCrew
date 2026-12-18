@@ -206,8 +206,16 @@ async def _delete_claimed_session(
         try:
             from kiro_crew import swarm_board, swarm_hold
 
+            from kiro_crew import swarm_files
+
             for _swarm_key in {key, *_history_delete_candidate_keys(key)}:
                 _run_keys = await asyncio.to_thread(swarm_board.board_keys, _swarm_key)
+                # The runs' folders go with the chat too, before the boards naming them.
+                await asyncio.to_thread(
+                    swarm_files.delete_chat_files,
+                    _swarm_key,
+                    await asyncio.to_thread(swarm_board.files_roots, _swarm_key),
+                )
                 if await asyncio.to_thread(swarm_board.delete_board, _swarm_key):
                     for _run_key in {_swarm_key, *_run_keys}:
                         await asyncio.to_thread(swarm_hold.drop, _run_key)

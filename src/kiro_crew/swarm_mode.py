@@ -128,6 +128,26 @@ def stamp_member_rows(
             row[MEMBER_ROOT_FIELD] = creator
 
 
+def autostart_posture(state: Any, slot: Any) -> str:
+    """``"yolo"`` or ``"trust"`` when the Swarm mode chat *slot* runs under YOLO or
+    Trust all, else ``""``.
+
+    Under either, the facilitator's ``swarm_start`` starts the run at once; in the
+    normal approval mode the person's Start press does. YOLO is the process-wide
+    grant as it reaches this chat (``is_yolo_active`` and ``yolo_reaches``); Trust
+    all is the chat's own "trust this session" grant (``slot._trust``), the same two
+    a tool approval reads. A scoped grant (``_trust_scope``) does not count.
+    """
+    if slot is None:
+        return ""
+    try:
+        if state.is_yolo_active() and state.yolo_reaches(slot):
+            return "yolo"
+    except Exception:
+        pass
+    return "trust" if getattr(slot, "_trust", False) is True else ""
+
+
 def swarm_member_keys(root: str, home: Any = None) -> list[str]:
     """The member and checker session keys of every run on *root*'s chat (5.3)."""
     from kiro_crew import swarm_board

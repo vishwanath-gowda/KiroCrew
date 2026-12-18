@@ -158,9 +158,21 @@ _TOOLS: list[dict[str, Any]] = [
         "name": "swarm_read",
         "description": (
             "Read the swarm board and what changed for you since your last read. The "
-            "first call joins you to the swarm."
+            "first call joins you to the swarm and must carry name: the name you chose, "
+            "which the others see. Names are 2-20 characters (lower-case letters, digits, "
+            "single dashes, a letter first), unique in the run; a refused name asks again."
         ),
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "maxLength": 20,
+                    "description": "Your chosen name; needed on the first call only.",
+                }
+            },
+            "additionalProperties": False,
+        },
     },
     {
         "name": "swarm_post",
