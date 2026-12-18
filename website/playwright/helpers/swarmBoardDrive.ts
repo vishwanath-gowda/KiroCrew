@@ -211,6 +211,8 @@ export async function writeRunFiles(page: Page, rootKey: string, files: Record<s
   if (!listing?.root) throw new Error(`no run folders for ${rootKey}`)
   for (const [rel, text] of Object.entries(files)) {
     const target = join(listing.root, rel)
+    // A key ending in '/' is an empty folder.
+    if (rel.endsWith('/')) { mkdirSync(target, { recursive: true }); continue }
     mkdirSync(dirname(target), { recursive: true })
     writeFileSync(target, text)
   }

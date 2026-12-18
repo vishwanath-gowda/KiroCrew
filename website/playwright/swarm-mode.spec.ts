@@ -264,6 +264,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await writeRunFiles(page, root, {
       'shared/findings.md': '# Shared findings\n\nETag wins.\n',
       'members/m1/pad.txt': 'scratch note from ada',
+      'shared/drafts/': '',
     })
     await tab(page, 'files')
     const shared = page.getByTestId('swarm-files-shared')
@@ -276,8 +277,9 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(page.getByTestId('swarm-file-members/m1/pad.txt')).toBeVisible(STATE_WAIT)
     await page.getByTestId('swarm-file-members/m1/pad.txt').click()
     await expect(page.getByTestId('swarm-file-text')).toHaveText('scratch note from ada')
-    await page.getByTestId('swarm-files-member-m2-toggle').click()
-    await expect(page.getByTestId('swarm-files-member-m2-empty')).toBeVisible()
+    // An empty folder says so.
+    await page.getByTestId('swarm-file-shared/drafts').click()
+    await expect(page.getByTestId('swarm-files-shared')).toContainText('Empty folder')
     await page.screenshot({ path: process.env.SWARM_E2E_SCREENSHOT || 'test-results/swarm-files-tab.png' })
     await tab(page, 'agents')
     // Fix 1: the members are the panel's to list; the session list leaves them out
