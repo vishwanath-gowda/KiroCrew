@@ -129,12 +129,29 @@ function memberRow(page: Page, slot: string): Locator {
   return page.getByTestId(`swarm-member-${slot}`)
 }
 
-/** Every listed member row reads `closed` and has no Open button. */
+type PanelTab = 'status' | 'agents' | 'activity' | 'board' | 'runs'
+
+/** Open one of the Swarm panel's tabs. */
+async function tab(page: Page, name: PanelTab) {
+  const t = page.getByTestId(`swarm-tab-${name}`)
+  await t.click()
+  await expect(t).toHaveAttribute('aria-selected', 'true')
+}
+
+/** Every listed member row reads `closed`, has no Open button and offers Read. */
 async function expectMembersClosed(page: Page, slots: string[]) {
+  await tab(page, 'agents')
   for (const s of slots) {
     await expect(memberRow(page, s)).toContainText('closed', STATE_WAIT)
     await expect(page.getByTestId(`swarm-open-${s}`)).toHaveCount(0)
+    await expect(page.getByTestId(`swarm-reopen-${s}`)).toBeVisible()
   }
+  await tab(page, 'status')
+}
+
+/** The session list's row for *key* (the sidebar marks each row with its key). */
+function sidebarRow(page: Page, key: string): Locator {
+  return page.locator(`[data-slot-key="${key}"]`)
 }
 
 test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
@@ -226,12 +243,20 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(page.getByTestId('swarm-stop')).toBeVisible()
     await expect(page.getByTestId('swarm-raise')).toBeVisible()
     await expect(page.getByTestId('swarm-raise-input')).toBeVisible()
+    await tab(page, 'agents')
+    await expect(page.getByTestId('swarm-member-facilitator')).toBeVisible()
     for (const s of ['m1', 'm2', 'm3']) await expect(memberRow(page, s)).toBeVisible()
 
     // 6. Members join and post; threads, findings and proposals appear.
     const keys = await joinWhenDispatched(page, root, ['m1', 'm2', 'm3'])
     for (const s of ['m1', 'm2', 'm3']) await expect(memberRow(page, s)).toContainText('joined', STATE_WAIT)
     for (const s of ['m1', 'm2', 'm3']) await expect(page.getByTestId(`swarm-open-${s}`)).toBeVisible()
+    for (const s of ['m1', 'm2', 'm3']) await expect(page.getByTestId(`swarm-agent-spend-${s}`)).toBeVisible()
+    // Fix 1: the members are the panel's to list; the session list leaves them out
+    // while their Swarm mode chat is listed, as it does a Conductor mode worker.
+    await expect(sidebarRow(page, root).first()).toBeVisible()
+    for (const s of ['m1', 'm2', 'm3']) await expect(sidebarRow(page, keys[s])).toHaveCount(0)
+    await expect(page.getByText(/swarm \S+ m\d attempt \d/)).toHaveCount(0)
     await memberPost(keys.m1, { kind: 'post', thread: 'plan', title: 'How do we split this?', text: 'I will measure ETag revalidation.' })
     await memberPost(keys.m2, { kind: 'post', thread: 'plan', text: 'Taking the in-memory TTL cache.' })
     await memberPost(keys.m1, { kind: 'finding', finding: 'etag-hit-rate', text: 'ETag revalidation answers 304 on 92% of polls.', sources: ['trace: 10 min, 600 polls'] })
@@ -240,9 +265,33 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await memberPost(keys.m2, { kind: 'challenge', proposal: 'p1', text: 'Does the 92% hold with 20 open tabs?' })
     await memberPost(keys.m3, { kind: 'ask', text: 'Should the answer cover the mobile app?' })
 
+    // Agents: each member's last board write.
+    await expect(page.getByTestId('swarm-agent-last-m1')).toContainText('propose', STATE_WAIT)
+    await expect(page.getByTestId('swarm-agent-last-m3')).toContainText('ask')
+
+    // Fix 2: Activity lists the queues between the agents; each opens in order and
+    // the person posts into it.
+    await tab(page, 'activity')
     const threads = page.getByTestId('swarm-threads')
     await expect(threads).toContainText('How do we split this?', STATE_WAIT)
     await expect(threads).toContainText('Taking the in-memory TTL cache.')
+    await page.getByTestId('swarm-queue-toggle-t-plan').click()
+    const planPosts = page.getByTestId('swarm-queue-posts-t-plan')
+    await expect(planPosts).toContainText(/m1: I will measure ETag revalidation\.[\s\S]*m2: Taking the in-memory TTL cache\./)
+    await page.getByTestId('swarm-queue-input-t-plan').fill('Please also measure the 20-tab case.')
+    await page.getByTestId('swarm-queue-send-t-plan').click()
+    await expect(page.getByTestId('swarm-queue-sent-t-plan')).toBeVisible(STATE_WAIT)
+    await expect(planPosts).toContainText(/you: Please also measure the 20-tab case\./, STATE_WAIT)
+    await page.getByTestId('swarm-queue-toggle-notes').click()
+    await expect(page.getByTestId('swarm-queue-posts-notes')).toContainText('Should the answer cover the mobile app?')
+    await page.getByTestId('swarm-queue-input-notes').fill('Web only.')
+    await page.getByTestId('swarm-queue-send-notes').click()
+    await expect(page.getByTestId('swarm-queue-posts-notes')).toContainText(/you Note: Web only\./, STATE_WAIT)
+    await page.getByTestId('swarm-new-thread-input').fill('Everyone: keep cost in the answer')
+    await page.getByTestId('swarm-new-thread-send').click()
+    await expect(page.getByTestId('swarm-queue-t-everyone-keep-cost-in-the')).toContainText('Everyone: keep cost in the answer', STATE_WAIT)
+
+    await tab(page, 'board')
     const findings = page.getByTestId('swarm-findings')
     await expect(findings).toContainText('etag-hit-rate')
     await expect(findings).toContainText('v1')
@@ -252,9 +301,9 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(p1).toContainText('Use ETag revalidation')
     await expect(p1).toContainText('etag-hit-rate v1')
     await expect(p1).toContainText(/challenged: m2/)
-    await expect(page.getByTestId('swarm-asks')).toContainText('Should the answer cover the mobile app?')
 
     // 9. Pause holds the run for the person; Resume lets it go.
+    await tab(page, 'status')
     await page.getByTestId('swarm-pause').click()
     await expect(page.getByTestId('swarm-resume')).toBeVisible(STATE_WAIT)
     await expect(page.getByTestId('swarm-status')).toContainText(/Held\s*person/)
@@ -263,6 +312,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(page.getByTestId('swarm-status')).not.toContainText('Held')
 
     // 10. A new finding version, an answering proposal and endorsements: accepted.
+    await tab(page, 'board')
     await memberPost(keys.m1, { kind: 'finding', finding: 'etag-hit-rate', text: 'Re-ran with 20 tabs: 89% 304s.', sources: ['trace: 20 tabs'] })
     await expect(findings).toContainText('v2', STATE_WAIT)
     await expect(findings).toContainText('Re-ran with 20 tabs')
@@ -273,10 +323,42 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
 
     await expectState(page, 'accepted')
     await expect(page.getByTestId('swarm-outcome')).toContainText(/accepted: .*p2/)
+    // Fix 5: the accepted proposal is shown, first and marked as the one that ended the run.
     await expect(page.getByTestId('swarm-proposal-p2')).toContainText(/endorsed: .*m2/)
+    await expect(page.getByTestId('swarm-proposal-p2')).toContainText('ended the run')
+    await expect(page.getByTestId('swarm-proposals').locator('[data-testid^="swarm-proposal-p"]').first()).toHaveAttribute('data-testid', 'swarm-proposal-p2')
+    await tab(page, 'status')
+    await expect(page.getByTestId('swarm-accepted-proposal')).toContainText('Use ETag revalidation (89-92% 304s')
     await expect(page.getByTestId('swarm-pause')).toHaveCount(0)
     await expect(page.getByTestId('swarm-stop')).toHaveCount(0)
+    // Fix 4: the ended run's spend is settled and shown.
+    await expect(page.getByTestId('swarm-spend-final')).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByTestId('swarm-spend')).toHaveText(/^[\d.]+ \/ 40/)
     await expectMembersClosed(page, ['m1', 'm2', 'm3'])
+
+    // Fix 3: the same chat takes the next objective: a new brief opens run 2, and
+    // run 1 stays viewable under Runs.
+    await expect(page.getByTestId('swarm-next-run-hint')).toBeVisible()
+    await recordBrief(page, root, { objective: 'Second run: which cache eviction policy?', members_at_start: 2, member_cap: 2 })
+    await expect(page.getByTestId('swarm-run-label')).toHaveText('Run 2')
+    await page.getByTestId('swarm-start').click()
+    await expectState(page, 'running')
+    await tab(page, 'agents')
+    for (const s of ['m1', 'm2']) await expect(memberRow(page, s)).toBeVisible()
+    await expect(memberRow(page, 'm3')).toHaveCount(0)
+    await tab(page, 'runs')
+    await expect(page.getByTestId('swarm-run-1')).toContainText('accepted')
+    await expect(page.getByTestId('swarm-run-2')).toContainText('Second run')
+    await page.getByTestId('swarm-run-view-1').click()
+    await expect(page.getByTestId('swarm-viewing-old')).toBeVisible()
+    await expectState(page, 'accepted')
+    await expect(page.getByTestId('swarm-accepted-proposal')).toContainText('Use ETag revalidation')
+    await expect(page.getByTestId('swarm-spend-final')).toBeVisible()
+    await expect(page.getByTestId('swarm-stop')).toHaveCount(0)
+    await page.getByTestId('swarm-back-to-current').click()
+    await expectState(page, 'running')
+    await page.getByTestId('swarm-stop').click()
+    await expectState(page, 'stopped')
   })
 
   test('Start refuses a budget too small for one member turn; a raise resumes a budget-held run', async () => {
@@ -334,19 +416,24 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(add).toBeVisible()
     await expect(page.getByTestId('swarm-member-count')).toHaveText(/^2 \/ 3$/)
     await add.click()
-    await expect(memberRow(page, 'm3')).toBeVisible(STATE_WAIT)
-    await expect(page.getByTestId('swarm-member-count')).toHaveText(/^3 \/ 3$/)
+    await expect(page.getByTestId('swarm-member-count')).toHaveText(/^3 \/ 3$/, STATE_WAIT)
     await expect(add).toHaveCount(0)
+    await tab(page, 'agents')
+    await expect(memberRow(page, 'm3')).toBeVisible(STATE_WAIT)
+    await tab(page, 'status')
 
     await memberPost(keys.m1, { kind: 'propose', text: 'Summary: a 20-per-300 s create limit and the session-control switch.', cites: { 'rate-limit': 1, 'session-control-gate': 1 } })
     await memberPost(keys.m2, { kind: 'endorse', proposal: 'p1' })
 
     // The passing proposal is re-checked before the run ends.
     await expectState(page, 'verifying')
+    await tab(page, 'board')
     await expect(page.getByTestId('swarm-proposal-p1')).toContainText('verifying')
+    await tab(page, 'agents')
+    await expect(page.getByTestId('swarm-member-c1')).toBeVisible()
+    await tab(page, 'status')
     const checks = page.getByTestId('swarm-checks')
     await expect(checks).toContainText(/Checking p1 \(c\d\)/)
-    await expect(page.getByTestId('swarm-member-c1')).toBeVisible()
 
     const checker = await postAsOpenChecker(page, root, { kind: 'check', result: 'pass', text: 'both cited lines say what the findings claim' })
 
@@ -363,8 +450,10 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await recordBrief(page, root, { members_at_start: 2, member_cap: 2 })
     await page.getByTestId('swarm-start').click()
     await expectState(page, 'running')
+    await tab(page, 'agents')
     await expect(memberRow(page, 'm1')).toBeVisible()
     await expect(memberRow(page, 'm2')).toBeVisible()
+    await tab(page, 'status')
 
     await page.getByTestId('swarm-stop').click()
     await expectState(page, 'stopped')
