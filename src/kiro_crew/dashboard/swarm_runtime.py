@@ -234,6 +234,8 @@ class SwarmRuntime:
         self._wake_pending: dict[str, list[tuple[str, bool]]] = {}
         self._wake_sent: dict[str, list[float]] = {}
         self._draining: dict[str, float] = {}
+        #: Ended roots whose members are already closed, waiting for the final settle.
+        self._ended: set[str] = set()
         self.dispatch_refusals: dict[tuple[str, str], str] = {}
 
     # ── lifecycle ──────────────────────────────────────────────────────────
@@ -1331,7 +1333,16 @@ class SwarmRuntime:
         return True
 
     async def _end_cleanup(self, root: str, events: list[dict[str, Any]]) -> bool:
-        """End an ended run's members; ``True`` once its final spend is on the board."""
+        """End an ended run's members; ``True`` once its final spend is on the board.
+
+        The members are ended once; a later call only waits for the final settle.
+        """
+        if root in self._ended:
+            if not await self._final_spend(root, events):
+                return False
+            self._ended.discard(root)
+            self.budgets.pop(root, None)
+            return True
         rec = await asyncio.to_thread(swarm_hold.drop, root)
         if rec and (rec.get("owed") or rec.get("pending")):
             await self.call(
@@ -1359,11 +1370,24 @@ class SwarmRuntime:
         for k in [k for k, r in self.index.items() if r == root]:
             self.index.pop(k, None)
         if not await self._final_spend(root, events):
+            self._ended.add(root)
             return False
         self.budgets.pop(root, None)
         return True
 
-    async def _final_spend(self, root: str, events: list[dict[str, Any]]) -> bool:
+    async def settle_ended(self, root: str) -> None:
+        """Write an ended run's final spend now, before the chat's next run opens."""
+        if root not in self._ended:
+            return
+        events = await self.events(root)
+        if sb.run_state(events) in sb.TERMINAL_STATES:
+            await self._final_spend(root, events, now_ok=True)
+        self._ended.discard(root)
+        self.budgets.pop(root, None)
+
+    async def _final_spend(
+        self, root: str, events: list[dict[str, Any]], *, now_ok: bool = False
+    ) -> bool:
         """Settle an ended run from the usage log once and record it (``spend``, final).
 
         The in-memory ledger ends with the run, so the board keeps the settled
@@ -1382,7 +1406,9 @@ class SwarmRuntime:
             for r in sb.slots_of(events).values()
             if r["session"]
         )
-        if waited < FINAL_SETTLE_DELAY_SECS or (running and waited < FINAL_SETTLE_GRACE_SECS):
+        if not now_ok and (
+            waited < FINAL_SETTLE_DELAY_SECS or (running and waited < FINAL_SETTLE_GRACE_SECS)
+        ):
             return False
         self.budgets.setdefault(root, _Budget(sb.brief_of(events) or {}))
         await self._settle(root, events, force=True, until=ended_at + FINAL_SETTLE_GRACE_SECS)
@@ -1442,6 +1468,7 @@ class SwarmRuntime:
                 )
             await asyncio.to_thread(swarm_hold.drop, root)
         self._roots.clear()
+        self._ended.clear()
         self.budgets.clear()
         self.index.clear()
         self._wake_pending.clear()

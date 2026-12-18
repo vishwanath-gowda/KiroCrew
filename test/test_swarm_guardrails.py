@@ -1058,3 +1058,24 @@ def test_ended_run_settles_its_final_spend_once_after_the_delay(
     }
     assert ROOT not in rt._roots and ROOT not in rt.budgets
     assert sb.board_view(_events(), env["clock"][0])["spend"]["settled"] == 1.75
+
+
+def test_ended_run_cleans_up_once_and_a_new_brief_settles_it_first(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.dashboard.handlers import usage_spend
+
+    monkeypatch.setattr(usage_spend, "slot_turn_usage", lambda key, days: [])
+    _start(env, members_at_start=2)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    _run(rt.finish(ROOT, sb.STATE_STOPPED, "person", who=sb.PERSON))
+    drained = len(rt.stopped)
+    _run(rt.tick_root(ROOT))
+    _run(rt.tick_root(ROOT))
+    assert len(rt.stopped) == drained  # waiting for the settle does not end members again
+    _run(rt.settle_ended(ROOT))
+    assert [e for e in _events() if e["kind"] == "spend" and e.get("final")]
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "next", "done_when": "d"}))
+    assert sb.run_numbers(ROOT) == [1, 2]
+    assert any(e.get("final") for e in sb.read_events(ROOT, None, 1) if e["kind"] == "spend")

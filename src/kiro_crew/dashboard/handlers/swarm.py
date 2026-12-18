@@ -198,6 +198,7 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
     try:
         if op == "start":
             brief = sb.parse_brief(body)
+            await rt.settle_ended(root)
             await rt.call(root, sb.record_brief, brief)
             rt.track(root)
             audit(root, "brief", "ok", f"style={brief.style}")
