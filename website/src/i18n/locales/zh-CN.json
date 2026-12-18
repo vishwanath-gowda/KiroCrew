@@ -8517,7 +8517,9 @@
       "preview_cut": "预览在 {{size}} 处截断;下载文件查看全部。",
       "binary_file": "不是文本或图片文件;下载后打开。",
       "files_none": "此运行还没有文件夹(尚未开始)。",
-      "files_truncated": "文件太多,列表已截断。"
+      "files_truncated": "文件太多,列表已截断。",
+      "default_model": "默认模型",
+      "model_label": "模型"
     }
   },
   "hooks": {

@@ -8839,7 +8839,9 @@
       "preview_cut": "Anteprima tagliata a {{size}}; scarica il file per vederlo tutto.",
       "binary_file": "Non è un file di testo o immagine; scaricalo per aprirlo.",
       "files_none": "Questa esecuzione non ha ancora cartelle (non è iniziata).",
-      "files_truncated": "L'elenco è stato tagliato; contiene troppi file."
+      "files_truncated": "L'elenco è stato tagliato; contiene troppi file.",
+      "default_model": "modello predefinito",
+      "model_label": "Modello"
     }
   },
   "hooks": {

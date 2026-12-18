@@ -46,6 +46,10 @@ def _events(home: Path) -> list[dict[str, Any]]:
         ({"servers": ["github"]}, "server_subset_unsupported"),
         ({"style": "roles"}, "invalid_value"),
         ({"tools": "everything"}, "invalid_value"),
+        ({"model": "bad model!"}, "invalid_value"),
+        ({"model": 5}, "invalid_value"),
+        ({"member_models": "model-a"}, "invalid_value"),
+        ({"member_models": ["auto"]}, "invalid_value"),
     ],
 )
 def test_brief_refusals(args: dict[str, Any], code: str) -> None:
@@ -66,6 +70,16 @@ def test_brief_defaults_and_text_say_best_effort() -> None:
     text = "\n".join(b.text_lines())
     assert "best-effort" in text and "Style: free: open design question" in text
     assert "10 sessions over the run" in text
+
+
+def test_brief_model_and_roster() -> None:
+    assert _brief().model == "" and _brief(model="auto").model == ""
+    b = _brief(model="model-a", member_models=["model-b", "model-a"])
+    assert b.models() == ["model-a", "model-b"]
+    assert [b.model_for(s) for s in ("m1", "m2", "m3")] == ["model-b", "model-a", "model-b"]
+    assert b.model_for("c1", "checker") == "model-a"
+    assert "Model: model-a; members in turn: model-b, model-a" in b.text_lines()
+    assert "Model: the gateway's default" in _brief().text_lines()
 
 
 # ── lifecycle ──────────────────────────────────────────────────────────────

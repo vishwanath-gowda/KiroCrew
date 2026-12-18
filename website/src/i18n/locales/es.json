@@ -8839,7 +8839,9 @@
       "preview_cut": "Vista previa cortada en {{size}}; descarga el archivo para verlo entero.",
       "binary_file": "No es un archivo de texto ni imagen; descárgalo para abrirlo.",
       "files_none": "Esta ejecución aún no tiene carpetas (no ha empezado).",
-      "files_truncated": "La lista se cortó; tiene demasiados archivos."
+      "files_truncated": "La lista se cortó; tiene demasiados archivos.",
+      "default_model": "modelo por defecto",
+      "model_label": "Modelo"
     }
   },
   "hooks": {

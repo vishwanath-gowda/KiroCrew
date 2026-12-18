@@ -8839,7 +8839,9 @@
       "preview_cut": "Prévia cortada em {{size}}; baixe o arquivo para ver tudo.",
       "binary_file": "Não é texto nem imagem; baixe para abrir.",
       "files_none": "Esta execução ainda não tem pastas (não começou).",
-      "files_truncated": "A lista foi cortada; tem arquivos demais."
+      "files_truncated": "A lista foi cortada; tem arquivos demais.",
+      "default_model": "modelo padrão",
+      "model_label": "Modelo"
     }
   },
   "hooks": {

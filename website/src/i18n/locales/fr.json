@@ -8839,7 +8839,9 @@
       "preview_cut": "Aperçu coupé à {{size}} ; téléchargez le fichier pour tout voir.",
       "binary_file": "Ni texte ni image ; téléchargez-le pour l'ouvrir.",
       "files_none": "Cette exécution n'a pas encore de dossiers (elle n'a pas démarré).",
-      "files_truncated": "La liste a été coupée ; elle contient trop de fichiers."
+      "files_truncated": "La liste a été coupée ; elle contient trop de fichiers.",
+      "default_model": "modèle par défaut",
+      "model_label": "Modèle"
     }
   },
   "hooks": {

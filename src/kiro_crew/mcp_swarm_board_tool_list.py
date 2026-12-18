@@ -56,6 +56,17 @@ _TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "run": _RUN_ARG,
                 "objective": {"type": "string", "description": "The open objective."},
+                "model": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "The run's model id (members, recruits and the checker); omit for the gateway default. Must be a model this login offers.",
+                },
+                "member_models": {
+                    "type": "array",
+                    "maxItems": 12,
+                    "items": {"type": "string", "maxLength": 128},
+                    "description": "Optional mixed roster: member N runs on entry (N-1) mod length.",
+                },
                 "done_when": {"type": "string", "description": "What done means."},
                 "style": {
                     "type": "string",

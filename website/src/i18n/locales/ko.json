@@ -8517,7 +8517,9 @@
       "preview_cut": "미리보기가 {{size}}에서 잘렸습니다. 전체는 파일을 다운로드하세요.",
       "binary_file": "텍스트나 이미지 파일이 아닙니다. 열려면 다운로드하세요.",
       "files_none": "이 실행에는 아직 폴더가 없습니다(시작 전).",
-      "files_truncated": "파일이 너무 많아 목록이 잘렸습니다."
+      "files_truncated": "파일이 너무 많아 목록이 잘렸습니다.",
+      "default_model": "기본 모델",
+      "model_label": "모델"
     }
   },
   "hooks": {

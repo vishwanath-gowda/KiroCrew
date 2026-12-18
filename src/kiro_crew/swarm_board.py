@@ -215,6 +215,21 @@ class Brief(BaseModel):
     check_limit_min: int = DEFAULT_CHECK_LIMIT_MIN
     margin_floor: float = DEFAULT_MARGIN_FLOOR
     rate_floor: float = DEFAULT_RATE_FLOOR
+    #: The run's model ("" = the gateway's default model); members, recruits and the
+    #: research-mode checker run on it.
+    model: str = ""
+    #: An optional mixed roster: member mN runs on ``member_models[(N-1) % len]``.
+    member_models: tuple[str, ...] = ()
+
+    def model_for(self, slot: str, role: str = "member") -> str:
+        """The model slot *slot* runs on: its roster entry, else the run's model."""
+        if role == "member" and self.member_models and slot[1:].isdigit():
+            return self.member_models[(int(slot[1:]) - 1) % len(self.member_models)]
+        return self.model
+
+    def models(self) -> list[str]:
+        """Every model this brief names, for the login check."""
+        return list(dict.fromkeys(m for m in (self.model, *self.member_models) if m))
 
     def as_dict(self) -> dict[str, Any]:
         """The brief as the JSON object a ``brief`` event carries."""
@@ -237,6 +252,9 @@ class Brief(BaseModel):
             f"Budget: {budget}",
             f"Tools: {self.tools}",
             f"Memory: {self.memory}",
+            "Model: "
+            + (self.model or "the gateway's default")
+            + (f"; members in turn: {', '.join(self.member_models)}" if self.member_models else ""),
         ]
         if self.tools == TOOLS_OPEN:
             lines.append(
@@ -352,7 +370,36 @@ def parse_brief(args: dict[str, Any]) -> Brief:
         or DEFAULT_MARGIN_FLOOR,
         rate_floor=_num(args.get("rate_floor"), "rate_floor", DEFAULT_RATE_FLOOR, 0.0)
         or DEFAULT_RATE_FLOOR,
+        model=_model_id(args.get("model"), "model"),
+        member_models=_model_list(args.get("member_models")),
     )
+
+
+#: A model id's shape: what the model pickers and kiro-cli ids use.
+_MODEL_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,127}$")
+
+
+def _model_id(value: Any, field: str) -> str:
+    """A model id, ``""`` for none (``auto`` reads as none). Shape only: the login
+    check (``swarm`` handlers) refuses one this login does not offer."""
+    if value is None or value == "" or value == "auto":
+        return ""
+    if not isinstance(value, str) or not _MODEL_RE.match(value):
+        raise SwarmError("invalid_value", f"{field} must be a model id, e.g. claude-opus-5.5")
+    return value
+
+
+def _model_list(value: Any) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or len(value) > MAX_MEMBER_CAP:
+        raise SwarmError(
+            "invalid_value", f"member_models must be a list of up to {MAX_MEMBER_CAP} model ids"
+        )
+    out = tuple(_model_id(v, "member_models[]") for v in value)
+    if any(not m for m in out):
+        raise SwarmError("invalid_value", "member_models entries must be model ids, not auto")
+    return out
 
 
 # ── storage ───────────────────────────────────────────────────────────────
@@ -689,6 +736,7 @@ def slots_of(events: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 "state": SLOT_PLANNED,
                 "attempt": "",
                 "attempts": 0,
+                "model": "",
                 "session": "",
                 "replaced": False,
                 "reason": "",
@@ -703,6 +751,8 @@ def slots_of(events: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             row["attempt"] = ev.get("attempt", "")
             row["attempts"] += 1
             row["title"] = ev.get("title", "")
+            if "model" in ev:
+                row["model"] = ev.get("model") or ""
         if to == SLOT_DISPATCHED:
             row["session"] = ev.get("session", "")
         if to == SLOT_JOINED:

@@ -163,6 +163,8 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld }: {
         {b.state !== 'proposed' && b.state !== '' && (
           <dl className="grid grid-cols-2 gap-x-2 text-[12px]" data-testid="swarm-status">
             <dt className="text-muted">{i18nT('components.swarmMode.time_left')}</dt><dd data-testid="swarm-time-left">{fmtSecs(b.seconds_left)}</dd>
+            <dt className="text-muted">{i18nT('components.swarmMode.model_label')}</dt>
+            <dd className="font-mono text-[11px]" data-testid="swarm-model">{b.brief?.model || i18nT('components.swarmMode.default_model')}{(b.brief?.member_models?.length ?? 0) > 0 ? ` (${b.brief!.member_models!.join(', ')})` : ''}</dd>
             <dt className="text-muted">{i18nT('components.swarmMode.members')}</dt><dd data-testid="swarm-member-count">{b.members_planned ?? 0} / {b.member_cap ?? '-'}</dd>
             <dt className="text-muted">{i18nT('components.swarmMode.spend')}</dt>
             <dd data-testid="swarm-spend">
@@ -248,6 +250,7 @@ function AgentRow({ row, spend, running, onOpen, onReopen }: {
       </span>
       <span className="min-w-0">
         <span className="text-muted">{row.state}{running ? `, ${i18nT('components.swarmMode.running_now')}` : ''}{row.replaced ? ` (${i18nT('components.swarmMode.replacement')})` : ''}</span>
+        <span className="ml-2 font-mono text-[10px] text-muted" data-testid={`swarm-agent-model-${row.slot}`}>{row.model || i18nT('components.swarmMode.default_model')}</span>
         <span className="ml-2" data-testid={`swarm-agent-spend-${row.slot}`}>{i18nT('components.swarmMode.spend')} {n(spend)}</span>
         <span className="block text-[11px] text-muted truncate" data-testid={`swarm-agent-last-${row.slot}`}>
           {row.last_at ? `${i18nT('components.swarmMode.last_activity')}: ${row.last_kind} ${timeAgo(row.last_at)} (${row.writes ?? 0} ${i18nT('components.swarmMode.writes')})` : i18nT('components.swarmMode.no_activity')}

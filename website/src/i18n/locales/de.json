@@ -8678,7 +8678,9 @@
       "preview_cut": "Vorschau bei {{size}} abgeschnitten; lade die Datei für den ganzen Inhalt herunter.",
       "binary_file": "Keine Text- oder Bilddatei; lade sie herunter, um sie zu öffnen.",
       "files_none": "Dieser Lauf hat noch keine Ordner (er hat nicht begonnen).",
-      "files_truncated": "Die Liste wurde gekürzt; sie enthält zu viele Dateien."
+      "files_truncated": "Die Liste wurde gekürzt; sie enthält zu viele Dateien.",
+      "default_model": "Standardmodell",
+      "model_label": "Modell"
     }
   },
   "hooks": {

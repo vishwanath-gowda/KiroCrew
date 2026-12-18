@@ -55,6 +55,7 @@ and its limits only, never roles, a plan or workstreams.
 | budget_credits | the person's number. Say: "best-effort: a running turn can go over it". With no budget, members cannot bring in more members |
 | tools | `read-only` (read files and the web). `open` lets members write files and run commands under the person's approval rules; under Trust all or YOLO those run with no card. Only when the person asks |
 | memory | `none`. `chat` means members read this chat's memory store with every preference in it; say so |
+| model / member_models | omit both for the gateway's default model. `model` is the run's model: members, recruits and the research-mode checker run on it. `member_models` is an optional mixed roster: member N runs on entry (N-1) mod its length, and the checker stays on `model`. Name only models the person picked; one this login does not offer is refused (`model_unavailable`), so ask for another |
 
 **Picking the style.** Weigh what the answer has to be:
 

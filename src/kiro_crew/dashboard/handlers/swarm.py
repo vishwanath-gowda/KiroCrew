@@ -72,6 +72,35 @@ def _swarm_error(exc: sb.SwarmError) -> web.Response:
     return _refuse(exc.code, exc.message, status)
 
 
+async def _model_refusal(
+    request: web.Request, chat_slot: Any, brief: sb.Brief
+) -> web.Response | None:
+    """Refuse a brief naming a model this login does not offer (``model_unavailable``).
+
+    The same check a per-role model pin gets (``core_config_models._validate_role_model``):
+    the advertised models of the backend the members would run on, accepting when
+    nothing has been advertised yet (entitlement unknown), as that check does.
+    """
+    names = brief.models()
+    if not names:
+        return None
+    from kiro_crew.dashboard.handlers.core_config_models import _validate_role_model
+
+    state = request.app["state"]
+    backend, _ = swarm_runtime.resolved_backend(state, chat_slot)
+    for name in names:
+        try:
+            why = _validate_role_model(name, request, backend=backend or "", wire_folds=True)
+            if asyncio.iscoroutine(why):
+                why = await why
+        except Exception:
+            logger.debug("swarm: model check for %s failed", name, exc_info=True)
+            why = None
+        if why:
+            return _refuse("model_unavailable", f"model {name}: {why}", 400)
+    return None
+
+
 def _preview_refusal() -> web.Response | None:
     if not swarm_mode.preview_on():
         return _refuse("preview_off", "Swarm mode is a Feature Preview that is off", 404)
@@ -352,6 +381,10 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
         if op == "start":
             run = body.pop("run", None)
             brief = sb.parse_brief(body)
+            bad_model = await _model_refusal(request, slot, brief)
+            if bad_model is not None:
+                audit(root, "brief", "denied", "model_unavailable")
+                return bad_model
             written = await asyncio.to_thread(
                 sb.record_brief, root, brief, run=run, cap=max_live_runs()
             )
@@ -711,10 +744,14 @@ async def api_chat_swarm_start(request: web.Request) -> web.Response:
             if sb.run_state(events) != sb.STATE_PROPOSED:
                 raise sb.SwarmError("not_proposed", "no brief waits for Start")
             merged = {**(sb.brief_of(events) or {}), **body["brief"]}
+            edited = sb.parse_brief(merged)
+            bad_model = await _model_refusal(request, state.get_slot(sb.chat_of(root)), edited)
+            if bad_model is not None:
+                return bad_model
             await rt.call(
                 root,
                 sb.record_brief,
-                sb.parse_brief(merged),
+                edited,
                 run=sb.run_of(root),
                 cap=max_live_runs(),
             )

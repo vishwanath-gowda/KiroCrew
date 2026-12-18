@@ -413,3 +413,36 @@ def test_a_member_must_name_itself_before_anything_else(app: dict[str, Any]) -> 
         routes.api_swarm_member, _req(app["app"], "POST", "/m", {"op": "read", "name": "lin"})
     )
     assert status == 409 and body["code"] == "name_set"
+
+
+def test_a_brief_naming_a_model_the_login_lacks_is_refused(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.dashboard.handlers import core_config_models
+
+    seen: list[str] = []
+
+    def check(name: str, request: Any, provider: Any = None, **kw: Any) -> str | None:
+        seen.append(name)
+        return "not offered to this login" if name == "model-x" else None
+
+    monkeypatch.setattr(core_config_models, "_validate_role_model", check)
+    body = {"op": "start", "objective": "o", "done_when": "d"}
+    status, out = _call(
+        routes.api_swarm_facilitator,
+        _req(app["app"], "POST", "/api/swarm/facilitator", {**body, "model": "model-x"}),
+    )
+    assert status == 400 and out["code"] == "model_unavailable"
+    assert sb.brief_of(sb.read_events(ROOT)) is None
+    status, out = _call(
+        routes.api_swarm_facilitator,
+        _req(
+            app["app"],
+            "POST",
+            "/api/swarm/facilitator",
+            {**body, "model": "model-a", "member_models": ["model-b"]},
+        ),
+    )
+    assert status == 200
+    assert sb.brief_of(sb.read_events(ROOT))["model"] == "model-a"
+    assert seen == ["model-x", "model-a", "model-b"]

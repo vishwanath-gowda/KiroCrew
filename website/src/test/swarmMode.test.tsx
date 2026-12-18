@@ -291,3 +291,19 @@ describe('SwarmPanel Files tab', () => {
   })
 })
 
+
+describe('SwarmPanel model', () => {
+  it('shows the run model on Status and each member model on Agents', async () => {
+    renderPanel({
+      exists: true, state: 'running', brief: { ...BRIEF, model: 'model-a', member_models: ['model-b'] }, brief_lines: [], hold: { reasons: [], owed: 0 },
+      slots: [
+        { slot: 'm1', role: 'member', state: 'joined', session: 's1', attempts: 1, replaced: false, reason: '', interrupted: [], model: 'model-b' },
+        { slot: 'm2', role: 'member', state: 'joined', session: 's2', attempts: 1, replaced: false, reason: '', interrupted: [], model: '' },
+      ],
+    })
+    expect(await screen.findByTestId('swarm-model')).toHaveTextContent('model-a (model-b)')
+    fireEvent.click(screen.getByTestId('swarm-tab-agents'))
+    expect(screen.getByTestId('swarm-agent-model-m1')).toHaveTextContent('model-b')
+    expect(screen.getByTestId('swarm-agent-model-m2')).toHaveTextContent('default model')
+  })
+})

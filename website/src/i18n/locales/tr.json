@@ -8658,7 +8658,9 @@
       "preview_cut": "Önizleme {{size}} noktasında kesildi; tamamı için dosyayı indir.",
       "binary_file": "Metin ya da görsel değil; açmak için indir.",
       "files_none": "Bu çalıştırmanın henüz klasörü yok (başlamadı).",
-      "files_truncated": "Liste kesildi; çok fazla dosya var."
+      "files_truncated": "Liste kesildi; çok fazla dosya var.",
+      "default_model": "varsayılan model",
+      "model_label": "Model"
     }
   },
   "connectedComputers": {

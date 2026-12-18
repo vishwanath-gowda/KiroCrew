@@ -3975,7 +3975,9 @@
       "preview_cut": "Preview cut at {{size}}; download the file for all of it.",
       "binary_file": "Not a text or image file; download it to open it.",
       "files_none": "This run has no folders yet (it has not started).",
-      "files_truncated": "The listing was cut; it holds too many files."
+      "files_truncated": "The listing was cut; it holds too many files.",
+      "default_model": "default model",
+      "model_label": "Model"
     },
     "crewMode": {
       "chip_off": "Conductor mode",

@@ -632,6 +632,11 @@ class SwarmRuntime:
         brief = sb.brief_of(events) or {}
         row = sb.slots_of(events).get(sid) or {}
         attempt = uuid.uuid4().hex[:8]
+        # The run's model (or the member's roster entry); "" = the gateway default.
+        try:
+            model = sb.parse_brief(brief).model_for(sid, str(row.get("role") or sb.ROLE_MEMBER))
+        except sb.SwarmError:
+            model = ""
         run = sb.run_of(root)
         title = (
             f"swarm {sb.chat_of(root)[-6:]} {'' if run == 1 else f'run {run} '}{sid} "
@@ -647,6 +652,7 @@ class SwarmRuntime:
                 attempt=attempt,
                 title=title,
                 reason="",
+                model=model,
             )
         if claimed is None:
             return
@@ -672,6 +678,7 @@ class SwarmRuntime:
                 agent_kind="template",
                 backend=backend,
                 context_withheld=withheld,
+                model=model,
             )
         except sc.SessionControlError as exc:
             await self.call(

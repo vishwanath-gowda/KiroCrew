@@ -1187,3 +1187,41 @@ def test_each_member_starts_in_its_own_folder_and_is_told_both_paths(
         seed = next(t for k, t in rt.delivered if k == key)
         assert str(mine) in seed and str(files / "shared") in seed
     assert (files / "shared").is_dir()
+
+
+# ── the run's model (per run, per member) ─────────────────────────────────
+
+
+def test_a_member_spec_carries_the_runs_model(env: dict[str, Any]) -> None:
+    _start(env, members_at_start=2, model="model-a")
+    _run(_settle_dispatch(env["rt"]))
+    assert [c["model"] for c in env["created"]] == ["model-a", "model-a"]
+    assert {s["model"] for s in sb.slots_of(_events()).values()} == {"model-a"}
+
+
+def test_no_model_leaves_the_gateway_default(env: dict[str, Any]) -> None:
+    _start(env, members_at_start=2)
+    _run(_settle_dispatch(env["rt"]))
+    assert env["created"][0]["model"] == ""
+    assert sb.slots_of(_events())["m1"]["model"] == ""
+
+
+def test_a_mixed_roster_gives_members_their_models_in_turn(env: dict[str, Any]) -> None:
+    _start(env, members_at_start=3, model="model-a", member_models=["model-b", "model-c"])
+    _run(_settle_dispatch(env["rt"]))
+    by_slot = {s: r["model"] for s, r in sb.slots_of(_events()).items()}
+    assert by_slot == {"m1": "model-b", "m2": "model-c", "m3": "model-b"}
+
+
+def test_two_live_runs_with_different_models_stay_separate(env: dict[str, Any]) -> None:
+    rt = env["rt"]
+    _start(env, members_at_start=2, model="model-a")
+    k2 = _start_run2(env, members_at_start=2, model="model-b")
+    for key in (ROOT, k2):
+        for _ in range(4):
+            _run(rt.tick_root(key))
+    run1 = set(sb.member_sessions(sb.read_events(ROOT)))
+    run2 = set(sb.member_sessions(sb.read_events(k2)))
+    models = {c["key"]: c["model"] for c in env["created"]}
+    assert {models[k] for k in run1} == {"model-a"}
+    assert {models[k] for k in run2} == {"model-b"}

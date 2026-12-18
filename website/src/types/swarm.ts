@@ -16,6 +16,8 @@ export interface SwarmSlot {
   name?: string
   /** The member's own folder (its working directory). */
   folder?: string
+  /** The model its session runs on ("" = the gateway default). */
+  model?: string
   /** Its board writes: count, and the last one's time and kind. */
   writes?: number
   last_at?: number
@@ -48,6 +50,7 @@ export interface SwarmBrief {
   objective: string; done_when: string; style: 'free' | 'research'; style_reason: string
   members_at_start: number; member_cap: number; time_limit_min: number; budget_credits: number | null
   memory: string; tools: string; quiet_secs: number; max_checks: number; check_limit_min: number
+  model?: string; member_models?: string[]
 }
 export interface SwarmBoard {
   exists: boolean
