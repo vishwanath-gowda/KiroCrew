@@ -1,0 +1,44 @@
+{
+  "name": "kirocrew-swarm-member-open",
+  "bind": {
+    "type": "task",
+    "id": "kirocrew-swarm-member-open"
+  },
+  "command_chains": "each",
+  "commands": {
+    "mode": "deny",
+    "deny": [
+      "*Example-Prod-Profile*",
+      "*111122223333*",
+      "*ada credentials update*",
+      "*example_prod_write_tool*",
+      "cr",
+      "cr *",
+      "*[;&|] cr *",
+      "*[;&|]cr *",
+      "*raw write*",
+      "*raw delete*",
+      "*raw tags *set*",
+      "*raw comments*",
+      "*raw attachments*"
+    ]
+  },
+  "tools": {
+    "mode": "deny",
+    "deny": [
+      "*example_prod_write_tool*"
+    ]
+  },
+  "mcp": {
+    "mode": "deny",
+    "deny": [
+      "@slack/post_message",
+      "@slack/edit_message",
+      "@mail/email_send",
+      "@mail/email_draft",
+      "@docs/write_file",
+      "@code-review/CRRevisionCreator",
+      "@tickets/SimAddComment"
+    ]
+  }
+}
