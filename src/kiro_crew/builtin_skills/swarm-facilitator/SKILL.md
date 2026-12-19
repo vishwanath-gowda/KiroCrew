@@ -152,9 +152,10 @@ tools (no lessons, pinned memory or messaging), and its deny profile refuses the
 document-sharing, code-review and ticket MCP write tools and Kiro Crew's own tools that
 message, schedule or start another agent, so it cannot post either: Slack replies and
 mail checks are the person's own scheduled workers, outside this chat. It still runs
-commands, including the code-review CLI. The chat's daily credit ceiling
-(`agent.swarm_daily_credit_ceiling`) counts this chat's spend since 00:00 UTC plus the
-unspent budget of its live runs and a hold for each open worker; it refuses
+commands, including the code-review CLI. The daily credit ceiling
+(`agent.swarm_daily_credit_ceiling`) counts every Swarm mode chat on this gateway: their
+spend since 00:00 UTC, their workers', the unspent budget of every live run and a hold
+for each open work item; it refuses
 `swarm_start`, Start and `work_dispatch` that would pass it (`daily_ceiling`), and
 while it is set a run needs a budget (`budget_required`). It is best-effort: a turn
 already running can go over. Say so and wait for the person.
@@ -168,3 +169,58 @@ swarm_status for run 2 and report") and one schedule (`every`, `cron_expr`, `at`
 carries no script, command, other agent, Bot or channel; such fields are refused.
 `cron_list` shows your wakes and `cron_remove` drops one. Remove a wake when the
 goal it serves is done, and say in your report which wakes are left.
+
+## 7. A standing goal
+
+A short goal is enough: what to achieve, the rules it must keep, where things are,
+and when it is done (or "until I stop it"). You plan the runs and workers yourself;
+the person does not write a playbook.
+
+1. Record the goal once with `work_ledger_record action=goal`. From then on Kiro Crew
+   keeps Conductor mode's patrol on this chat: you are woken when a worker reports,
+   when any run ends, and on the patrol's timer.
+2. Add one cron wake for the goal (for example `every: 3600`, message "standing goal:
+   read swarm_status and work_ledger_read, then pick the next step"), so the goal goes
+   on while nothing is open.
+3. On every wake: read `swarm_status` (each live run) and `work_ledger_read`, read the
+   notes folder (section 8), decide the next swarm or worker, start it within the
+   caps, and write one line to `decisions.md` through a worker when you decide
+   something that should outlive this chat's context.
+4. Stop when the goal's done-when is met or the person says stop: send the final
+   report, then remove the goal's wakes with `cron_remove`.
+
+## 8. Operator notes
+
+Each Swarm mode chat keeps one folder beside its run folders, named on the panel's
+Status tab and in `swarm_status` as `operator_notes`
+(`<workspace>/swarm-runs/<chat>/notes/`):
+
+- `runs.json`: Kiro Crew keeps it. One row per run: name, state, objective, start
+  and end, outcome, the accepted proposal's text (`final`), settled spend, budget,
+  and the paths of its `run.json` and shared folder.
+- `decisions.md`, `requests.md`, `permissions.md`: you read them (`fs_read`); your
+  workers write them (dispatch a worker whose acceptance names the file and the line
+  to add). Decisions: one line each, date, what, why, who. Requests: one entry per ask
+  from a person, with an id and a status. Permissions: one entry per access gap,
+  deduplicated by account, resource and action.
+
+A Slack responder or report worker answers from this folder, so keep it current.
+
+## 9. Recipes
+
+**Daily report.** A cron wake at the report time (`cron_expr: "0 16 * * *"`,
+`timezone: "UTC"`) into this chat. On that wake, dispatch one worker whose
+acceptance is the posted report's link. Its brief: read `runs.json`,
+`decisions.md` and today's runs' finals; write the report (measured or proven numbers
+only, each with its source run); search the channel for today's report first and post
+only if none is there (search before post, so a retried wake posts nothing twice);
+report the link. The worker posts with the person's own Slack tool only if the person
+has given it one; a `kirocrew-swarm-worker` cannot post, so name the person's own
+report worker when the person keeps one.
+
+**Email check.** A cron wake every 30 minutes. On it, dispatch a worker that reads new
+mail matching the person's filter since the last check (it keeps `last_checked` and the
+ids it has seen in a state file in the notes folder), adds each ask to `requests.md`
+with a new id, and reports the new ids. You turn new requests into runs or workers on
+your next wake. The worker answers nothing by mail unless the person said it may.
+

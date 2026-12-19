@@ -291,3 +291,123 @@ def test_a_members_own_and_shared_folder_writes_are_answered_without_a_card(
         assert not own(fac, ev("fs_write", str(shared / "plan.md")))  # not a member
     finally:
         srt._RUNTIME = monkey_get
+
+
+# ── ruling 8: a member waiting on an approval card is shown ──────────────
+
+
+def test_a_member_waiting_on_an_approval_card_shows_since_when(
+    env: dict[str, Any],  # noqa: F811
+) -> None:
+    import asyncio
+
+    _start(env, members_at_start=2)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    key = sb.slots_of(_events())["m1"]["session"]
+    slot = env["state"].slots[key]
+
+    async def go() -> tuple[Any, Any, Any]:
+        fut = asyncio.get_running_loop().create_future()
+        slot._approval_futures = {"req-7": fut}
+        first = rt.approval_wait(key)
+        env["clock"][0] += 60
+        again = rt.approval_wait(key)
+        fut.set_result("approved")
+        return first, again, rt.approval_wait(key)
+
+    first, again, after = _run(go())
+    assert first["approval_id"] == "req-7" and again["since"] == first["since"]
+    assert after is None
+
+
+# ── ruling 9: Trust on a live run's chat comes back after a restart ──────
+
+
+def test_a_live_runs_trust_is_restored_after_a_restart_and_a_loss_is_shown(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    from kiro_crew.dashboard import chat_trust_restart as ctr
+    from kiro_crew.dashboard.handlers import swarm as routes
+
+    b = sb.parse_brief({"objective": "o", "done_when": "d", "members_at_start": 2})
+    sb.record_brief(ROOT, b)
+    sb.start(ROOT, allowance=1.0, now=env["clock"][0], extra={"posture": "trust"})
+    rt = env["rt"]
+    rt.track(ROOT)
+    fac = env["state"].slots[ROOT]
+    fac._trust = False  # the restart ended it
+    restored: list[str] = []
+
+    def restore(state: Any, slot: Any, entry: Any) -> bool:
+        restored.append(entry.mode)
+        slot._trust = True
+        return True
+
+    async def post(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ctr, "_restore_kept", restore)
+    monkeypatch.setattr(ctr, "_post", post)
+    monkeypatch.setattr(
+        srt.swarm_mode,
+        "autostart_posture",
+        lambda st, sl: "trust" if getattr(sl, "_trust", False) else "",
+    )
+    _run(rt._restore_postures())
+    assert restored == ["trust"] and fac._trust is True
+    view = routes._view(rt, ROOT, _events())
+    assert "posture_lost" not in view
+    fac._trust = False  # a policy refused it, or the person turned it off
+    view = routes._view(rt, ROOT, _events())
+    assert view["posture_lost"] == "trust"
+
+
+# ── ruling 11: the chat's operator notes ────────────────────────────────
+
+
+def test_the_chat_keeps_a_run_index_and_its_note_files(
+    env: dict[str, Any], tmp_path: Any  # noqa: F811
+) -> None:
+    import json
+
+    from kiro_crew import swarm_files
+
+    b = sb.parse_brief(
+        {"objective": "find it", "done_when": "d", "members_at_start": 2, "name": "fl-a"}
+    )
+    sb.record_brief(ROOT, b)
+    files = tmp_path / "swarm-runs" / "chat" / "run-1"
+    files.mkdir(parents=True)
+    sb.start(ROOT, allowance=1.0, now=env["clock"][0], files=str(files))
+    rt = env["rt"]
+    rt.track(ROOT)
+    notes = swarm_files.notes_dir(files)
+    _run(rt._write_manifest(ROOT))
+    index = json.loads((notes / "runs.json").read_text())
+    (row,) = index["runs"]
+    assert row["name"] == "fl-a" and row["objective"] == "find it"
+    assert row["run_json"].endswith("run-1/run.json") and row["shared"].endswith("run-1/shared")
+    for name in ("decisions.md", "requests.md", "permissions.md"):
+        assert (notes / name).is_file()
+    (notes / "decisions.md").write_text("# Decisions\n- 2026-12-19 kept\n")
+    _run(rt._write_manifest(ROOT))
+    assert "kept" in (notes / "decisions.md").read_text()  # never overwritten
+
+
+# ── ruling 10: the gateway's member-start admission is on every Status ───
+
+
+def test_host_memory_admission_is_read_once_for_the_gateway_and_shown(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    from kiro_crew.dashboard.handlers import swarm as routes
+
+    env["memory"]["free"] = 9.5
+    monkeypatch.setattr(srt.swarm_mode, "member_memory_floor_gb", lambda cfg=None: 4.0)
+    _start(env, members_at_start=2)
+    rt = env["rt"]
+    _run(rt.tick())
+    assert rt.host_memory["free_gb"] == 9.5 and rt.host_memory["floor_gb"] == 4.0
+    view = routes._view(rt, ROOT, _events())
+    assert view["host_memory"]["free_gb"] == 9.5 and view["host_memory"]["held_runs"] == 0

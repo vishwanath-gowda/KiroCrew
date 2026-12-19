@@ -3,7 +3,7 @@
  * picker filter, the composer chip and the Swarm panel's brief, Start and board.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
@@ -240,6 +240,7 @@ describe('SwarmPanel hybrid', () => {
     await waitFor(() => expect(board).toHaveBeenCalledWith('root-1', 1))
     expect(screen.queryByTestId('swarm-viewing-old')).toBeNull()
     fireEvent.click(await screen.findByTestId('swarm-stop'))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Stop' }))
     await waitFor(() => expect(action).toHaveBeenCalledWith('root-1', 'stop', { run: 1 }))
   })
 })
@@ -349,18 +350,57 @@ describe('SwarmPanel v1 review fixes', () => {
     expect(screen.getByTestId('swarm-servers')).toHaveTextContent('cc_a, cc_b')
   })
 
+  it('stops a run only after a confirm that names it and its spend', async () => {
+    const action = renderPanel({
+      exists: true, state: 'running', brief: { ...BRIEF, name: 'fl-next' }, brief_lines: [], budget: 40,
+      spend: { settled: 2, in_flight: 1.5, reserve: 1.3, margin: 0.5, rate: 0.05 }, hold: { reasons: [], owed: 0 }, slots: [],
+    })
+    fireEvent.click(await screen.findByTestId('swarm-stop'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('fl-next')
+    expect(dialog).toHaveTextContent('3.5')
+    expect(action).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(action).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('swarm-stop'))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Stop' }))
+    await waitFor(() => expect(action).toHaveBeenCalled())
+    expect(action.mock.calls[0][1]).toBe('stop')
+  })
+
+  it('shows members waiting on approval, a lost posture, host memory and the notes folder', async () => {
+    renderPanel({
+      exists: true, state: 'running', brief: BRIEF, brief_lines: [], budget: 40, hold: { reasons: [], owed: 0 },
+      spend: { settled: 1, in_flight: 2, reserve: 1.3, margin: 0.5, rate: 0.05, spend_rate: 0.03 },
+      slots: [{ slot: 'm1', name: 'ash', role: 'member', state: 'joined', session: 's1', attempts: 1, replaced: false, reason: '', interrupted: [],
+        approval_wait: { since: 1797710000, approval_id: 'r1' } }],
+      approval_waits: [{ slot: 'm1', name: 'ash', since: 1797710000, approval_id: 'r1' }],
+      posture_lost: 'trust',
+      host_memory: { free_gb: 12.5, floor_gb: 4, cost_gb: 1.1, held_runs: 0 },
+      operator_notes: '/w/swarm-runs/root-1/notes',
+    })
+    expect(await screen.findByTestId('swarm-approval-wait-m1')).toHaveTextContent('ash')
+    expect(screen.getByTestId('swarm-approval-open-m1')).toBeTruthy()
+    expect(screen.getByTestId('swarm-posture-lost')).toHaveTextContent('Trust')
+    expect(screen.getByTestId('swarm-host-memory')).toHaveTextContent('12.5')
+    expect(screen.getByTestId('swarm-in-flight')).toHaveTextContent('2')
+    expect(screen.getByTestId('swarm-operator-notes')).toHaveTextContent('/w/swarm-runs/root-1/notes')
+    fireEvent.click(screen.getByTestId('swarm-tab-agents'))
+    expect(screen.getByTestId('swarm-agent-approval-m1')).toBeTruthy()
+  })
+
   it('purges ended runs only after a confirm', async () => {
     const action = renderPanel({
       exists: true, state: 'stopped', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, slots: [],
       run: 1, current_run: 1, runs: [{ run: 1, state: 'stopped', objective: 'o' }],
     })
     fireEvent.click(await screen.findByTestId('swarm-tab-runs'))
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
     fireEvent.click(screen.getByTestId('swarm-purge'))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }))
     expect(action).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId('swarm-purge'))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete their folders' }))
     await waitFor(() => expect(action).toHaveBeenCalled())
     expect(action.mock.calls[0][1]).toBe('purge')
-    expect(confirm).toHaveBeenCalledTimes(2)
   })
 })

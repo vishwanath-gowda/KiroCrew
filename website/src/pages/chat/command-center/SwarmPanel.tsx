@@ -29,6 +29,8 @@ import type { SwarmBoard, SwarmBrief, SwarmProposal, SwarmRun, SwarmSlot, SwarmW
 import { useAppDispatch, useAppStore } from '../../../store'
 import { i18nT } from '../../../i18n/t'
 import ErrorNotice from '../../../components/ErrorNotice'
+import { useConfirm } from '../../../components/ConfirmDialog'
+import type { ConfirmOptions } from '../../../components/ConfirmDialog'
 import { errMessage } from '../../../utils/thunkError'
 import { timeAgo } from '../../../utils/timeAgo'
 import { openCrewSession, reopenCrewSession } from './CrewWorkerList'
@@ -38,6 +40,14 @@ const POLL_MS = 2000
 
 type Tab = 'status' | 'agents' | 'activity' | 'board' | 'files' | 'runs'
 const TABS: Tab[] = ['status', 'agents', 'activity', 'board', 'files', 'runs']
+const TAB_LABEL_KEY = {
+  status: 'components.swarmMode.tab_status',
+  agents: 'components.swarmMode.tab_agents',
+  activity: 'components.swarmMode.tab_activity',
+  board: 'components.swarmMode.tab_board',
+  files: 'components.swarmMode.tab_files',
+  runs: 'components.swarmMode.tab_runs',
+} as const satisfies Record<Tab, string>
 type Action = 'start' | 'stop' | 'pause' | 'resume' | 'budget' | 'recruit' | 'post' | 'purge'
 
 function fmtSecs(s: number | null | undefined): string {
@@ -149,17 +159,49 @@ function ProposalCard({ p, testId }: { p: SwarmProposal; testId: string }) {
   )
 }
 
-function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld }: {
+function hhmm(epochSecs: number): string {
+  const d = new Date(epochSecs * 1000)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+type Confirm = (opts: ConfirmOptions) => Promise<boolean>
+
+function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld, onOpen, confirm }: {
   b: SwarmBoard; act: ReturnType<typeof useAct>; raiseTo: string; setRaiseTo: (v: string) => void; viewingOld: boolean
+  onOpen: (key: string) => void; confirm: Confirm
 }) {
   const live = LIVE.includes(b.state) && !viewingOld
   const held = (b.hold?.reasons ?? []).includes('person')
   const research = b.brief?.style === 'research'
   const accepted = (b.proposals ?? []).find(p => p.ended_run)
   const ended = ['accepted', 'stopped', 'expired'].includes(b.state)
+  const sessionOf = (slot: string) => (b.slots ?? []).find(s => s.slot === slot)?.session ?? ''
+  const confirmStop = async () => {
+    const spent = n((b.spend?.settled ?? 0) + (b.spend?.in_flight ?? 0))
+    const ok = await confirm({
+      title: i18nT('components.swarmMode.stop_confirm', { name: b.brief?.name || `run ${b.run ?? 1}`, number: spent }),
+      confirmLabel: i18nT('components.swarmMode.stop'),
+    })
+    if (ok) act.mutate({ action: 'stop' })
+  }
   return (
     <div>
       <div className="px-3 py-2">
+        {live && b.posture_lost && (
+          <p className="mb-2 rounded border border-warn-text px-2 py-1 text-[12px] text-warn-text" role="alert" data-testid="swarm-posture-lost">
+            {i18nT('components.swarmMode.posture_lost', { mode: b.posture_lost === 'yolo' ? 'YOLO' : 'Trust' })}
+          </p>
+        )}
+        {live && (b.approval_waits?.length ?? 0) > 0 && (
+          <ul className="mb-2 rounded border border-warn-text px-2 py-1 text-[12px] text-warn-text" data-testid="swarm-approval-waits">
+            {b.approval_waits!.map(w => (
+              <li key={w.slot} data-testid={`swarm-approval-wait-${w.slot}`}>
+                {i18nT('components.swarmMode.approval_wait', { name: w.name, at: hhmm(w.since) })}{' '}
+                {sessionOf(w.slot) && <button type="button" className="underline cursor-pointer" onClick={() => onOpen(sessionOf(w.slot))} data-testid={`swarm-approval-open-${w.slot}`}>{i18nT('components.swarmMode.approval_open')}</button>}
+              </li>
+            ))}
+          </ul>
+        )}
         {b.state !== 'proposed' && b.state !== '' && (
           <dl className="grid grid-cols-2 gap-x-2 text-[12px]" data-testid="swarm-status">
             <dt className="text-muted">{i18nT('components.swarmMode.time_left')}</dt><dd data-testid="swarm-time-left">{fmtSecs(b.seconds_left)}</dd>
@@ -173,10 +215,14 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld }: {
               {b.spend?.final && <span className="ml-1 text-muted" data-testid="swarm-spend-final">({i18nT('components.swarmMode.spend_final')})</span>}
             </dd>
             {live && <><dt className="text-muted">{i18nT('components.swarmMode.reserve')}</dt><dd>{n(b.spend?.reserve)} ({n(b.spend?.margin)} + {n(b.spend?.rate)}/s)</dd></>}
+            {live && !!b.spend?.in_flight && <><dt className="text-muted">{i18nT('components.swarmMode.in_flight')}</dt><dd data-testid="swarm-in-flight">{n(b.spend.in_flight)} <span className="text-[11px] text-muted">{i18nT('components.swarmMode.in_flight_note', { rate: n(b.spend.spend_rate, 3) })}</span></dd></>}
+            {live && b.state === 'budget_reached' && b.spend?.needed != null && <><dt className="text-warn-text">{i18nT('components.swarmMode.needed')}</dt><dd className="text-warn-text" data-testid="swarm-needed">{i18nT('components.swarmMode.needed_detail', { n: n(b.spend.needed) })}</dd></>}
             {!!b.spend?.over && <><dt className="text-warn-text">{i18nT('components.swarmMode.over')}</dt><dd className="text-warn-text">{n(b.spend.over)}</dd></>}
             {b.daily && b.daily.ceiling > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.spent_today')}</dt><dd data-testid="swarm-daily">{n(b.daily.spent)} / {n(b.daily.ceiling)}{b.daily.reserved ? ` (${i18nT('components.swarmMode.daily_reserved', { n: n(b.daily.reserved) })})` : ''} <span className="text-[11px] text-muted">{i18nT('components.swarmMode.best_effort')}</span></dd></>}
             {!!b.downtime_secs && <><dt className="text-muted">{i18nT('components.swarmMode.downtime')}</dt><dd data-testid="swarm-downtime">{fmtSecs(Math.round(b.downtime_secs))}</dd></>}
             {(b.servers?.length ?? 0) > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.servers')}</dt><dd className="font-mono text-[11px] break-words" data-testid="swarm-servers">{b.servers!.join(', ')}</dd></>}
+            {live && b.host_memory && <><dt className="text-muted">{i18nT('components.swarmMode.host_memory')}</dt><dd data-testid="swarm-host-memory">{i18nT('components.swarmMode.host_memory_detail', { free: b.host_memory.free_gb, floor: b.host_memory.floor_gb, cost: b.host_memory.cost_gb, held: b.host_memory.held_runs })}</dd></>}
+            {b.operator_notes && <><dt className="text-muted">{i18nT('components.swarmMode.operator_notes')}</dt><dd className="font-mono text-[11px] break-all" data-testid="swarm-operator-notes">{b.operator_notes}</dd></>}
             {live && b.memory_hold && <><dt className="text-warn-text">{i18nT('components.swarmMode.memory_wait')}</dt><dd className="text-warn-text" data-testid="swarm-memory-hold">{i18nT('components.swarmMode.memory_wait_detail', { free: b.memory_hold.free_gb, floor: b.memory_hold.floor_gb })}</dd></>}
             {(b.hold?.reasons?.length ?? 0) > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.held')}</dt><dd>{b.hold!.reasons.join(', ')}</dd></>}
           </dl>
@@ -193,7 +239,7 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld }: {
             <button type="button" className="rounded border border-border px-2 py-0.5 text-[12px] cursor-pointer hover:bg-bg-hover" data-testid={held ? 'swarm-resume' : 'swarm-pause'}
               onClick={() => act.mutate({ action: held ? 'resume' : 'pause' })}>{held ? i18nT('components.swarmMode.resume') : i18nT('components.swarmMode.pause')}</button>
             <button type="button" className="rounded border border-border px-2 py-0.5 text-[12px] text-danger cursor-pointer hover:bg-bg-hover" data-testid="swarm-stop"
-              onClick={() => act.mutate({ action: 'stop' })}>{i18nT('components.swarmMode.stop')}</button>
+              onClick={() => { void confirmStop() }}>{i18nT('components.swarmMode.stop')}</button>
             {b.budget !== null && b.budget !== undefined && (
               <span className="flex items-center gap-1">
                 <input type="number" className="w-16 rounded border border-border bg-bg px-1 text-[12px]" value={raiseTo} onChange={e => setRaiseTo(e.target.value)} placeholder={n(b.budget)} data-testid="swarm-raise-input" />
@@ -260,6 +306,12 @@ function AgentRow({ row, spend, running, onOpen, onReopen }: {
         <span className="block text-[11px] text-muted truncate" data-testid={`swarm-agent-last-${row.slot}`}>
           {row.last_at ? `${i18nT('components.swarmMode.last_activity')}: ${row.last_kind} ${timeAgo(row.last_at)} (${row.writes ?? 0} ${i18nT('components.swarmMode.writes')})` : i18nT('components.swarmMode.no_activity')}
         </span>
+        {row.approval_wait && (
+          <span className="block text-[11px] text-warn-text" data-testid={`swarm-agent-approval-${row.slot}`}>
+            {i18nT('components.swarmMode.approval_wait_row', { at: hhmm(row.approval_wait.since) })}{' '}
+            <button type="button" className="underline cursor-pointer" onClick={() => onOpen(row.session)}>{i18nT('components.swarmMode.approval_open')}</button>
+          </span>
+        )}
         {(row.dispatch_note || row.reason) && <span className="block truncate text-[11px] text-warn-text" title={row.dispatch_note || row.reason}>{row.dispatch_note || row.reason}</span>}
         {row.folder && <span className="block truncate font-mono text-[10px] text-muted" title={row.folder} data-testid={`swarm-member-folder-${row.slot}`}>{i18nT('components.swarmMode.own_folder')}: {row.folder}</span>}
       </span>
@@ -461,7 +513,7 @@ function BoardTab({ b }: { b: SwarmBoard }) {
   )
 }
 
-function RunsTab({ b, onView, act }: { b: SwarmBoard; onView: (run: number | null) => void; act: ReturnType<typeof useAct> }) {
+function RunsTab({ b, onView, act, confirm }: { b: SwarmBoard; onView: (run: number | null) => void; act: ReturnType<typeof useAct>; confirm: Confirm }) {
   const runs = b.runs ?? []
   const ended = runs.filter(r => ['accepted', 'stopped', 'expired'].includes(r.state))
   return (
@@ -472,7 +524,10 @@ function RunsTab({ b, onView, act }: { b: SwarmBoard; onView: (run: number | nul
         <p className="text-[11px] text-muted mb-1">
           {i18nT('components.swarmMode.purge_note')}{' '}
           <button type="button" className="rounded border border-border px-1.5 text-[11px] text-danger cursor-pointer hover:bg-bg-hover" data-testid="swarm-purge"
-            onClick={() => { if (window.confirm(i18nT('components.swarmMode.purge_confirm', { n: ended.length }))) act.mutate({ action: 'purge', body: { confirm: 'purge' } }) }}>
+            onClick={() => {
+              void confirm({ title: i18nT('components.swarmMode.purge_confirm', { number: ended.length }), confirmLabel: i18nT('components.swarmMode.purge') })
+                .then(ok => { if (ok) act.mutate({ action: 'purge', body: { confirm: 'purge' } }) })
+            }}>
             {i18nT('components.swarmMode.purge')}
           </button>
         </p>
@@ -522,6 +577,7 @@ export default function SwarmPanel({ root }: { root: string }) {
     queryKey: ['swarm-board', root, run], queryFn: () => api.swarmBoard(root, run), refetchInterval: POLL_MS, retry: false,
   })
   const act = useAct(root, () => ((board.data?.runs?.length ?? 0) > 1 ? board.data?.run : undefined))
+  const { confirm, confirmDialog } = useConfirm()
   if (board.isError) return <ErrorNotice className="m-3" message={errMessage(board.error)} />
   const b: SwarmBoard | undefined = board.data
   if (!b) return <p className="p-3 text-sm text-muted">{i18nT('components.swarmMode.loading')}</p>
@@ -561,18 +617,19 @@ export default function SwarmPanel({ root }: { root: string }) {
           {TABS.map(t => (
             <button key={t} type="button" role="tab" aria-selected={tab === t} data-testid={`swarm-tab-${t}`}
               className={`px-2 py-1 text-[12px] cursor-pointer -mb-px border-b-2 ${tab === t ? 'border-accent font-semibold' : 'border-transparent text-muted hover:text-text'}`}
-              onClick={() => setTab(t)}>{i18nT(`components.swarmMode.tab_${t}`)}{t === 'runs' && runsCount > 1 ? ` (${runsCount})` : ''}</button>
+              onClick={() => setTab(t)}>{i18nT(TAB_LABEL_KEY[t])}{t === 'runs' && runsCount > 1 ? ` (${runsCount})` : ''}</button>
           ))}
         </div>
       </div>
       <div className="flex-1 overflow-y-auto" role="tabpanel" data-testid={`swarm-tabpanel-${tab}`}>
-        {tab === 'status' && <StatusTab b={b} act={act} raiseTo={raiseTo} setRaiseTo={setRaiseTo} viewingOld={viewingOld} />}
+        {tab === 'status' && <StatusTab b={b} act={act} raiseTo={raiseTo} setRaiseTo={setRaiseTo} viewingOld={viewingOld} onOpen={openMember} confirm={confirm} />}
         {tab === 'agents' && <AgentsTab b={b} root={root} onOpen={openMember} onReopen={reopenMember} />}
         {tab === 'activity' && <ActivityTab b={b} act={act} viewingOld={viewingOld} />}
         {tab === 'board' && <BoardTab b={b} />}
         {tab === 'files' && <SwarmFilesTab root={root} b={b} run={run} />}
-        {tab === 'runs' && <RunsTab b={b} act={act} onView={r => { setRun(r); setTab('status') }} />}
+        {tab === 'runs' && <RunsTab b={b} act={act} confirm={confirm} onView={r => { setRun(r); setTab('status') }} />}
       </div>
+      {confirmDialog}
     </div>
   )
 }

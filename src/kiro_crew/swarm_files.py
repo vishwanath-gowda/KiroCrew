@@ -48,6 +48,62 @@ def run_root(base: Path, chat: str, run: int) -> Path:
     return base / RUNS_DIR_NAME / _SAFE_RE.sub("_", chat) / f"run-{int(run)}"
 
 
+#: The chat's operator notes, beside its run folders: a run index the gateway keeps,
+#: and three files the orchestrator reads and its workers write (a Slack responder
+#: or report worker answers from them).
+NOTES_DIR_NAME: Final[str] = "notes"
+RUN_INDEX_FILE_NAME: Final[str] = "runs.json"
+NOTE_FILES: Final[dict[str, str]] = {
+    "decisions.md": (
+        "# Decisions\n\nOne line per decision, newest last: UTC date, what was decided, "
+        "why, who decided, and the run or work item it came from.\n"
+    ),
+    "requests.md": (
+        "# Requests\n\nOne entry per ask from a person: id (R-NNN), UTC date, who, the ask, "
+        "status (open, in progress, answered, declined) and the answer or the run that "
+        "answers it.\n"
+    ),
+    "permissions.md": (
+        "# Permissions\n\nOne entry per access gap, deduplicated by account, resource and "
+        "action: what it blocks, who can grant it, status.\n"
+    ),
+}
+
+
+def notes_dir(run_root: Path | str) -> Path:
+    """``<base>/swarm-runs/<chat>/notes``: the notes folder of *run_root*'s chat."""
+    return Path(run_root).parent / NOTES_DIR_NAME
+
+
+def ensure_notes(run_root: Path | str) -> Path:
+    """Create the chat's notes folder and any note file it lacks; never overwrites."""
+    folder = notes_dir(run_root)
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for name, text in NOTE_FILES.items():
+        path = folder / name
+        if not path.exists():
+            try:
+                with open(path, "x", encoding="utf-8") as fh:
+                    fh.write(text)
+            except FileExistsError:
+                pass
+    return folder
+
+
+def write_run_index(run_root: Path | str, rows: list[dict[str, object]]) -> Path:
+    """Write the chat's run index (``notes/runs.json``) atomically; its path."""
+    import json
+
+    folder = ensure_notes(run_root)
+    path = folder / RUN_INDEX_FILE_NAME
+    tmp = folder / f".{RUN_INDEX_FILE_NAME}.tmp"
+    tmp.write_text(json.dumps({"runs": rows}, indent=2, default=str), encoding="utf-8")
+    import os
+
+    os.replace(tmp, path)
+    return path
+
+
 def shared_dir(root: Path | str) -> Path:
     return Path(root) / SHARED_DIR_NAME
 

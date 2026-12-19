@@ -9,6 +9,8 @@ export interface SwarmSlot {
   replaced: boolean
   reason: string
   dispatch_note?: string
+  /** Set while the member waits on a person's approval card. */
+  approval_wait?: { since: number; approval_id: string }
   interrupted: { attempt: string; title: string }[]
   /** The dispatch title (the member chat's name). */
   title?: string
@@ -79,7 +81,7 @@ export interface SwarmBoard {
   budget?: number | null
   allowance?: number | null
   /** `by`: each agent's settled share (`facilitator`, `m1`, ...); `final` once the ended run settled. */
-  spend?: { settled?: number; in_flight?: number; reserve?: number; margin?: number; rate?: number; over?: number; running?: string[]; by?: Record<string, number>; final?: boolean }
+  spend?: { settled?: number; in_flight?: number; reserve?: number; margin?: number; rate?: number; over?: number; running?: string[]; by?: Record<string, number>; final?: boolean; spend_rate?: number; needed?: number | null }
   outcome?: { kind: string; reason: string; proposal?: string | null }
   start_enabled?: boolean
   hold?: { reasons: string[]; owed: number }
@@ -100,6 +102,14 @@ export interface SwarmBoard {
   servers?: string[]
   /** The largest member cap a brief may set (`agent.swarm_max_member_cap`). */
   max_member_cap?: number
+  /** Members waiting on a person's approval card, oldest first. */
+  approval_waits?: { slot: string; name: string; since: number; approval_id: string }[]
+  /** The posture (`trust` / `yolo`) the live run started under, set while the chat no longer holds it. */
+  posture_lost?: string
+  /** The gateway's member-start admission: host free memory, the floor, one member's cost. */
+  host_memory?: { free_gb: number; floor_gb: number; cost_gb: number; held_runs: number }
+  /** The chat's operator notes folder (runs.json, decisions.md, requests.md, permissions.md). */
+  operator_notes?: string
   /** Set while host free memory below the floor keeps a member from opening. */
   memory_hold?: { free_gb: number; floor_gb: number }
   /** Most runs proposed or live at once (`agent.swarm_max_live_runs`). */

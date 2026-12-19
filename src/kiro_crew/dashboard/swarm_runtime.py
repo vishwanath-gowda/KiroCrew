@@ -34,6 +34,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Final
 
 from kiro_crew import swarm_board as sb
@@ -306,6 +307,14 @@ class SwarmRuntime:
         self.dispatch_refusals: dict[tuple[str, str], str] = {}
         #: Per run: the last memory-floor hold that kept a member from opening.
         self.memory_holds: dict[str, dict[str, float]] = {}
+        #: The host's free memory as the last tick read it, beside the member floor
+        #: and the measured per-member cost: the gateway-wide admission every chat's
+        #: member start passes (``_dispatch_paced``), shown on every Status tab.
+        self.host_memory: dict[str, float] = {}
+        self._host_read_at = 0.0
+        #: ``session -> (pending approval ids, first seen)``: a member waiting on a
+        #: person's approval card, shown on the panel (e2e v1).
+        self._approval_waits: dict[str, tuple[frozenset[str], float]] = {}
         #: Member starts are serialized host-wide, so the memory floor is read once
         #: per member, after the one before it has brought its servers up.
         self._start_lock: asyncio.Lock | None = None
@@ -474,6 +483,19 @@ class SwarmRuntime:
             await self.preview_off()
             return
         await self._heartbeat()
+        if self._roots and self.clock() - self._host_read_at >= SETTLE_EVERY_SECS:
+            self._host_read_at = self.clock()
+            try:
+                free, floor = await asyncio.to_thread(
+                    lambda: (swarm_mode.host_free_gb(), swarm_mode.member_memory_floor_gb())
+                )
+                self.host_memory = {
+                    "free_gb": round(free, 2),
+                    "floor_gb": floor,
+                    "cost_gb": round(self.member_cost_gb or 0.0, 2),
+                }
+            except Exception:
+                logger.debug("swarm: host memory not read", exc_info=True)
         for key in sorted(self._close_failed):
             if self.clock() >= self._close_retry_at.get(key, 0.0) and not any(
                 k == key for k, _ in self._retire_pending.values()
@@ -520,6 +542,8 @@ class SwarmRuntime:
             await self.expire(root)
             return
         await self._sample(root, events, now)
+        for key in sb.member_sessions(events):
+            self.approval_wait(key)
         await self._settle(root, events)
         events = await self.events(root)
         state = sb.run_state(events)
@@ -1304,10 +1328,11 @@ class SwarmRuntime:
             await self._write_manifest(root)
 
     async def _write_manifest(self, root: str) -> None:
-        """Write the run's ``run.json`` manifest into its folder (best effort)."""
+        """Write the run's ``run.json`` and the chat's run index (best effort)."""
         try:
             events = await self.events(root)
             await asyncio.to_thread(sb.write_manifest, root, events)
+            await asyncio.to_thread(write_run_index, root, events)
         except Exception:
             logger.debug("swarm: manifest of %s not written", root, exc_info=True)
 
@@ -1373,6 +1398,47 @@ class SwarmRuntime:
             if root in self.budgets:
                 self.budgets[root].in_flight.clear()
         await self._sweep_unnamed()
+        await self._restore_postures()
+
+    async def _restore_postures(self) -> None:
+        """Give a Swarm mode chat whose live run started under Trust its Trust back.
+
+        After a gateway restart (any kind) a run's members would otherwise wait on
+        approval cards nobody watches. The write is the restart keeper's own
+        (``chat_trust_restart._restore_kept``, the picker's writes, audited): the
+        policy ceiling, a pick since boot and an app chat refuse it as they do any
+        kept mode. YOLO is app-wide and is never turned back on here; the panel
+        says the chat lost it (``posture_lost``).
+        """
+        from kiro_crew.dashboard import chat_trust_restart as ctr
+
+        done: set[str] = set()
+        for root in sorted(self._roots):
+            try:
+                events = await self.events(root)
+            except sb.BoardCorrupt:
+                continue
+            chat = sb.chat_of(root)
+            start = sb.start_event(events) or {}
+            if chat in done or sb.run_state(events) not in sb.LIVE_STATES:
+                continue
+            if start.get("posture") != "trust":
+                continue
+            slot = self.state.get_slot(chat)
+            if slot is None or getattr(slot, "_trust", False) is True:
+                continue
+            done.add(chat)
+            try:
+                from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+                entry = ctr.HeldMode(
+                    key=chat, mode="trust", session=effective_session_key(slot), keep=True
+                )
+                if ctr._restore_kept(self.state, slot, entry):
+                    await ctr._post(self.state, slot, entry, kept=True)
+                    audit(root, "posture_restored", "ok", "trust")
+            except Exception:
+                logger.warning("swarm: Trust not restored on %s", chat, exc_info=True)
 
     async def _sweep_unnamed(self) -> None:
         """Close each member session a chat created that none of its boards names: a
@@ -1639,6 +1705,28 @@ class SwarmRuntime:
             return False
 
     # ── budget (5.4) ───────────────────────────────────────────────────────
+
+    def approval_wait(self, key: str) -> dict[str, Any] | None:
+        """``{"since", "approval_id"}`` while session *key* waits on an approval card.
+
+        Read off the slot's own pending approval futures; *since* is when this
+        runtime first saw the oldest of them (it keeps the time while the set only
+        grows). ``None`` when nothing is pending.
+        """
+        slot = self.state.get_slot(key)
+        futures = getattr(slot, "_approval_futures", None) if slot is not None else None
+        pending = (
+            frozenset(a for a, f in dict(futures).items() if not f.done())
+            if isinstance(futures, dict)
+            else frozenset()
+        )
+        if not pending:
+            self._approval_waits.pop(key, None)
+            return None
+        held = self._approval_waits.get(key)
+        since = held[1] if held is not None and held[0] & pending else self.clock()
+        self._approval_waits[key] = (pending, since)
+        return {"since": since, "approval_id": sorted(pending)[0]}
 
     def _live_stats(self, key: str) -> tuple[float, int | None] | None:
         """``(credits, id of the billing-stats object)`` of *key*'s running turn, else
@@ -2285,6 +2373,62 @@ def reset_for_tests() -> None:
 MEMBER_WRITE_TOOLS: Final[frozenset[str]] = frozenset(
     {"fs_write", "fs_append", "str_replace", "create_file", "write_file", "edit_file"}
 )
+
+
+def run_index_rows(chat: str) -> list[dict[str, Any]]:
+    """One row per run of *chat*: name, state, times, outcome, spend and its files.
+
+    What the chat's ``notes/runs.json`` holds, so a worker (a report or Slack
+    responder) can answer from one file. Blocking.
+    """
+    rows: list[dict[str, Any]] = []
+    for key in sb.board_keys(chat):
+        try:
+            events = sb.read_events(key)
+        except sb.SwarmError:
+            rows.append({"run": sb.run_of(key), "state": "unreadable"})
+            continue
+        m = sb.manifest(key, events)
+        files = (sb.start_event(events) or {}).get("files") or ""
+        outcome = m.get("outcome") or {}
+        rows.append(
+            {
+                "run": m["run"],
+                "name": m.get("name", ""),
+                "state": m.get("state"),
+                "objective": (m.get("brief") or {}).get("objective", ""),
+                "started_at": m.get("started_at"),
+                "ended_at": m.get("ended_at"),
+                "outcome": outcome,
+                "final": _accepted_text(events, outcome),
+                "spend": (m.get("spend") or {}).get("settled"),
+                "budget": sb.budget_of(events),
+                "run_json": str(Path(files) / sb.MANIFEST_FILE_NAME) if files else "",
+                "shared": str(Path(files) / "shared") if files else "",
+            }
+        )
+    return rows
+
+
+def _accepted_text(events: list[dict[str, Any]], outcome: Any) -> str:
+    """The text of the proposal the run ended accepted on, or ``""``."""
+    pid = outcome.get("proposal") if isinstance(outcome, dict) else None
+    if not pid:
+        return ""
+    proposals = sb.evaluate_proposals(events, time.time())
+    if isinstance(proposals, dict):
+        return str((proposals.get(pid) or {}).get("text", ""))
+    return str(next((p.get("text", "") for p in proposals if p.get("id") == pid), ""))
+
+
+def write_run_index(root: str, events: list[dict[str, Any]]) -> None:
+    """Rewrite the chat's run index beside its run folders, when the run has one."""
+    from kiro_crew import swarm_files
+
+    files = (sb.start_event(events) or {}).get("files")
+    if not isinstance(files, str) or not files or not Path(files).is_dir():
+        return
+    swarm_files.write_run_index(files, run_index_rows(sb.chat_of(root)))
 
 
 def member_write_roots(key: str) -> tuple[str, str] | None:

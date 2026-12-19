@@ -895,6 +895,9 @@ def _view(
     hold = rt.memory_holds.get(key)
     if hold is not None and view.get("state") in sb.LIVE_STATES:
         view["memory_hold"] = hold
+    if rt.host_memory and float(rt.host_memory.get("free_gb", -1.0)) >= 0:
+        # One admission for the whole gateway: every chat's member starts wait on it.
+        view["host_memory"] = {**rt.host_memory, "held_runs": len(rt.memory_holds)}
     ledger = rt.budgets.get(key)
     names = {r["session"]: r["slot"] for r in view.get("slots", []) if r.get("session")}
     if ledger is not None:
@@ -919,8 +922,25 @@ def _view(
         "reasons": sorted((rec or {}).get("reasons") or {}),
         "owed": len((rec or {}).get("owed") or []),
     }
+    waits = []
     for row in view.get("slots", []):
         row["dispatch_note"] = rt.dispatch_refusals.get((key, row["slot"]), "")
+        wait = rt.approval_wait(row["session"]) if row.get("session") else None
+        if wait is not None and view.get("state") in sb.LIVE_STATES:
+            row["approval_wait"] = wait
+            waits.append({"slot": row["slot"], "name": row.get("name") or row["slot"], **wait})
+    # Members stalled on a person's approval card, oldest first (Status shows them).
+    view["approval_waits"] = sorted(waits, key=lambda w: w["since"])
+    started_under = str((sb.start_event(events) or {}).get("posture") or "")
+    if view.get("files"):
+        from kiro_crew import swarm_files
+
+        # The chat's operator notes: run index, decisions, requests, permissions.
+        view["operator_notes"] = str(swarm_files.notes_dir(view["files"]))
+    live_state = getattr(rt, "state", None)
+    if started_under and live_state is not None and view.get("state") in sb.LIVE_STATES:
+        if not swarm_mode.autostart_posture(live_state, live_state.get_slot(root)):
+            view["posture_lost"] = started_under
     workers = _workers(root)
     view["workers"] = workers
     # The chat total: every run's members once, the facilitator once over the whole
@@ -1090,6 +1110,10 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             view["run"] = sb.run_of(root)
             if root in rt.memory_holds and view.get("state") in sb.LIVE_STATES:
                 view["memory_hold"] = rt.memory_holds[root]
+            if view.get("files"):
+                from kiro_crew import swarm_files
+
+                view["operator_notes"] = str(swarm_files.notes_dir(view["files"]))
             view["runs"] = [
                 {k: r.get(k) for k in ("run", "name", "state", "objective", "outcome", "spend")}
                 for r in _runs(rt, sb.chat_of(root))
@@ -1427,6 +1451,10 @@ async def _start_run(
         if why:
             audit(key, "auto_start" if auto else "start", "denied", "daily_ceiling")
             return _refuse("daily_ceiling", why, 409)
+        # The approval posture the run starts under, kept on the start event: after
+        # a restart the chat gets Trust back for a live run, and the panel says when
+        # the chat no longer holds what the run started under.
+        posture = auto or swarm_mode.autostart_posture(state, state.get_slot(sb.chat_of(key)))
         async with rt.lock(key):
             await rt.call(
                 key,
@@ -1436,7 +1464,7 @@ async def _start_run(
                 cap=max_live_runs(),
                 files=files or None,
                 auto=auto,
-                extra=extra,
+                extra={**extra, **({"posture": posture} if posture else {})},
             )
     swarm_mode.invalidate_daily(key)
     rt.track(key)
