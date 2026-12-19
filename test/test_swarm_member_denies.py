@@ -269,3 +269,42 @@ async def test_yolo_does_not_answer_a_member_refusal(tmp_path, monkeypatch, prof
     client.approve_tool.assert_not_called()
     client.reject_tool.assert_called_once()
     assert [m for m in slot.messages if m.get("role") == "permission"] == []
+
+
+# -- e2e v1: open members run ordinary shell (KAS stamps the shell as run_command) --
+
+_ORDINARY_SHELL = [
+    "ls -la members/m1",
+    "mkdir -p members/m1/out && echo ok > members/m1/out/note.txt",
+    "python3 -c 'print(1)'",
+    "grep -rn pattern shared/ | head -20",
+    "cat shared/next-run.md | wc -l",
+    "aws s3 ls --profile dev",
+    "sqlite3 data.db 'select count(*) from t'",
+    "git log --oneline -5",
+]
+
+
+@pytest.mark.parametrize("command", _ORDINARY_SHELL)
+def test_an_open_member_runs_ordinary_shell_on_either_engine(profiles, command):
+    # kiro-cli titles a shell call "Running: <cmd>"; KAS names its tool run_command.
+    assert _shell(profiles, SWARM_MEMBER_OPEN_AGENT, command).action != TOOL_DENY
+    verdict = profiles.on_tool_call(
+        "run_command",
+        session_key=_KEY,
+        agent=SWARM_MEMBER_OPEN_AGENT,
+        command=command,
+        is_shell=True,
+    )
+    assert verdict.action != TOOL_DENY, (command, verdict.reason)
+
+
+@pytest.mark.parametrize("command", _PROD_COMMANDS[:3] + _LAUNCH_COMMANDS[:2])
+def test_run_command_still_refuses_the_production_and_launch_patterns(profiles, command):
+    assert _shell(profiles, SWARM_MEMBER_OPEN_AGENT, command).action == TOOL_DENY
+
+
+@pytest.mark.parametrize("tool", ["run_evaluation", "run_commands", "delete_file", "create_ticket"])
+def test_the_write_verb_globs_still_refuse_named_tools(profiles, tool):
+    verdict = profiles.on_tool_call(tool, session_key=_KEY, agent=SWARM_MEMBER_OPEN_AGENT)
+    assert verdict.action == TOOL_DENY, tool
