@@ -842,15 +842,24 @@ class SwarmRuntime:
                 reason="create_session returned no session",
             )
             return
-        await self.call(
-            root,
-            sb.transition,
-            sid,
-            sb.SLOT_DISPATCHED,
-            expect=[sb.SLOT_DISPATCHING],
-            session=key,
-            attempt=attempt,
-        )
+        # The session exists from here: a slot that does not record it closes it, so
+        # no replan or retry leaves a live session the board does not name.
+        try:
+            moved = await self.call(
+                root,
+                sb.transition,
+                sid,
+                sb.SLOT_DISPATCHED,
+                expect=[sb.SLOT_DISPATCHING],
+                session=key,
+                attempt=attempt,
+            )
+        except Exception:
+            await self._close_unrecorded(root, sid, key)
+            raise
+        if moved is None:  # the slot moved on (closed at its check limit, say)
+            await self._close_unrecorded(root, sid, key)
+            return
         self.dispatch_refusals.pop((root, sid), None)
         swarm_mode.invalidate_daily(root)
         audit(root, "dispatched", "ok", f"{sid} -> {key} by swarm dispatcher")
@@ -873,6 +882,17 @@ class SwarmRuntime:
             # loading, or a run with fewer servers, measures low, and must not let the
             # next member that mounts more through on a smaller reservation.
             self.member_cost_gb = max(swarm_mode.member_cost_gb(), 0.7 * cost + 0.3 * measured)
+
+    async def _close_unrecorded(self, root: str, sid: str, key: str) -> None:
+        """Close session *key*, which *sid*'s dispatch created but the board does not name."""
+        try:
+            closed = await self._close_session(root, key)
+        except Exception:
+            closed = False
+            logger.warning("swarm: close of %s failed", key, exc_info=True)
+        audit(root, "dispatch_unrecorded", "ok" if closed else "failed", f"{sid} -> {key}")
+        if not closed:
+            logger.warning("swarm: %s/%s left session %s open", root, sid, key)
 
     async def _place(self, root: str, sid: str, key: str) -> bool:
         """Make *sid*'s folders and start session *key* in its own folder.

@@ -724,3 +724,13 @@ def _slot_open(state: DashboardState, key: str) -> bool:
     except Exception:  # pragma: no cover - a slot-table read must not fail a read
         logger.debug("slot liveness read failed for %s", key, exc_info=True)
         return False
+
+
+def list_own_items(root_key: str) -> list[work_ledger.WorkItem]:
+    """Every item of *root_key*'s own ledger, for a gateway-side reader. Blocking.
+
+    Swarm mode's daily ceiling and panel read the facilitator's workers through this,
+    via the facade. *root_key* is a slot the gateway resolved itself, never a request
+    value, so identity stays server-resolved. A failed read raises.
+    """
+    return work_ledger.list_work_items(root_key)
