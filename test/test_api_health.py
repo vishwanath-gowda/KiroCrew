@@ -47,6 +47,22 @@ async def test_health_reports_the_lts_edition(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.asyncio
+async def test_health_reports_the_composed_profile_and_data_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """A local launcher tells which install answers: the profile it composed (an
+    enterprise companion on an oss build) and the data home it runs on."""
+    from kiro_crew.platform import context as platform_context
+
+    monkeypatch.setattr(platform_context, "_ACTIVE", SimpleNamespace(profile="enterprise"))
+    monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path)
+    body = json.loads((await core_mod.api_health(_probe_req())).body)
+    assert body["profile"] == "enterprise" and body["data_home"] == str(tmp_path)
+    remote = json.loads((await core_mod.api_health(_probe_req("203.0.113.9"))).body)
+    assert "profile" not in remote and "data_home" not in remote
+
+
+@pytest.mark.asyncio
 async def test_remote_health_omits_build_identity() -> None:
     """Anonymous non-loopback probes expose only the liveness bit."""
     resp = await core_mod.api_health(_probe_req("203.0.113.9"))

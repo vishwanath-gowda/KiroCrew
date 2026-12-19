@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -91,8 +92,29 @@ def supervisor_interpreter() -> str:
     the gateway, the same install-root scope.
     """
     if sys.platform == "linux" and os.path.exists(_RUNNING_PROGRAM):
-        return _RUNNING_PROGRAM
+        if not _runs_under_loader():
+            return _RUNNING_PROGRAM
     return sys.executable
+
+
+#: The dynamic loader's file names (glibc and musl). A Python started as
+#: ``ld-linux-x86-64.so.2 --library-path ... real/python3.12`` (a packaged runtime,
+#: a bundled Python) has the loader as its program, so ``/proc/self/exe -I -S -c``
+#: would run the loader with Python's flags and fail.
+_LOADER_RE = re.compile(r"^ld(-linux[\w.-]*|-musl[\w.-]*|\.so[\w.-]*)$")
+
+
+def _runs_under_loader() -> bool:
+    """Whether this process's program is the dynamic loader rather than Python itself.
+
+    Then :func:`supervisor_interpreter` takes ``sys.executable``: the wrapper that
+    started this process, which starts the same Python through the loader again.
+    """
+    try:
+        name = os.path.basename(os.readlink(_RUNNING_PROGRAM))
+    except OSError:
+        return False
+    return bool(_LOADER_RE.match(name))
 
 
 def running_interpreter_path() -> str:

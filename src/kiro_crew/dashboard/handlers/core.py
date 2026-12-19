@@ -345,6 +345,25 @@ def _remote_editor_branding(raw: dict) -> dict[str, str]:
     }
 
 
+def _composed_profile() -> str:
+    """The profile of the installed platform context, ``""`` before boot installed one.
+
+    Read without composing: the probe path never builds a context of its own.
+    """
+    from kiro_crew.platform import context as platform_context
+
+    return str(getattr(platform_context._ACTIVE, "profile", "") or "")
+
+
+def _data_home() -> str:
+    try:
+        from kiro_crew.config.loader import config_dir
+
+        return str(config_dir())
+    except Exception:
+        return ""
+
+
 async def _liveness_payload(request: web.Request) -> dict[str, object]:
     """Return public liveness plus identity only for direct-local callers.
 
@@ -384,6 +403,11 @@ async def _liveness_payload(request: web.Request) -> dict[str, object]:
                 "version": kiro_crew.__version__,
                 "edition": edition.EDITION,
                 "gateway_id": cached_gateway_id() or await asyncio.to_thread(gateway_id),
+                # `edition` is the build (oss, lts); `profile` is the platform profile
+                # this gateway composed (standalone, enterprise), and `data_home` the
+                # folder it runs on, so a local launcher can tell which install answers.
+                "profile": _composed_profile(),
+                "data_home": _data_home(),
             }
         )
         # The off-loop watchdog's sustained-lag reading, for a local probe
