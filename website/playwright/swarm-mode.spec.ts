@@ -24,6 +24,14 @@ const NEW_CHAT_NAME = 'New chat session'
 const RUN_TIMEOUT_MS = 240_000
 const STATE_WAIT = { timeout: 30_000 }
 
+/** Stop asks first: press Stop, then confirm it in the dialog that names the run. */
+async function stopRun(page: Page) {
+  await page.getByTestId('swarm-stop').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Stop' }).click()
+}
+
 async function sandboxOverride(page: Page) {
   if (process.env.SWARM_E2E_SANDBOX_OVERRIDE !== '1') return
   await page.route('**/api/kiro-prerequisite*', async route => {
@@ -387,7 +395,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(page.getByTestId('swarm-stop')).toHaveCount(0)
     await page.getByTestId('swarm-back-to-current').click()
     await expectState(page, 'running')
-    await page.getByTestId('swarm-stop').click()
+    await stopRun(page)
     await expectState(page, 'stopped')
   })
 
@@ -416,7 +424,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(page.getByTestId('swarm-spend')).toHaveText(/ \/ 50$/)
     await expect(page.getByTestId('swarm-status')).not.toContainText('Held')
 
-    await page.getByTestId('swarm-stop').click()
+    await stopRun(page)
     await expectState(page, 'stopped')
   })
 
@@ -523,7 +531,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(page.getByTestId('swarm-run-label')).toHaveText('Run 1')
     await expectState(page, 'running')
     await expect(page.getByTestId('swarm-chat-spend')).toBeVisible()
-    await page.getByTestId('swarm-stop').click()
+    await stopRun(page)
     await expectState(page, 'stopped')
     await tab(page, 'runs')
     await expect(page.getByTestId('swarm-run-state-1')).toHaveText('stopped', STATE_WAIT)
@@ -533,7 +541,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await page.getByTestId('swarm-tab-runs').click()
     await page.getByTestId('swarm-run-view-2').click()
     await expectState(page, 'running')
-    await page.getByTestId('swarm-stop').click()
+    await stopRun(page)
     await expectState(page, 'stopped')
   })
 
@@ -561,7 +569,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
       await expect(page.getByTestId('swarm-auto-started')).toContainText('YOLO')
       await expect(page.getByTestId('swarm-brief-editor')).toHaveCount(0)
       await expect(page.getByTestId('swarm-start')).toHaveCount(0)
-      await page.getByTestId('swarm-stop').click()
+      await stopRun(page)
       await expectState(page, 'stopped')
     } finally {
       await set(false)
@@ -588,7 +596,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await tab(page, 'runs')
     await expect(page.getByTestId('swarm-run-name-1')).toHaveText(runName)
     await tab(page, 'status')
-    await page.getByTestId('swarm-stop').click()
+    await stopRun(page)
     await expectState(page, 'stopped')
   })
 
@@ -604,7 +612,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(memberRow(page, 'm2')).toBeVisible()
     await tab(page, 'status')
 
-    await page.getByTestId('swarm-stop').click()
+    await stopRun(page)
     await expectState(page, 'stopped')
     await expect(page.getByTestId('swarm-outcome')).toContainText(/stopped/)
     await expect(page.getByTestId('swarm-pause')).toHaveCount(0)
