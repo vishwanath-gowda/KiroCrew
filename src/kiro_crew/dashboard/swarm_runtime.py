@@ -48,6 +48,10 @@ ACCEPTED_BACKENDS: Final[frozenset[str]] = frozenset({"", "kas"})
 START_ENABLED: bool = True
 TICK_SECS: Final[float] = 1.0
 SETTLE_EVERY_SECS: Final[float] = 10.0
+#: Credits per second one running member turn is held at before the run has measured
+#: its own rate (tester runs measured 0.01-0.05). Only for a backend that bills a turn
+#: when it ends; a backend that streams credits is read as it bills.
+SPEND_RATE_PRIOR: Final[float] = 0.03
 WAKE_MIN_GAP_SECS: Final[float] = 60.0
 WAKE_MAX_PER_HOUR: Final[int] = 12
 DISPATCH_RETRY_SECS: Final[float] = 10.0
@@ -205,21 +209,76 @@ class _Budget:
         self.facilitator_spent_after = 0.0
         self.over = 0.0
         self.last_settle = 0.0
+        #: When each running turn was first seen, and the billing-stats object the
+        #: last ended turn left behind (a new turn's first sample may still read it).
+        self.turn_start: dict[str, float] = {}
+        self.ended_stats: dict[str, int] = {}
+        #: Seconds of ended member turns, and the credits they settled: the run's own
+        #: measured spend rate, which estimates a turn whose backend bills only at its end.
+        self.member_turn_secs = 0.0
+        self.member_settled = 0.0
+        #: The settled figure the last live ``spend`` event carried.
+        self.last_spend_event = 0.0
 
     def reserve(self) -> float:
         return sb.Reserve(margin=self.margin, rate=self.rate, turn_grace=CANCEL_GRACE_SECS).value
 
-    def observe(self, key: str, credits: float, now: float) -> None:
+    def spend_rate(self) -> float:
+        """Credits per second one running member turn is estimated to bill.
+
+        Measured from this run's ended member turns once there are some, else
+        :data:`SPEND_RATE_PRIOR`. An estimate, not a bound (the budget is best-effort).
+        """
+        if self.member_turn_secs >= 1.0 and self.member_settled > 0:
+            return self.member_settled / self.member_turn_secs
+        return SPEND_RATE_PRIOR
+
+    def observe(
+        self,
+        key: str,
+        credits: float,
+        now: float,
+        *,
+        stats_id: int | None = None,
+        estimate: bool = False,
+    ) -> None:
+        """One live reading of *key*'s running turn.
+
+        A backend that bills only when a turn ends (KAS) reads 0 credits all turn:
+        such a member turn is held at its elapsed time times :meth:`spend_rate`, so the
+        budget stop and the reserve act while the run is live. A figure still on the
+        previous turn's stats object is that turn's, not this one's. Only a rise seen
+        after a nonzero reading in the same turn (a backend that streams credits)
+        teaches the reserve's margin and rate: a whole turn's bill arriving at once is
+        not a per-call step.
+        """
+        self.turn_start.setdefault(key, now)
+        if stats_id is not None and stats_id == self.ended_stats.get(key):
+            credits = 0.0
         prev = self.last_seen.get(key)
-        if prev is not None and credits >= prev[1]:
+        if prev is not None and prev[1] > 0 and credits >= prev[1]:
             step = credits - prev[1]
             dt = max(now - prev[0], 1e-3)
             self.margin = max(self.margin, step)
             self.rate = max(self.rate, step / dt)
         self.last_seen[key] = (now, credits)
+        if credits <= 0 and estimate:
+            credits = max(0.0, now - self.turn_start[key]) * self.spend_rate()
         self.in_flight[key] = credits
 
-    def end_turn(self, key: str) -> None:
+    def end_turn(
+        self,
+        key: str,
+        now: float | None = None,
+        *,
+        stats_id: int | None = None,
+        member: bool = False,
+    ) -> None:
+        start = self.turn_start.pop(key, None)
+        if member and start is not None and now is not None:
+            self.member_turn_secs += max(0.0, now - start)
+        if stats_id is not None:
+            self.ended_stats[key] = stats_id
         self.in_flight.pop(key, None)
         self.last_seen.pop(key, None)
 
@@ -1581,29 +1640,53 @@ class SwarmRuntime:
 
     # ── budget (5.4) ───────────────────────────────────────────────────────
 
-    def _live_credits(self, key: str) -> float | None:
+    def _live_stats(self, key: str) -> tuple[float, int | None] | None:
+        """``(credits, id of the billing-stats object)`` of *key*'s running turn, else
+        ``None`` when no turn is running."""
         slot = self.state.get_slot(key)
         if slot is None or not getattr(slot, "running", False):
             return None
+        from kiro_crew.providers.base import resolve_billing_stats
+
         provider = provider_for(self.state, slot)
-        stats = getattr(getattr(provider, "_client", provider), "last_prompt_stats", None)
+        stats = resolve_billing_stats(getattr(provider, "_client", provider))
+        if stats is None:
+            stats = resolve_billing_stats(provider)
         credits = getattr(stats, "credits", None)
-        return float(credits) if isinstance(credits, (int, float)) else 0.0
+        value = float(credits) if isinstance(credits, (int, float)) else 0.0
+        return value, (id(stats) if stats is not None else None)
+
+    def _ended_stats_id(self, key: str) -> int | None:
+        slot = self.state.get_slot(key)
+        if slot is None:
+            return None
+        from kiro_crew.providers.base import resolve_billing_stats
+
+        provider = provider_for(self.state, slot)
+        stats = resolve_billing_stats(getattr(provider, "_client", provider))
+        return id(stats) if stats is not None else None
+
+    def _live_credits(self, key: str) -> float | None:
+        live = self._live_stats(key)
+        return None if live is None else live[0]
 
     async def _sample(self, root: str, events: list[dict[str, Any]], now: float) -> None:
         ledger = self.budgets.get(root)
         budget = sb.budget_of(events)
         if ledger is None:
             return
-        keys = [sb.chat_of(root), *sb.member_sessions(events)]
+        chat = sb.chat_of(root)
+        keys = [chat, *sb.member_sessions(events)]
         for key in keys:
-            credits = self._live_credits(key)
-            if credits is None:
+            live = self._live_stats(key)
+            if live is None:
                 if key in ledger.in_flight:
-                    ledger.end_turn(key)
+                    ledger.end_turn(
+                        key, now, stats_id=self._ended_stats_id(key), member=key != chat
+                    )
                     ledger.last_settle = 0.0  # reconcile at the next pass
                 continue
-            ledger.observe(key, credits, now)
+            ledger.observe(key, live[0], now, stats_id=live[1], estimate=key != chat)
         if budget is None:
             return
         running = [k for k in ledger.in_flight if k != sb.chat_of(root)]
@@ -1653,10 +1736,10 @@ class SwarmRuntime:
         ledger = self.budgets.get(root)
         if ledger is None or key == sb.chat_of(root):
             return
-        credits = self._live_credits(key)
-        if credits is None:
+        live = self._live_stats(key)
+        if live is None:
             return
-        ledger.observe(key, credits, self.clock())
+        ledger.observe(key, live[0], self.clock(), stats_id=live[1], estimate=True)
         events = await self.events(root)
         budget = sb.budget_of(events)
         if budget is None or sb.run_state(events) != sb.STATE_RUNNING:
@@ -1721,8 +1804,24 @@ class SwarmRuntime:
         changed = by != ledger.settled_by
         ledger.settled_by = by
         ledger.settled = sum(by.values())
+        ledger.member_settled = sum(v for k, v in by.items() if k != sb.chat_of(root))
         if changed:
             swarm_mode.invalidate_daily(root)
+            if until is None and round(ledger.settled, 4) != ledger.last_spend_event:
+                # The settled figure, live (at most once per settle): the board and
+                # run.json show spend while the run runs, not only at its end.
+                ledger.last_spend_event = round(ledger.settled, 4)
+                await self.call(
+                    root,
+                    sb.system,
+                    "spend",
+                    settled=round(ledger.settled, 4),
+                    in_flight=round(sum(ledger.in_flight.values()), 4),
+                    reserve=round(ledger.reserve(), 4),
+                    by={k: round(v, 4) for k, v in by.items()},
+                    when=lambda ev: sb.run_state(ev) in sb.LIVE_STATES,
+                )
+                await self._write_manifest(root)
         budget = sb.budget_of(events)
         if budget is not None:
             allowance = float(start.get("allowance") or 0.0)
@@ -1801,6 +1900,20 @@ class SwarmRuntime:
                 "code": "invalid_value",
                 "reason": f"the new budget must exceed {current:g}",
             }
+        needed = self.budget_needed(root, events)
+        if needed is not None and to <= needed:
+            # A raise the stop rule would refuse at once: say what it takes instead
+            # of lifting the hold for one tick.
+            return {
+                "ok": False,
+                "code": "too_small",
+                "reason": (
+                    f"a budget of {to:g} does not admit one more member turn: settled + "
+                    f"running + one reserve per member + the closeout allowance is "
+                    f"{needed:g}. Raise it above {needed:g}."
+                ),
+                "needed": needed,
+            }
         await self.call(
             root,
             sb.system,
@@ -1814,6 +1927,27 @@ class SwarmRuntime:
             self.budgets[root].over = 0.0
         audit(root, "budget_raised", "ok", f"{current:g} -> {to:g}")
         return {"ok": True, "budget": to}
+
+    def budget_needed(self, root: str, events: list[dict[str, Any]]) -> float | None:
+        """The smallest budget the stop rule admits one member turn under, or ``None``.
+
+        ``settled + in-flight + R x (running members + 1) + unspent allowance``: the
+        same inequality :func:`sb.admits` and :func:`sb.must_drain` apply, shown so a
+        raise above it is a raise the run continues on.
+        """
+        ledger = self.budgets.get(root)
+        if ledger is None:
+            return None
+        start = sb.start_event(events) or {}
+        allowance = max(0.0, float(start.get("allowance") or 0.0) - ledger.facilitator_spent_after)
+        running = sum(1 for k in ledger.in_flight if k != sb.chat_of(root))
+        return round(
+            ledger.settled
+            + sum(ledger.in_flight.values())
+            + ledger.reserve() * (running + 1)
+            + allowance,
+            4,
+        )
 
     # ── hold (5.4) ─────────────────────────────────────────────────────────
 

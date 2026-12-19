@@ -830,6 +830,8 @@ def _view(
             "margin": round(ledger.margin, 4),
             "rate": round(ledger.rate, 4),
             "over": round(ledger.over, 4),
+            "spend_rate": round(ledger.spend_rate(), 4),
+            "needed": rt.budget_needed(key, events),
             "running": sorted(ledger.in_flight),
             "by": {
                 (sb.FACILITATOR if k == root else names.get(k, k)): round(v, 4)

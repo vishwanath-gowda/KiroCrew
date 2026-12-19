@@ -830,7 +830,9 @@ def manifest(root_key: str, events: list[dict[str, Any]]) -> dict[str, Any]:
     view = board_view(events, time.time())
     start = start_event(events) or {}
     end = next((e for e in reversed(events) if e.get("kind") in TERMINAL_STATES), None)
-    spend = next((e for e in reversed(events) if e.get("kind") == "spend" and e.get("final")), None)
+    spend = next(
+        (e for e in reversed(events) if e.get("kind") == "spend" and e.get("final")), None
+    ) or next((e for e in reversed(events) if e.get("kind") == "spend" and e.get("by")), None)
     return {
         "chat": chat_of(root_key),
         "run": run_of(root_key),
@@ -849,7 +851,11 @@ def manifest(root_key: str, events: list[dict[str, Any]]) -> dict[str, Any]:
         "servers": start.get("servers"),
         "ended_at": (end or {}).get("at"),
         "outcome": view.get("outcome") or {},
-        "spend": {"settled": (spend or {}).get("settled"), "by": (spend or {}).get("by")},
+        "spend": {
+            "settled": (spend or {}).get("settled"),
+            "by": (spend or {}).get("by"),
+            "final": bool((spend or {}).get("final")),
+        },
         "members": [
             {k: r.get(k) for k in ("slot", "name", "role", "state", "model", "session")}
             for r in view.get("slots") or []
