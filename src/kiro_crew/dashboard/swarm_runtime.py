@@ -555,15 +555,21 @@ class SwarmRuntime:
         if failed or timed_out:
             # The checker is closed first: the check is settled, and a next checker
             # opened, only once the old one is gone. A slot not yet bound is closed
-            # too, so it is never dispatched later; a dispatch in flight lands first.
-            if state == sb.SLOT_DISPATCHING or self._retiring(root, str(cur["slot"])):
-                return  # the dispatch lands, or _retry_retires owns the close
-            unbound = {"expect": [sb.SLOT_PLANNED]} if state == sb.SLOT_PLANNED else {}
-            if not failed and not await self._retire(
-                root,
-                str(cur["slot"]),
-                str(slot_row.get("session") or ""),
-                [(sb.SLOT_CLOSED, unbound)],
+            # too, so it is never dispatched later. In flight is the runtime's own
+            # record (a dispatch or seed task), not the board's state.
+            sid = str(cur["slot"])
+            if (root, sid) in self._dispatching or self._retiring(root, sid):
+                return  # the task lands first, or _retry_retires owns the close
+            if state in (sb.SLOT_PLANNED, sb.SLOT_DISPATCHING):
+                # No session to close. A claim that wins the race leaves the move
+                # unwritten, and the check waits for the next tick.
+                moved = await self.call(
+                    root, sb.transition, sid, sb.SLOT_CLOSED, expect=[state], reason="check ended"
+                )
+                if moved is None:
+                    return
+            elif not failed and not await self._retire(
+                root, sid, str(slot_row.get("session") or ""), [(sb.SLOT_CLOSED, {})]
             ):
                 return
             await self.call(
@@ -598,8 +604,8 @@ class SwarmRuntime:
         self, root: str, cur: dict[str, Any], result: str, text: str, events: list[dict[str, Any]]
     ) -> None:
         slot_row = sb.slots_of(events).get(str(cur["slot"])) or {}
-        if self._retiring(root, str(cur["slot"])):
-            return  # _retry_retires owns the close; the result is recorded after it
+        if (root, str(cur["slot"])) in self._dispatching or self._retiring(root, str(cur["slot"])):
+            return  # a seed task lands first, or _retry_retires owns the close
         if slot_row.get("state") in sb.BOUND_SLOT_STATES and not await self._retire(
             root, str(cur["slot"]), str(slot_row.get("session") or ""), [(sb.SLOT_CLOSED, {})]
         ):
@@ -647,9 +653,22 @@ class SwarmRuntime:
     async def _dispatch_one(self, root: str, sid: str) -> None:
         try:
             await self._dispatch(root, sid)
-        except Exception:
+        except Exception as exc:
             logger.warning("swarm dispatch of %s/%s failed", root, sid, exc_info=True)
             self._retry_at[(root, sid)] = self.clock() + DISPATCH_RETRY_SECS
+            # A claim left in dispatching goes back to planned, so nothing waits on a
+            # dispatch that is no longer in flight (a restart did this only at boot).
+            try:
+                await self.call(
+                    root,
+                    sb.transition,
+                    sid,
+                    sb.SLOT_PLANNED,
+                    expect=[sb.SLOT_DISPATCHING],
+                    reason=f"dispatch failed: {type(exc).__name__}",
+                )
+            except Exception:
+                logger.warning("swarm: %s/%s left in dispatching", root, sid, exc_info=True)
         finally:
             self._dispatching.discard((root, sid))
 

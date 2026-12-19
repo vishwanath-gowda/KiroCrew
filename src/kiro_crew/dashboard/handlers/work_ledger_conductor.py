@@ -549,10 +549,14 @@ async def api_work_ledger_record(request: web.Request) -> web.Response:
         refused = _refuse_unattested(request, "work_ledger_record")
     if refused is not None:
         return refused
+    from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+    # A Swarm mode dispatch's ceiling reservation lasts until this write ends; for
+    # any other caller this only awaits the write.
     return await session_control_replay.once(
         request,
         "work_ledger_record",
-        lambda: _work_ledger_record(request),
+        lambda: swarm_routes.holding_dispatch_reservations(_work_ledger_record(request)),
         readmit=_readmit_caller,
     )
 

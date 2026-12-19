@@ -28,8 +28,12 @@ Every route is refused while the ``swarm_mode`` Feature Preview is off.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import logging
+import uuid
+import weakref
+from collections.abc import Awaitable
 from typing import Any
 
 from aiohttp import web
@@ -404,12 +408,14 @@ def ceiling_refusal_text(
     rt: Any = None,
     exclude: str = "",
     live: set[str] | None = None,
+    pending: int = 0,
 ) -> str:
     """Why *what* would pass the chat's daily credit ceiling, or ``""``. Blocking.
 
     Admission counts what was spent today (read fresh), plus *reserved* (the unspent
     budget of the chat's other live runs), plus each open swarm worker at
-    ``agent.swarm_worker_reserve_credits``, plus *add* (the new run's budget). Still
+    ``agent.swarm_worker_reserve_credits`` (and each of *pending*, a dispatch admitted
+    whose work item is not written yet), plus *add* (the new run's budget). Still
     best-effort: a turn already running can go over.
     """
     try:
@@ -420,7 +426,7 @@ def ceiling_refusal_text(
         if reserved is None:
             reserved = live_reserve(rt, root, exclude=exclude, strict=True)
         per_worker = worker_reserve(strict=True)
-        workers = _open_workers(sb.chat_of(root)) * per_worker
+        workers = (_open_workers(sb.chat_of(root)) + max(0, pending)) * per_worker
         if add is None:  # a dispatch: the new worker is held at the reserve too
             add = per_worker
     except Exception as exc:
@@ -441,12 +447,61 @@ def ceiling_refusal_text(
     )
 
 
+# ── one admission at a time, gateway-wide ────────────────────────────────
+
+_ADMISSION_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+#: Dispatches admitted whose work item is not written yet: chat -> tokens. Each
+#: counts as one open worker until its ``work_ledger_record`` request ends.
+_PENDING_DISPATCHES: dict[str, set[str]] = {}
+_HELD_DISPATCHES: contextvars.ContextVar[list[tuple[str, str]] | None] = contextvars.ContextVar(
+    "swarm_held_dispatches", default=None
+)
+
+
+def admission_lock() -> asyncio.Lock:
+    """The gateway's one admission lock (per event loop). Every credit-committing
+    admission (Start, auto-start, ``swarm_start``'s check, ``work_dispatch``) holds it
+    across its ceiling check and the write that records its reservation.
+    """
+    loop = asyncio.get_running_loop()
+    lk = _ADMISSION_LOCKS.get(loop)
+    if lk is None:
+        lk = _ADMISSION_LOCKS[loop] = asyncio.Lock()
+    return lk
+
+
+async def holding_dispatch_reservations(run: Awaitable[web.Response]) -> web.Response:
+    """Await *run* (one ``work_ledger_record`` request); a dispatch it admits stays
+    reserved until it returns, by which time its work item is written or refused.
+    """
+    held: list[tuple[str, str]] = []
+    token = _HELD_DISPATCHES.set(held)
+    try:
+        return await run
+    finally:
+        _HELD_DISPATCHES.reset(token)
+        for chat, tok in held:
+            _PENDING_DISPATCHES.get(chat, set()).discard(tok)
+            if not _PENDING_DISPATCHES.get(chat):
+                _PENDING_DISPATCHES.pop(chat, None)
+            swarm_mode.invalidate_daily(chat)
+
+
 async def ceiling_refusal(
-    root: str, add: float | None, *, what: str, state: Any, rt: Any, exclude: str = ""
+    root: str,
+    add: float | None,
+    *,
+    what: str,
+    state: Any,
+    rt: Any,
+    exclude: str = "",
 ) -> str:
     """:func:`ceiling_refusal_text` off the loop, with the live sessions read on the loop.
 
-    *add* ``None`` holds one swarm worker at the reserve (a dispatch).
+    *add* ``None`` holds one swarm worker at the reserve (a dispatch). The caller
+    holds :func:`admission_lock`.
     """
     try:
         live = live_session_keys(state, sb.chat_of(root), strict=True)
@@ -463,6 +518,7 @@ async def ceiling_refusal(
             rt=rt,
             exclude=exclude,
             live=live,
+            pending=len(_PENDING_DISPATCHES.get(sb.chat_of(root), ())),
         )
     )
 
@@ -490,9 +546,19 @@ async def dispatch_ceiling_refusal(state: Any, caller_key: str) -> web.Response 
     if root is None:
         return None
     key = str(getattr(root, "key", ""))
-    why = await ceiling_refusal(
-        key, None, what="this dispatch", state=state, rt=swarm_runtime.get()
-    )
+    held = _HELD_DISPATCHES.get()
+    async with admission_lock():
+        why = await ceiling_refusal(
+            key, None, what="this dispatch", state=state, rt=swarm_runtime.get()
+        )
+        if not why and held is not None:
+            # The reservation is recorded before the lock is released and held until
+            # the request ends (holding_dispatch_reservations), by when the work item
+            # is written. A direct call outside a request reserves nothing.
+            chat = sb.chat_of(key)
+            tok = uuid.uuid4().hex
+            _PENDING_DISPATCHES.setdefault(chat, set()).add(tok)
+            held.append((chat, tok))
     swarm_mode.invalidate_daily(key)
     if not why:
         return None
@@ -756,9 +822,14 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             if bad_model is not None:
                 audit(root, "brief", "denied", "model_unavailable")
                 return bad_model
-            why = await ceiling_refusal(
-                root, float(brief.budget_credits or 0.0), what="swarm_start", state=state, rt=rt
-            )
+            async with admission_lock():  # a check only: a brief commits nothing
+                why = await ceiling_refusal(
+                    root,
+                    float(brief.budget_credits or 0.0),
+                    what="swarm_start",
+                    state=state,
+                    rt=rt,
+                )
             if why:
                 audit(root, "brief", "denied", "daily_ceiling")
                 return _refuse("daily_ceiling", why, 409)
@@ -1145,9 +1216,9 @@ async def _start_run(
     if why:
         audit(key, "auto_start" if auto else "start", "denied", "budget_required")
         return _refuse("budget_required", why, 409)
-    # One admission at a time per chat: the ceiling check and the start append are one
-    # step, so two Starts cannot both pass against the same spend.
-    async with rt.lock(f"{sb.chat_of(key)}#admission"):
+    # One admission at a time on the gateway: the ceiling check and the start append
+    # are one step, so no Start, auto-start or dispatch passes against the same spend.
+    async with admission_lock():
         why = await ceiling_refusal(
             key,
             float(brief.budget_credits or 0.0),
