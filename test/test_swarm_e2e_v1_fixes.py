@@ -245,3 +245,49 @@ def test_the_daily_ceiling_counts_every_swarm_chat_and_its_workers(
     why = routes.ceiling_refusal_text(ROOT, 11.0, what="Start", reserved=0.0)
     assert "this gateway's Swarm mode chats spent 80" in why
     assert routes.ceiling_refusal_text(ROOT, 4.0, what="Start", reserved=0.0) == ""
+
+
+# ── ruling 7: own-folder and shared-folder writes need no card ───────────
+
+
+def test_a_members_own_and_shared_folder_writes_are_answered_without_a_card(
+    env: dict[str, Any], tmp_path: Any  # noqa: F811
+) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.chat_turn import tool_approval
+
+    rt = env["rt"]
+    b = sb.parse_brief({"objective": "o", "done_when": "d", "members_at_start": 2})
+    sb.record_brief(ROOT, b)
+    files = tmp_path / "runs" / "run-1"
+    sb.start(ROOT, allowance=1.0, now=env["clock"][0], files=str(files))
+    rt.track(ROOT)
+    monkey_get = srt._RUNTIME
+    srt._RUNTIME = rt
+    try:
+        _run(_settle_dispatch(rt))
+        key = sb.slots_of(_events())["m1"]["session"]
+        slot = env["state"].slots[key]
+        mine = files / "members" / "m1"
+        shared = files / "shared"
+        for d in (mine, shared):
+            d.mkdir(parents=True, exist_ok=True)
+
+        def ev(tool: str, path: str) -> Any:
+            return SimpleNamespace(tool_name=tool, raw_tool_params={"path": path})
+
+        own = tool_approval._swarm_member_own_write
+        assert own(slot, ev("fs_write", str(mine / "note.md")))
+        assert own(slot, ev("fs_write", "note.md"))  # relative to its own folder
+        assert own(slot, ev("str_replace", str(shared / "plan.md")))
+        assert not own(slot, ev("fs_write", str(files / "members" / "m2" / "x")))
+        assert not own(slot, ev("fs_write", "/tmp/elsewhere.md"))
+        assert not own(slot, ev("fs_write", str(mine / ".." / ".." / "x")))
+        assert not own(slot, ev("delete_file", str(mine / "note.md")))
+        (mine / "out").symlink_to("/tmp")
+        assert not own(slot, ev("fs_write", str(mine / "out" / "x")))
+        fac = env["state"].slots[ROOT]
+        assert not own(fac, ev("fs_write", str(shared / "plan.md")))  # not a member
+    finally:
+        srt._RUNTIME = monkey_get

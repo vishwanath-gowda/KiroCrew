@@ -371,6 +371,27 @@ def test_swarm_start_only_proposes_in_the_normal_mode(
     assert sb.run_state(sb.read_events(ROOT)) == "proposed"
 
 
+def test_normal_mode_never_starts_a_run_without_the_start_press(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """e2e v1 (GPT F6): a second and third brief, a re-brief of the same run and the
+    runtime's ticks leave a Normal-mode run proposed; only the panel's Start starts it."""
+    _open_start_gates(app, monkeypatch)
+    app["state"].is_yolo_active = lambda: False
+    app["state"].slots[ROOT]._trust = False
+    for body in (_BRIEF, {**_BRIEF, "run": 1}, {**_BRIEF, "run": "new", "name": "second"}):
+        status, out = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/f", body))
+        assert status == 200 and out["state"] == "proposed" and "auto_started" not in out
+    rt = app["rt"]
+    for key in sb.board_keys(ROOT):
+        asyncio.run(srt.SwarmRuntime.tick_root(rt, key))
+        assert sb.run_state(sb.read_events(key)) == "proposed", key
+    status, out = _call(routes.api_chat_swarm_start, _req(app["app"], "POST", "/start", {}))
+    assert status == 200, out
+    start = sb.start_event(sb.read_events(ROOT)) or {}
+    assert not start.get("auto")  # the person's press, not a posture
+
+
 @pytest.mark.parametrize("posture", ["yolo", "trust"])
 def test_swarm_start_starts_at_once_under_yolo_or_trust_all(
     app: dict[str, Any], monkeypatch: pytest.MonkeyPatch, posture: str

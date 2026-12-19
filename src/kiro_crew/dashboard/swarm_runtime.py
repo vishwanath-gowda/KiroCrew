@@ -2279,6 +2279,63 @@ def reset_for_tests() -> None:
     _RUNTIME = None
 
 
+#: Tool ids that write a file and take a ``path`` (kiro-cli and KAS spellings). A
+#: delete is not among them: a member's own and shared folders are written, never
+#: emptied, without the person.
+MEMBER_WRITE_TOOLS: Final[frozenset[str]] = frozenset(
+    {"fs_write", "fs_append", "str_replace", "create_file", "write_file", "edit_file"}
+)
+
+
+def member_write_roots(key: str) -> tuple[str, str] | None:
+    """``(own folder, shared folder)`` of the swarm member whose session is *key*, or
+    ``None`` when no live board names it as a member or checker with run folders."""
+    rt = get()
+    if rt is None:
+        return None
+    root = rt.root_of_member(key)
+    if not root:
+        return None
+    cached = rt._events.get(root)
+    events = cached[1] if cached else []
+    files = (sb.start_event(events) or {}).get("files")
+    if not isinstance(files, str) or not files:
+        return None
+    sid = next((s for s, r in sb.slots_of(events).items() if r.get("session") == key), "")
+    if not sid:
+        return None
+    from kiro_crew import swarm_files
+
+    return str(swarm_files.member_dir(files, sid)), str(swarm_files.shared_dir(files))
+
+
+def member_write_in_scope(slot: Any, tool: str, paths: list[str]) -> bool:
+    """Whether a swarm member's write is to its own folder or its run's shared folder.
+
+    Every path must resolve (links followed) inside one of the two, and the tool must
+    be a file write (:data:`MEMBER_WRITE_TOOLS`). Such a write needs no approval card
+    in any mode (e2e v1): the member spec's ``allowedPaths`` is not honoured on every
+    backend, so the gateway answers it. Anything else asks as before.
+    """
+    if not paths or tool not in MEMBER_WRITE_TOOLS:
+        return False
+    if not swarm_mode.is_member_agent(str(getattr(slot, "agent", "") or "")):
+        return False
+    roots = member_write_roots(str(getattr(slot, "key", "") or ""))
+    if roots is None:
+        return False
+    import os
+
+    real = [os.path.realpath(r) for r in roots]
+    for p in paths:
+        if not isinstance(p, str) or not p or "\x00" in p:
+            return False
+        target = os.path.realpath(p if os.path.isabs(p) else os.path.join(roots[0], p))
+        if not any(target == r or target.startswith(r + os.sep) for r in real):
+            return False
+    return True
+
+
 def admit_turn(slot: Any) -> str:
     """The dispatch gate's call: ``""`` admits. Other chats pay one ``None`` check."""
     rt = _RUNTIME

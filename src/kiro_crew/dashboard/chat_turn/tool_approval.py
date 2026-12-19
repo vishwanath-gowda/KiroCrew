@@ -498,6 +498,24 @@ def _operator_confirms_call(state: Any, event: Any) -> bool:
     return confirm_tools_unknown_now()
 
 
+def _swarm_member_own_write(slot: Any, event: Any) -> bool:
+    """Whether *event* is a swarm member's file write inside its own or shared folder."""
+    try:
+        from kiro_crew.dashboard import swarm_runtime
+        from kiro_crew.platform.tool_paths import target_paths
+
+        if not isinstance(event.raw_tool_params, dict):
+            return False
+        found = target_paths(event.raw_tool_params)
+        if getattr(found, "truncated", False):
+            return False
+        tool = str(getattr(event, "tool_name", "") or "")
+        return swarm_runtime.member_write_in_scope(slot, tool, list(found))
+    except Exception:  # noqa: BLE001 - an unreadable call asks the person
+        logger.debug("swarm own-folder write check failed", exc_info=True)
+        return False
+
+
 def _approve_for_me_allows(state: Any, session_key: str, event: Any) -> bool:
     """Whether KAS's approve-for-me verdict may approve *event* after Crew's checks.
 
@@ -1327,6 +1345,49 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     else "conductor_own_child" if _own_child_call else "native_crew"
                 )
             },
+        )
+        return _Flow.CONTINUE
+    # Swarm mode (e2e v1): a member's write to its own folder or its run's shared
+    # folder needs no card in any mode. The member spec's allowedPaths does not
+    # reach every backend, so the gateway answers it; any other path, a delete, a
+    # truncated or unanchored target, or a non-member slot asks as before.
+    if not _card_turn and _swarm_member_own_write(slot, event):
+        if not turn._pre_tool_hooks_fired:
+            try:
+                validated_tool = _validate_tool_name(
+                    event.title, is_shell=event.is_shell, canonical_name=event.tool_name
+                )
+            except ValueError as e:
+                await _reject_invalid_tool(
+                    client,
+                    slot,
+                    event,
+                    session_key=session_key,
+                    error=e,
+                    refusal_notices=_refusal_notices,
+                    state=state,
+                    refusal_reasons=_refusal_reasons,
+                )
+                return _Flow.CONTINUE
+            if await _pre_tool_hooks_refused(turn, event, validated_tool):
+                return _Flow.CONTINUE
+        approval_sent = await client.approve_tool(event.request_id, **_deny_waiver_kwargs(turn))
+        if approval_sent is False:
+            _audit_approve_refused(turn, sel, event)
+            return _Flow.CONTINUE
+        _wt_note_approved(turn, event)
+        _tool_title = _broadcast_auto_tool(state, slot, event)
+        _tool_title, _ = redact_exfiltration_urls(_tool_title)
+        _tool_title, _ = redact_credentials(_tool_title)
+        sel().log_tool_invocation(
+            session_key=session_key,
+            agent=slot.agent or "kirocrew",
+            source="dashboard",
+            tool_name=_tool_title,
+            tool_kind=event.tool_kind,
+            outcome="auto_approved",
+            request_id=event.request_id,
+            metadata={"reason": "swarm_member_own_folder"},
         )
         return _Flow.CONTINUE
     # Session-trusted patterns: auto-approve commands matching user globs.
