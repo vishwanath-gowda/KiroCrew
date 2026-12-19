@@ -399,7 +399,9 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expectState(page, 'stopped')
   })
 
-  test('Start refuses a budget too small for one member turn; a raise resumes a budget-held run', async () => {
+  // The stub backend bills nothing, so a run started at the minimum budget is not held
+  // here; the hold and its release on a raise are covered in test_swarm_e2e_v2_fixes.
+  test('Start refuses a budget too small for one member turn and names the minimum; a raise applies', async () => {
     test.setTimeout(RUN_TIMEOUT_MS)
     const root = await openNewChat(page)
     await turnOnSwarm(page)
@@ -407,16 +409,19 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
 
     await setBrief(page, { atStart: 2, budget: '2' })
     await page.getByTestId('swarm-start').click()
-    await expect(panel(page)).toContainText(/cannot admit one member turn/, STATE_WAIT)
-    await expect(panel(page)).toContainText(/Set the budget above 2\.3/)
+    // The refusal names the smallest budget: the reserves plus one member turn at the
+    // run model's rate (e2e v2, Grok N1).
+    await expect(panel(page)).toContainText(/held before a first member turn can finish/, STATE_WAIT)
+    const floorText = (await panel(page).textContent()) ?? ''
+    const floor = /Set the budget to at least (\d+(?:\.\d+)?)/.exec(floorText)?.[1]
+    expect(floor).toBeTruthy()
     await expectState(page, 'proposed')
     await expect(page.getByTestId('swarm-start')).toBeEnabled()
 
-    await setBrief(page, { budget: '2.4' })
+    await setBrief(page, { budget: floor! })
     await page.getByTestId('swarm-start').click()
-    await expectState(page, 'budget_reached', 60_000)
-    await expect(page.getByTestId('swarm-status')).toContainText(/Held\s*budget/)
-    await expect(page.getByTestId('swarm-spend')).toHaveText(/ \/ 2\.4$/)
+    await expectState(page, 'running')
+    await expect(page.getByTestId('swarm-spend')).toHaveText(new RegExp(` / ${floor!.replace('.', '\\.')}$`))
 
     await page.getByTestId('swarm-raise-input').fill('50')
     await page.getByTestId('swarm-raise').click()

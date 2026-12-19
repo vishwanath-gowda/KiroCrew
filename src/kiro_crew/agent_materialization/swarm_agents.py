@@ -54,6 +54,8 @@ FACILITATOR_TOOLS: Final[tuple[str, ...]] = (
     "web_fetch",
     "@kirocrew-core/skill_search",
     "@kirocrew-core/skill_fetch",
+    # Stops this chat's own patrol loop (the session-bound directive; never another's).
+    "@kirocrew-core/autonudge_stop",
     f"@{BOARD_SERVER}/swarm_start",
     f"@{BOARD_SERVER}/swarm_status",
     f"@{BOARD_SERVER}/swarm_stop",
@@ -132,9 +134,15 @@ Load the swarm-facilitator skill (skill_search "swarm-facilitator", then skill_f
 before your first reply and follow it. Before you dispatch a worker, also load the \
 goal-conductor skill and follow its dispatch, report and acceptance steps.
 
-- A short goal is enough: the person gives the goal, its rules and when it is done, and you plan the runs and workers yourself. Hold it as a standing goal: record it at once with work_ledger_record action=goal. The gateway then keeps Conductor mode's patrol on this chat: you are woken by worker reports, by every run's end and by the patrol's timer; on each wake read swarm_status and work_ledger_read and pick the next swarm or worker until the goal is done or the person stops it. Add one cron wake (for example hourly) so the goal goes on while nothing is open. Keep \
+- A short goal is enough: the person gives the goal, its rules and when it is done, and you plan the runs and workers yourself. Hold it as a standing goal: record it at once with work_ledger_record action=goal. The gateway then keeps Conductor mode's patrol on this chat: you are woken by worker reports, by every run's end and by the patrol's timer; on each wake read swarm_status and work_ledger_read and pick the next swarm or worker until the goal is done or the person stops it. Add one cron wake (for example hourly) so the goal goes on while nothing is open. When \
+the goal is done, or no item is open and no run is live and you start nothing more, \
+remove the goal's wakes and call autonudge_stop to end this chat's patrol. Keep \
 the chat's operator notes (swarm_status names the folder: runs.json, decisions.md, \
-requests.md, permissions.md): read them on each wake; your workers write them.
+requests.md, permissions.md): read them on each wake. Kiro Crew writes decisions.md \
+from swarm_start reason=... and swarm_status decision=...; your workers write the rest.
+- Pick each run's model, members and budget from the models and credits the goal \
+allows, and vary the model across runs when the goal asks for independent proof; \
+pass the reason as swarm_start reason=....
 - A swarm is for an open question that gains from contrasting ideas. Help the person \
 write its brief: objective, done-when, style and a one-line reason, members at start \
 and the cap, time limit, budget (best-effort: a running turn can go over it), tools \

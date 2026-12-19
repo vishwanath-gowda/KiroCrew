@@ -67,7 +67,7 @@ MAX_FINDINGS: Final[int] = 200
 #: ``agent.swarm_max_member_cap`` setting (``DEFAULT_MAX_MEMBER_CAP`` unless set),
 #: checked where a brief is recorded (``swarm_mode.member_cap_refusal``).
 MAX_MEMBER_CAP: Final[int] = 60
-DEFAULT_MAX_MEMBER_CAP: Final[int] = 12
+DEFAULT_MAX_MEMBER_CAP: Final[int] = 60
 MIN_MEMBERS_AT_START: Final[int] = 2
 DEFAULT_MEMBERS_AT_START: Final[int] = 3
 DEFAULT_MEMBER_CAP: Final[int] = 5
@@ -105,6 +105,25 @@ STATE_STOPPED: Final[str] = "stopped"
 STATE_EXPIRED: Final[str] = "expired"
 TERMINAL_STATES: Final[frozenset[str]] = frozenset({STATE_ACCEPTED, STATE_STOPPED, STATE_EXPIRED})
 LIVE_STATES: Final[frozenset[str]] = frozenset({STATE_RUNNING, STATE_VERIFYING, STATE_BUDGET})
+#: What the panel, swarm_status and run.json show for an ended run whose members are
+#: still being closed or whose final spend is not settled yet. Never a board state:
+#: :func:`run_state` reads the terminal event as before.
+STATE_FINISHING: Final[str] = "finishing"
+
+
+def display_state(events: list[dict[str, Any]], now: float | None = None) -> str:
+    """:func:`run_state`, but ``finishing`` for a started run that has ended and has no
+    final ``spend`` event yet: accepted, expired or stopped shows only once every
+    member turn is drained or closed and the run's spend is settled."""
+    state = run_state(events, now)
+    if (
+        state in TERMINAL_STATES
+        and start_event(events) is not None
+        and not any(e.get("kind") == "spend" and e.get("final") for e in events)
+    ):
+        return STATE_FINISHING
+    return state
+
 
 # ── slot states (5.3 step 4) ──────────────────────────────────────────────
 SLOT_PLANNED: Final[str] = "planned"
@@ -837,7 +856,8 @@ def manifest(root_key: str, events: list[dict[str, Any]]) -> dict[str, Any]:
         "chat": chat_of(root_key),
         "run": run_of(root_key),
         "name": (brief_of(events) or {}).get("name", ""),
-        "state": run_state(events),
+        "state": display_state(events),
+        "ended_as": run_state(events) if display_state(events) == STATE_FINISHING else "",
         "brief": brief_of(events),
         "started_at": start.get("at"),
         "auto": start.get("auto", ""),
@@ -1202,6 +1222,25 @@ class Reserve(BaseModel):
         return self.margin + self.rate * (self.poll + self.turn_grace + self.kill_window)
 
 
+def stop_line(
+    *,
+    settled: float,
+    in_flight: Iterable[float],
+    reserve: float,
+    running: int,
+    allowance_unspent: float,
+) -> float:
+    """The figure the budget rule compares with the budget, for *running* turns (5.4).
+
+    ``settled + in-flight + R x running + unspent allowance``. The drain fires when it
+    reaches the budget with the turns now running; a turn is admitted while it stays
+    below the budget with that turn added; and the panel's raise figure is this figure
+    for every member a raise would let run, rounded up past it, so a raise to the
+    figure shown releases the hold.
+    """
+    return settled + sum(in_flight) + reserve * running + allowance_unspent
+
+
 def admits(
     *,
     budget: float,
@@ -1212,7 +1251,16 @@ def admits(
     allowance_unspent: float,
 ) -> bool:
     """Whether one more member or checker turn may start (5.4 admission)."""
-    return settled + sum(in_flight) + reserve * (running + 1) + allowance_unspent < budget
+    return (
+        stop_line(
+            settled=settled,
+            in_flight=in_flight,
+            reserve=reserve,
+            running=running + 1,
+            allowance_unspent=allowance_unspent,
+        )
+        < budget
+    )
 
 
 def must_drain(
@@ -1225,7 +1273,16 @@ def must_drain(
     allowance_unspent: float,
 ) -> bool:
     """Whether the drain fires, counting every running turn (5.4)."""
-    return settled + sum(in_flight) + reserve * running + allowance_unspent >= budget
+    return (
+        stop_line(
+            settled=settled,
+            in_flight=in_flight,
+            reserve=reserve,
+            running=running,
+            allowance_unspent=allowance_unspent,
+        )
+        >= budget
+    )
 
 
 def facilitator_admits(
@@ -1292,6 +1349,11 @@ def _relevant(
         if kind == "unverified":
             return f"proposal {ev.get('proposal')} stands unverified", True
         return f"the run is {kind.replace('_', ' ')}", True
+    if kind == "budget_raised":
+        return (
+            f"the budget was raised to {ev.get('to')}: the run is running again, keep working",
+            True,
+        )
     if kind == "note":
         return "the person left a note on the board", False
     if kind == "post" and who == PERSON:
@@ -1370,8 +1432,15 @@ def changes_for(events: list[dict[str, Any]], slot: str, upto: int = 0) -> list[
             last = max(last, int(ev.get("upto") or 0))
     out: list[str] = []
     names = names_of(events)
+    # A budget_reached a later raise cleared is history, not news: a member reading
+    # it after the raise stopped itself (e2e v2).
+    last_raise = max(
+        (int(e.get("seq") or 0) for e in events if e.get("kind") == "budget_raised"), default=0
+    )
     for i, ev in enumerate(events):
         if int(ev.get("seq") or 0) <= last:
+            continue
+        if ev.get("kind") == "budget_reached" and int(ev.get("seq") or 0) < last_raise:
             continue
         why, _ = _relevant(ev, slot, events[:i], names)
         if why:
@@ -1507,7 +1576,8 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
         ]
     return {
         "exists": True,
-        "state": state,
+        "state": display_state(events, now) if state in TERMINAL_STATES else state,
+        "ended_as": state if state in TERMINAL_STATES else "",
         "name": brief.get("name") or "",
         "brief": brief,
         "brief_lines": Brief(**brief).text_lines() if brief else [],
@@ -2399,6 +2469,10 @@ def member_prompt(
         "answers a proposal. It is accepted when more than half of its voters endorse and no "
         "challenge is open, or after the quiet period with a third of them endorsing and no "
         "open challenge. A newer version of a cited finding makes it stale.",
+        "- Act on the run's current state only: swarm_read's run_state line (running, "
+        "verifying, held at its budget, or ended). An older budget_reached in changes or in "
+        "the threads is history once the budget is raised: keep working while run_state is "
+        "running.",
     ]
     if brief.get("style") == STYLE_RESEARCH:
         lines.append(

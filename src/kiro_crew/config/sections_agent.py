@@ -1651,13 +1651,14 @@ class AgentConfig:
         ),
     )
     swarm_max_member_cap: int = field(
-        default=12,
+        default=60,
         metadata=_meta(
             "Swarm mode: member cap per run",
             "The largest member cap one swarm run's brief may set: at most this many "
             "members live at once, and twice that many member sessions over the run. "
             "A brief over it is refused with a reason, and the Swarm panel's inputs "
-            "stop at it. Clamped to 2..60.",
+            "stop at it. Clamped to 2..60; host memory (agent.swarm_member_memory_floor_gb) "
+            "decides how many of them start at once.",
         ),
     )
     swarm_member_cost_gb: float = field(

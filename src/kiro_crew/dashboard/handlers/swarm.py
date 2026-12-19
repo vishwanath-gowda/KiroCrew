@@ -153,7 +153,7 @@ def _run_summary(key: str) -> dict[str, Any]:
     view = sb.board_view(events, 0.0)
     out = {
         "run": run,
-        "state": sb.run_state(events),
+        "state": sb.display_state(events),
         "objective": (view.get("brief") or {}).get("objective", ""),
         "name": (view.get("brief") or {}).get("name", ""),
         "started_at": view.get("started_at"),
@@ -683,6 +683,14 @@ async def arm_goal_patrol(state: Any, root: str, source: str) -> str:
         has = await asyncio.to_thread(ledger_routes.has_own_ledger, chat)
         if not has:
             return "no-ledger"
+        # The patrol watches work items. With none open it would fire on its timer
+        # for nothing: Conductor mode's watch ends only once items exist and close
+        # (e2e v2, Grok N2). Runs wake the orchestrator at their end without it.
+        open_items = await asyncio.to_thread(
+            lambda: ledger_routes.list_own_items(chat, open_only=True)
+        )
+        if not open_items:
+            return "no-open-item"
         outcome, reason = await conductor_patrol.ensure_patrol(
             state, chat, has_ledger=True, source=source
         )
@@ -871,6 +879,29 @@ def _live_run(root: str, raw: Any, what: str) -> str:
     return _pick_run(root, None)
 
 
+async def _note_decision(state: Any, key: str, line: str) -> None:
+    """Append *line* to the chat's ``notes/decisions.md`` (best effort, never fails)."""
+    from kiro_crew import swarm_files
+
+    try:
+        files = await asyncio.to_thread(_run_files_root, state, key)
+        if files:
+            await asyncio.to_thread(swarm_files.append_decision, files, line)
+    except Exception:
+        logger.debug("swarm: decision not noted for %s", key, exc_info=True)
+
+
+def _raise_to(needed: float | None, budget: float | None) -> float | None:
+    """The smallest raise the panel names: the stop rule's figure, and always above
+    the budget now set (a raise must exceed it)."""
+    if needed is None:
+        return None
+    floor = swarm_runtime.raise_floor(needed)
+    if budget is not None and floor <= budget:
+        return swarm_runtime.raise_floor(budget)  # a raise must exceed the budget now set
+    return floor
+
+
 def _view(
     rt: swarm_runtime.SwarmRuntime,
     key: str,
@@ -909,7 +940,7 @@ def _view(
             "rate": round(ledger.rate, 4),
             "over": round(ledger.over, 4),
             "spend_rate": round(ledger.spend_rate(), 4),
-            "needed": rt.budget_needed(key, events),
+            "needed": _raise_to(rt.budget_needed(key, events), sb.budget_of(events)),
             "running": sorted(ledger.in_flight),
             "by": {
                 (sb.FACILITATOR if k == root else names.get(k, k)): round(v, 4)
@@ -1012,6 +1043,7 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
     try:
         if op == "start":
             run = body.pop("run", None)
+            reason = str(body.pop("reason", "") or "").strip()
             brief = sb.parse_brief(body)
             over = swarm_mode.member_cap_refusal(brief.member_cap)
             if over:
@@ -1036,6 +1068,24 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             if why:
                 audit(root, "brief", "denied", "daily_ceiling")
                 return _refuse("daily_ceiling", why, 409)
+            if brief.budget_credits is not None:
+                # The same floor Start applies, said now, so the brief is fixed before
+                # the person presses Start on a run that would be held at once.
+                allowance = await asyncio.to_thread(_allowance, root)
+                rate = await asyncio.to_thread(
+                    swarm_runtime.model_rate_prior, brief.model, rt.clock()
+                )
+                floor = swarm_runtime.smallest_budget(brief, allowance, rate)
+                if brief.budget_credits < floor:
+                    audit(root, "brief", "denied", "budget_too_small")
+                    return _refuse(
+                        "budget_too_small",
+                        f"a budget of {brief.budget_credits:g} credits is held before a first "
+                        f"member turn can finish: with {brief.members_at_start} members at "
+                        f"start and about {rate:g} credits a second per turn, the run needs at "
+                        f"least {floor:g}. Raise budget_credits, or start fewer members.",
+                        409,
+                    )
             if swarm_mode.autostart_posture(state, slot) and budget_required_text(brief):
                 # Under YOLO or Trust all the brief would start at once: refused, so the
                 # orchestrator sends it again with a budget.
@@ -1047,6 +1097,17 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             key = str(written["board"])
             rt.track(key)
             audit(key, "brief", "ok", f"style={brief.style}")
+            await _note_decision(
+                state,
+                key,
+                f"run {written['run']} {brief.name or '(unnamed)'}: model "
+                f"{brief.model or 'default'}"
+                + (f" (roster {', '.join(brief.member_models)})" if brief.member_models else "")
+                + f", {brief.members_at_start} members at start, cap {brief.member_cap}, "
+                f"budget {brief.budget_credits if brief.budget_credits is not None else 'none'}, "
+                f"{brief.time_limit_min} min, tools {brief.tools}, style {brief.style}; "
+                f"reason: {reason or 'not given'}",
+            )
             await arm_goal_patrol(state, key, "swarm-start")
             auto = swarm_mode.autostart_posture(state, slot)
             held_back = ""
@@ -1089,6 +1150,9 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             )
         if op == "status":
             note = body.get("note")
+            decision = str(body.get("decision") or "").strip()
+            if decision:
+                await _note_decision(state, root, decision)
             root = _live_run(root, body.get("run"), "post a note")
             if note:
                 noted, events = await rt.call(
@@ -1202,8 +1266,19 @@ async def api_swarm_member(request: web.Request) -> web.Response:
             mine_row: dict[str, Any] = next(
                 (r for r in view.get("slots") or [] if r["slot"] == sid), {}
             )
+            state_now = sb.run_state(events, rt.clock())
+            budget_now = sb.budget_of(events)
             return _json(
                 {
+                    # The run's state now: what a member acts on. Older budget_reached
+                    # entries in the threads or changes are history after a raise.
+                    "run_state": (
+                        "held at its budget (budget_reached): stop spending until the "
+                        "person raises it"
+                        if state_now == sb.STATE_BUDGET
+                        else state_now
+                    )
+                    + (f"; budget {budget_now:g} credits" if budget_now is not None else ""),
                     "you": me,
                     "role": row["role"],
                     "your_folder": mine_row.get("folder", ""),
@@ -1407,15 +1482,17 @@ async def _start_run(
     """
     allowance = await asyncio.to_thread(_allowance, key)
     brief = sb.parse_brief(sb.brief_of(await rt.events(key)) or {})
-    floor = swarm_runtime.smallest_budget(brief, allowance)
-    if brief.budget_credits is not None and brief.budget_credits <= floor:
+    rate = await asyncio.to_thread(swarm_runtime.model_rate_prior, brief.model, rt.clock())
+    floor = swarm_runtime.smallest_budget(brief, allowance, rate)
+    if brief.budget_credits is not None and brief.budget_credits < floor:
         audit(key, "auto_start" if auto else "start", "denied", "budget_too_small")
         return _refuse(
             "budget_too_small",
-            f"a budget of {brief.budget_credits:g} credits cannot admit one member turn: the "
-            f"facilitator's closeout allowance ({allowance:g}) plus the reserve for one running "
-            f"turn ({floor - allowance:g}) is {floor:g}. Set the budget above {floor:g}, and "
-            f"about {floor - allowance:g} more for each member that should run at once.",
+            f"a budget of {brief.budget_credits:g} credits is held before a first member turn "
+            f"can finish: the closeout allowance ({allowance:g}), the reserve for each of the "
+            f"{brief.members_at_start} members at start, and one member turn at about "
+            f"{rate:g} credits a second come to {floor:g}. Set the budget to at least "
+            f"{floor:g}.",
             409,
         )
     why = await asyncio.to_thread(deny_profile_refusal, brief)

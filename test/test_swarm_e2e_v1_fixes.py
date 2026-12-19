@@ -78,20 +78,20 @@ def test_the_run_measures_its_own_rate_from_ended_turns(
     k1, k2 = _members(env)
     env["state"].slots[k1].running = True
     _run(rt.tick_root(ROOT))
-    env["clock"][0] += 100
+    env["clock"][0] += 150
     _run(rt.tick_root(ROOT))
     env["state"].slots[k1].running = False
-    rows[k1] = [(env["clock"][0], 7.5)]  # 7.5 credits over 100 s
+    rows[k1] = [(env["clock"][0], 11.25)]  # 11.25 credits over 150 s
     _run(rt.tick_root(ROOT))
     env["clock"][0] += srt.SETTLE_EVERY_SECS + 1
     _run(rt.tick_root(ROOT))
     ledger = rt.budgets[ROOT]
-    assert ledger.settled == pytest.approx(7.5)
+    assert ledger.settled == pytest.approx(11.25)
     assert ledger.spend_rate() == pytest.approx(0.075, rel=0.2)
     # The live spend is on the board while the run runs, not only at its end.
     live = [e for e in _events() if e.get("kind") == "spend" and not e.get("final")]
-    assert live and live[-1]["settled"] == pytest.approx(7.5)
-    assert sb.manifest(ROOT, _events())["spend"]["settled"] == pytest.approx(7.5)
+    assert live and live[-1]["settled"] == pytest.approx(11.25)
+    assert sb.manifest(ROOT, _events())["spend"]["settled"] == pytest.approx(11.25)
     _ = k2
 
 
@@ -122,7 +122,7 @@ def test_a_raise_above_what_the_stop_needs_lifts_the_hold_and_the_run_continues(
     rt = env["rt"]
     _run(_settle_dispatch(rt))
     keys = _members(env)
-    rows[keys[0]] = [(env["clock"][0] + 1, 9.0)]
+    rows[keys[0]] = [(env["clock"][0] + 1, 9.5)]
     env["clock"][0] += 2
     _run(rt.tick_root(ROOT))
     env["clock"][0] += srt.SETTLE_EVERY_SECS + 1
@@ -186,6 +186,13 @@ def test_a_chat_with_a_ledger_goal_gets_the_conductor_patrol(
     assert _run(routes.arm_goal_patrol(None, sb.board_key(ROOT, 2), "swarm-start")) == "no-ledger"
     assert calls == []
     monkeypatch.setattr(ledger_routes, "has_own_ledger", lambda key: key == ROOT)
+    # e2e v2 (Grok N2): a goal with no open item arms nothing
+    monkeypatch.setattr(ledger_routes, "list_own_items", lambda key, **kw: [])
+    assert (
+        _run(routes.arm_goal_patrol(None, sb.board_key(ROOT, 2), "swarm-start")) == "no-open-item"
+    )
+    assert calls == []
+    monkeypatch.setattr(ledger_routes, "list_own_items", lambda key, **kw: [{"id": "it_1"}])
     out = _run(routes.arm_goal_patrol(None, sb.board_key(ROOT, 2), "swarm-start"))
     assert out.startswith(conductor_patrol.ARMED) and calls == [(ROOT, "swarm-start")]
 
@@ -206,6 +213,9 @@ def test_every_run_end_wakes_the_orchestrator_and_rearms_the_patrol(
     rt = env["rt"]
     _run(_settle_dispatch(rt))
     _run(rt.finish(ROOT, sb.STATE_STOPPED, "person", who=sb.PERSON))
+    assert armed == []  # not until the run is settled
+    env["clock"][0] += srt.FINAL_SETTLE_DELAY_SECS + 1
+    _run(rt.tick_root(ROOT))
     assert armed == ["swarm-run-ended"]
     assert any("ended" in str(t) for _, t in rt.delivered) or rt._fac_pending
 

@@ -66,6 +66,11 @@ _TOOLS: list[dict[str, Any]] = [
                     "maxLength": 128,
                     "description": "The run's model id (members, recruits and the checker); omit for the gateway default. Must be a model this login offers.",
                 },
+                "reason": {
+                    "type": "string",
+                    "maxLength": 1000,
+                    "description": "Why this model, size and budget for this run (one line). Kiro Crew writes it, with the run's limits, to the chat's notes/decisions.md.",
+                },
                 "member_models": {
                     "type": "array",
                     "maxItems": 60,
@@ -89,7 +94,7 @@ _TOOLS: list[dict[str, Any]] = [
                     "type": "integer",
                     "minimum": 2,
                     "maximum": 60,
-                    "description": "Most members the run may plan (default 5); at most this host's agent.swarm_max_member_cap (12 unless set, up to 60).",
+                    "description": "Most members the run may plan (default 5); at most this host's agent.swarm_max_member_cap (up to 60).",
                 },
                 "time_limit_min": {
                     "type": "integer",
@@ -156,6 +161,14 @@ _TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "maxLength": 4000,
                     "description": "The person's words to post as a note every member reads.",
+                },
+                "decision": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "description": (
+                        "One line for the chat's notes/decisions.md (dated by Kiro Crew): "
+                        "what you decided, why, and the run or work item it concerns."
+                    ),
                 },
             },
             "additionalProperties": False,

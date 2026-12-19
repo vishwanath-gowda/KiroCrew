@@ -988,6 +988,11 @@ def test_m3_research_accept_has_an_outcome(env: dict[str, Any]) -> None:
     sb.post(ROOT, "c1", "check", {"result": "pass", "text": "ok"})
     _run(rt.tick_root(ROOT))
     view = sb.board_view(_events(), env["clock"][0])
+    # Finishing until the final spend is settled, then accepted.
+    assert view["state"] == "finishing" and view["ended_as"] == "accepted"
+    env["clock"][0] += srt.FINAL_SETTLE_DELAY_SECS + 1
+    _run(rt.tick_root(ROOT))
+    view = sb.board_view(_events(), env["clock"][0])
     assert view["state"] == "accepted" and view["outcome"]["kind"] == "accepted"
     assert view["seconds_left"] is None
 
@@ -1143,6 +1148,10 @@ def test_two_runs_are_isolated_in_members_budget_hold_and_stop(env: dict[str, An
     assert set(rt.closed) == run2
     assert sb.run_state(sb.read_events(ROOT)) == sb.STATE_RUNNING
     assert swarm_hold.record(k2) is None
+    # The facilitator is woken once run 2 is settled (shown as finishing until then).
+    env["clock"][0] += srt.FINAL_SETTLE_DELAY_SECS + 1
+    _run(rt.tick_root(k2))
+    _run(rt._flush_facilitator(ROOT))
     assert any("run 2: the swarm run ended" in t for k, t in rt.delivered if k == ROOT)
 
 

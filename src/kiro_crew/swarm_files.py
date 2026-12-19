@@ -90,6 +90,24 @@ def ensure_notes(run_root: Path | str) -> Path:
     return folder
 
 
+def append_decision(run_root: Path | str, line: str) -> Path:
+    """Append one dated line to the chat's ``notes/decisions.md``; its path.
+
+    The orchestrator has no file write: its decisions (each run's model, size and
+    budget with the reason, and any line it records with ``swarm_status
+    decision=...``) land here through Kiro Crew. One line, never a rewrite.
+    """
+    import time
+
+    folder = ensure_notes(run_root)
+    path = folder / "decisions.md"
+    text = " ".join(str(line).split())[:2000]
+    stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(f"- {stamp} {text}\n")
+    return path
+
+
 def write_run_index(run_root: Path | str, rows: list[dict[str, object]]) -> Path:
     """Write the chat's run index (``notes/runs.json``) atomically; its path."""
     import json

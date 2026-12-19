@@ -49,10 +49,92 @@ ACCEPTED_BACKENDS: Final[frozenset[str]] = frozenset({"", "kas"})
 START_ENABLED: bool = True
 TICK_SECS: Final[float] = 1.0
 SETTLE_EVERY_SECS: Final[float] = 10.0
-#: Credits per second one running member turn is held at before the run has measured
-#: its own rate (tester runs measured 0.01-0.05). Only for a backend that bills a turn
-#: when it ends; a backend that streams credits is read as it bills.
-SPEND_RATE_PRIOR: Final[float] = 0.03
+#: Credits per second one running member turn is held at before this run's model has a
+#: measured rate (only for a backend that bills a turn when it ends; a backend that
+#: streams credits is read as it bills). Conservative: an over-read stops a run a little
+#: early, an under-read lets the first turns pass the budget (e2e v2: Opus members
+#: billed about 0.075/s against a 0.03 prior and ended 62% over).
+SPEND_RATE_PRIOR: Final[float] = 0.1
+#: A model's rate before the gateway has seen enough of its turns: credits per second
+#: of turn, matched by substring of the model id, first match wins.
+MODEL_RATE_TABLE: Final[tuple[tuple[str, float], ...]] = (
+    ("opus", 0.09),
+    ("gpt-5", 0.07),
+    ("grok", 0.06),
+    ("sonnet", 0.05),
+    ("haiku", 0.015),
+)
+#: Turn-seconds of a model's settled turns the gateway needs before it trusts their rate.
+MODEL_RATE_MIN_SECS: Final[float] = 120.0
+#: How long the gateway's per-model rates are reused before the usage log is read again.
+MODEL_RATE_CACHE_SECS: Final[float] = 600.0
+_MODEL_RATES: dict[str, tuple[float, float]] = {}
+
+
+def _resolve_model(model: str) -> str:
+    """The model id a run's members run on: the brief's, else the gateway default."""
+    if model and model != "auto":
+        return model
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        return str(KiroCrewConfig.load().agent.model or "")
+    except Exception:
+        return ""
+
+
+def _gateway_model_rate(model: str, now: float) -> float | None:
+    """Credits per turn-second of *model*'s settled turns over the last day on this
+    gateway (the usage log's rows), or ``None`` with too few. Blocking; cached."""
+    held = _MODEL_RATES.get(model)
+    if held is not None and now - held[0] < MODEL_RATE_CACHE_SECS:
+        return held[1] or None
+    rate = 0.0
+    try:
+        import json
+
+        from kiro_crew.dashboard.handlers.usage import _shards_in_window
+
+        credits = secs = 0.0
+        for shard in _shards_in_window(1.0):
+            with open(shard, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if model not in line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if row.get("model") != model:
+                        continue
+                    c, d = row.get("credits"), row.get("duration_ms")
+                    if isinstance(c, (int, float)) and isinstance(d, (int, float)) and d > 0:
+                        credits += float(c)
+                        secs += float(d) / 1000.0
+        if secs >= MODEL_RATE_MIN_SECS and credits > 0:
+            rate = credits / secs
+    except Exception:
+        logger.debug("swarm: model rate for %s not read", model, exc_info=True)
+    _MODEL_RATES[model] = (now, rate)
+    return rate or None
+
+
+def model_rate_prior(model: str, now: float) -> float:
+    """The live-estimate rate for a run on *model* before its own turns settle: the
+    gateway's measured rate for that model, else :data:`MODEL_RATE_TABLE`, else the
+    conservative :data:`SPEND_RATE_PRIOR`. Blocking (reads the usage log, cached)."""
+    resolved = _resolve_model(model)
+    if resolved:
+        measured = _gateway_model_rate(resolved, now)
+        if measured is not None:
+            return measured
+        low = resolved.lower()
+        for needle, rate in MODEL_RATE_TABLE:
+            if needle in low:
+                return rate
+    return SPEND_RATE_PRIOR
+
+
 WAKE_MIN_GAP_SECS: Final[float] = 60.0
 WAKE_MAX_PER_HOUR: Final[int] = 12
 DISPATCH_RETRY_SECS: Final[float] = 10.0
@@ -187,14 +269,35 @@ def _turn_errored(slot: Any) -> bool:
 _TURN_ROLES: Final[frozenset[str]] = frozenset({"user", "assistant", "inject", "error", "tool"})
 
 
-def smallest_budget(brief: sb.Brief, allowance: float) -> float:
-    """The budget at or below which no member turn can ever be admitted (5.4):
-    the facilitator's allowance plus the reserve ``R`` for one running turn, from
-    the brief's floors."""
+def raise_floor(needed: float) -> float:
+    """The smallest raise (to the cent) above the stop rule's figure *needed*: what the
+    panel shows and what a raise must reach to release the hold."""
+    import math
+
+    return (math.floor(needed * 100 + 1e-9) + 1) / 100
+
+
+#: The turn length a start's minimum budget assumes for one member turn.
+START_TURN_SECS: Final[float] = 60.0
+
+
+def smallest_budget(brief: sb.Brief, allowance: float, rate: float | None = None) -> float:
+    """The smallest budget a run can start on (5.4): the stop rule's own figure
+    (:func:`sb.stop_line`) with nothing spent and every member at start running, plus
+    one member turn at the run model's rate (*rate*, credits a second, over
+    :data:`START_TURN_SECS`). Below it the run is held before any member's first turn
+    can finish (e2e v2: 4 credits for 2 members held at 0.03 spent)."""
     reserve = sb.Reserve(
         margin=brief.margin_floor, rate=brief.rate_floor, turn_grace=CANCEL_GRACE_SECS
     ).value
-    return allowance + reserve
+    line = sb.stop_line(
+        settled=0.0,
+        in_flight=(),
+        reserve=reserve,
+        running=max(1, int(brief.members_at_start)),
+        allowance_unspent=allowance,
+    )
+    return round(line + (rate or 0.0) * START_TURN_SECS, 2)
 
 
 class _Budget:
@@ -218,6 +321,11 @@ class _Budget:
         #: measured spend rate, which estimates a turn whose backend bills only at its end.
         self.member_turn_secs = 0.0
         self.member_settled = 0.0
+        #: The run model's prior (``model_rate_prior``), set when the ledger opens.
+        self.rate_prior = SPEND_RATE_PRIOR
+        #: Turn-seconds of this run's settled member turns, from the usage log's
+        #: ``duration_ms``: what :meth:`spend_rate` divides by once turns settle.
+        self.settled_turn_secs = 0.0
         #: The settled figure the last live ``spend`` event carried.
         self.last_spend_event = 0.0
 
@@ -227,12 +335,16 @@ class _Budget:
     def spend_rate(self) -> float:
         """Credits per second one running member turn is estimated to bill.
 
-        Measured from this run's ended member turns once there are some, else
-        :data:`SPEND_RATE_PRIOR`. An estimate, not a bound (the budget is best-effort).
+        This run's own settled member turns (credits per turn-second the usage log
+        recorded) once there are some, never below the model's prior while fewer than
+        two minutes of turns have settled; before that the run model's prior
+        (:func:`model_rate_prior`). An estimate, not a bound (the budget is best-effort).
         """
-        if self.member_turn_secs >= 1.0 and self.member_settled > 0:
-            return self.member_settled / self.member_turn_secs
-        return SPEND_RATE_PRIOR
+        secs = self.settled_turn_secs or self.member_turn_secs
+        if secs >= 1.0 and self.member_settled > 0:
+            own = self.member_settled / secs
+            return own if secs >= MODEL_RATE_MIN_SECS else max(own, self.rate_prior)
+        return self.rate_prior
 
     def observe(
         self,
@@ -312,6 +424,8 @@ class SwarmRuntime:
         #: member start passes (``_dispatch_paced``), shown on every Status tab.
         self.host_memory: dict[str, float] = {}
         self._host_read_at = 0.0
+        #: Ended runs whose facilitator wake waits for the final settle.
+        self._end_wake_pending: set[str] = set()
         #: ``session -> (pending approval ids, first seen)``: a member waiting on a
         #: person's approval card, shown on the panel (e2e v1).
         self._approval_waits: dict[str, tuple[frozenset[str], float]] = {}
@@ -530,11 +644,16 @@ class SwarmRuntime:
         if state in sb.TERMINAL_STATES:
             if await self._end_cleanup(root, events):
                 self._roots.discard(root)
+                await self._wake_settled(root, state)
             return
         if state == sb.STATE_PROPOSED:
             return
         if root not in self.budgets:
             self.budgets[root] = _Budget(sb.brief_of(events) or {})
+            model = str((sb.brief_of(events) or {}).get("model") or "")
+            self.budgets[root].rate_prior = await asyncio.to_thread(
+                model_rate_prior, model, self.clock()
+            )
             await self._settle(root, events, force=True)
             await self._write_manifest(root)
         deadline = sb.deadline_of(events)
@@ -1862,6 +1981,8 @@ class SwarmRuntime:
             *[r["session"] for r in sb.slots_of(events).values() if r["session"]],
         ]
 
+        member_secs = [0.0]
+
         def _sum() -> dict[str, float]:
             from kiro_crew.dashboard.handlers.usage_spend import slot_turn_usage
 
@@ -1881,6 +2002,9 @@ class SwarmRuntime:
                         continue
                     if t >= started_at and isinstance(row.get("credits"), (int, float)):
                         total += float(row["credits"])
+                        d = row.get("duration_ms")
+                        if key != sb.chat_of(root) and isinstance(d, (int, float)) and d > 0:
+                            member_secs[0] += float(d) / 1000.0
                 out[key] = total
             return out
 
@@ -1893,6 +2017,7 @@ class SwarmRuntime:
         ledger.settled_by = by
         ledger.settled = sum(by.values())
         ledger.member_settled = sum(v for k, v in by.items() if k != sb.chat_of(root))
+        ledger.settled_turn_secs = member_secs[0]
         if changed:
             swarm_mode.invalidate_daily(root)
             if until is None and round(ledger.settled, 4) != ledger.last_spend_event:
@@ -1948,9 +2073,8 @@ class SwarmRuntime:
         await self._wake_all(
             root, "the run was held at its budget; read the board for its state", exempt=True
         )
-        await self.wake_facilitator(
-            root, "the swarm reached its budget; the person can raise it on the Swarm panel"
-        )
+        # No orchestrator wake: the panel shows the hold and its Raise, and a wake here
+        # was a charged turn that moved the run's own stop figure (e2e v2, Opus N4).
 
     async def _drain(self, root: str, keys: list[str]) -> None:
         """Stop every running member and checker turn; escalate after the grace."""
@@ -1996,11 +2120,11 @@ class SwarmRuntime:
                 "ok": False,
                 "code": "too_small",
                 "reason": (
-                    f"a budget of {to:g} does not admit one more member turn: settled + "
+                    f"a budget of {to:g} would hold the run again at once: settled + "
                     f"running + one reserve per member + the closeout allowance is "
-                    f"{needed:g}. Raise it above {needed:g}."
+                    f"{needed:g}. Raise it to at least {raise_floor(needed):g}."
                 ),
-                "needed": needed,
+                "needed": raise_floor(needed),
             }
         await self.call(
             root,
@@ -2017,11 +2141,13 @@ class SwarmRuntime:
         return {"ok": True, "budget": to}
 
     def budget_needed(self, root: str, events: list[dict[str, Any]]) -> float | None:
-        """The smallest budget the stop rule admits one member turn under, or ``None``.
+        """The budget a raise must reach for the run to go on, or ``None`` (no ledger).
 
-        ``settled + in-flight + R x (running members + 1) + unspent allowance``: the
-        same inequality :func:`sb.admits` and :func:`sb.must_drain` apply, shown so a
-        raise above it is a raise the run continues on.
+        :func:`sb.stop_line` (the stop rule's own figure) with every member and checker
+        a raise lets run counted at the reserve: the turns running now, the turns the
+        hold stopped and owes, and each bound member. A raise to it releases the hold,
+        and the drain does not fire again on the same figures. Shown and enforced
+        through :func:`raise_floor`, the cent above it.
         """
         ledger = self.budgets.get(root)
         if ledger is None:
@@ -2029,11 +2155,15 @@ class SwarmRuntime:
         start = sb.start_event(events) or {}
         allowance = max(0.0, float(start.get("allowance") or 0.0) - ledger.facilitator_spent_after)
         running = sum(1 for k in ledger.in_flight if k != sb.chat_of(root))
+        bound = len(sb.member_sessions(events))
         return round(
-            ledger.settled
-            + sum(ledger.in_flight.values())
-            + ledger.reserve() * (running + 1)
-            + allowance,
+            sb.stop_line(
+                settled=ledger.settled,
+                in_flight=ledger.in_flight.values(),
+                reserve=ledger.reserve(),
+                running=max(running + 1, bound),
+                allowance_unspent=allowance,
+            ),
             4,
         )
 
@@ -2148,6 +2278,21 @@ class SwarmRuntime:
         audit(root, kind, "ok", reason)
         events = await self.events(root)
         settled = await self._end_cleanup(root, events)
+        self._end_wake_pending.add(root)
+        if settled:
+            self._roots.discard(root)
+            await self._wake_settled(root, kind)
+        else:
+            # Shown as finishing until every member is closed and the final spend is
+            # on the board; the tick writes it and then wakes the facilitator.
+            self.track(root)
+        return True
+
+    async def _wake_settled(self, root: str, kind: str) -> None:
+        """Once an ended run is settled: wake the facilitator and re-arm the goal patrol."""
+        if root not in self._end_wake_pending:
+            return
+        self._end_wake_pending.discard(root)
         await self.wake_facilitator(root, f"the swarm run ended: {kind}", urgent=True)
         try:
             from kiro_crew.dashboard.handlers import swarm as swarm_routes
@@ -2155,11 +2300,6 @@ class SwarmRuntime:
             await swarm_routes.arm_goal_patrol(self.state, root, "swarm-run-ended")
         except Exception:
             logger.debug("swarm: goal patrol re-arm failed for %s", root, exc_info=True)
-        if settled:
-            self._roots.discard(root)
-        else:
-            self.track(root)  # the tick writes the final spend
-        return True
 
     async def _end_cleanup(self, root: str, events: list[dict[str, Any]]) -> bool:
         """End an ended run's members; ``True`` once its final spend is on the board.
@@ -2234,7 +2374,17 @@ class SwarmRuntime:
             return True
         if not sb.start_event(events):
             return True
-        end = next((e for e in reversed(events) if e.get("kind") in sb.TERMINAL_STATES), None)
+        # The event that ended the run: a terminal event, or research mode's passing
+        # check (which accepts without one). Without it the wait never elapsed.
+        end = next(
+            (
+                e
+                for e in reversed(events)
+                if e.get("kind") in sb.TERMINAL_STATES
+                or (e.get("kind") == "check_result" and e.get("result") == "pass")
+            ),
+            None,
+        )
         ended_at = float((end or {}).get("at") or self.clock())
         waited = self.clock() - ended_at
         running = any(

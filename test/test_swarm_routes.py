@@ -262,9 +262,11 @@ def test_start_refuses_a_budget_that_cannot_admit_one_member_turn(
     monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
     monkeypatch.setattr(srt, "backend_refusal", lambda state, slot: "")
     monkeypatch.setattr(routes, "_allowance", lambda root: 1.0)
+    monkeypatch.setattr(srt, "model_rate_prior", lambda model, now: 0.05)
     status, body = _call(routes.api_chat_swarm_start, _req(app["app"], "POST", "/start"))
     assert status == 409 and body["code"] == "budget_too_small"
-    assert "2.3" in body["error"]  # allowance 1 + R 1.3 at the default floors
+    # allowance 1 + R 1.3 for each of 3 members + one 60 s turn at 0.05/s
+    assert "7.9" in body["error"]
     assert sb.run_state(sb.read_events(ROOT)) == "proposed"
 
 
@@ -529,3 +531,51 @@ def test_a_member_cap_over_the_setting_is_refused_and_the_view_names_it(
         _req(app["app"], "POST", "/api/swarm/facilitator", {"op": "status"}),
     )
     assert status == 200 and out["memory_hold"] == {"free_gb": 2.0, "floor_gb": 3.5}
+
+
+def test_swarm_start_writes_its_decision_and_status_appends_one(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    run_root = tmp_path / "ws" / "swarm-runs" / ROOT / "run-1"
+    monkeypatch.setattr(routes, "_run_files_root", lambda state, key: str(run_root))
+    status, body = _call(
+        routes.api_swarm_facilitator,
+        _req(
+            app["app"],
+            "POST",
+            "/api/swarm/facilitator",
+            {
+                "op": "start",
+                "objective": "o",
+                "done_when": "d",
+                "members_at_start": 2,
+                "reason": "a second model for independent proof",
+            },
+        ),
+    )
+    assert status == 200, body
+    _call(
+        routes.api_swarm_facilitator,
+        _req(app["app"], "POST", "/api/swarm/facilitator", {"op": "status", "decision": "stop"}),
+    )
+    text = (tmp_path / "ws" / "swarm-runs" / ROOT / "notes" / "decisions.md").read_text()
+    assert "reason: a second model for independent proof" in text
+    assert "2 members at start" in text and text.rstrip().endswith("stop")
+
+
+def test_swarm_start_refuses_a_budget_below_one_turn_and_names_the_minimum(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(routes, "_allowance", lambda root: 1.0)
+    monkeypatch.setattr(srt, "model_rate_prior", lambda model, now: 0.05)
+    status, body = _call(
+        routes.api_swarm_facilitator,
+        _req(
+            app["app"],
+            "POST",
+            "/api/swarm/facilitator",
+            {"op": "start", "objective": "o", "done_when": "d", "budget_credits": 4},
+        ),
+    )
+    assert status == 409 and body["code"] == "budget_too_small"
+    assert "7.9" in body["error"]

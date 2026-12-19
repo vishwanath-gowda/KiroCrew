@@ -63,7 +63,7 @@ function n(v: number | null | undefined, digits = 2): string {
 
 const stateTone: Record<string, string> = {
   proposed: 'text-muted', running: 'text-accent', verifying: 'text-accent',
-  budget_reached: 'text-warn-text', accepted: 'text-ok-text', stopped: 'text-muted', expired: 'text-muted',
+  budget_reached: 'text-warn-text', accepted: 'text-ok-text', stopped: 'text-muted', expired: 'text-muted', finishing: 'text-muted',
 }
 
 const LIVE = ['running', 'verifying', 'budget_reached']
@@ -89,7 +89,7 @@ function Section({ title, testId, children }: { title: string; testId: string; c
   )
 }
 
-function BriefEditor({ brief, onStart, starting, enabled, maxCap = 12 }: {
+function BriefEditor({ brief, onStart, starting, enabled, maxCap = 60 }: {
   brief: SwarmBrief; onStart: (edits: Partial<SwarmBrief>) => void; starting: boolean; enabled: boolean; maxCap?: number
 }) {
   const [style, setStyle] = useState(brief.style)
