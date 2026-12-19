@@ -163,3 +163,85 @@ def test_a_new_swarm_chat_lists_the_cron_wake_tools() -> None:
     assert "mcp-cron" in entry["args"]
     answer = _policy_answer(cfg["managedToolPolicy"], cfg, cfg["name"], None)
     assert sorted(answer["include"]["kirocrew-cron"]) == ["cron_add", "cron_list", "cron_remove"]
+
+
+# ── ruling 4: a standing goal keeps Conductor mode's patrol ──────────────
+
+
+def test_a_chat_with_a_ledger_goal_gets_the_conductor_patrol(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew import conductor_patrol
+    from kiro_crew.dashboard.handlers import swarm as routes
+    from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
+
+    calls: list[tuple[str, str]] = []
+
+    async def ensure(state: Any, key: str, **kw: Any) -> tuple[str, str]:
+        calls.append((key, kw.get("source", "")))
+        return conductor_patrol.ARMED, conductor_patrol.REASON_NO_LOOP
+
+    monkeypatch.setattr(conductor_patrol, "ensure_patrol", ensure)
+    monkeypatch.setattr(ledger_routes, "has_own_ledger", lambda key: False)
+    assert _run(routes.arm_goal_patrol(None, sb.board_key(ROOT, 2), "swarm-start")) == "no-ledger"
+    assert calls == []
+    monkeypatch.setattr(ledger_routes, "has_own_ledger", lambda key: key == ROOT)
+    out = _run(routes.arm_goal_patrol(None, sb.board_key(ROOT, 2), "swarm-start"))
+    assert out.startswith(conductor_patrol.ARMED) and calls == [(ROOT, "swarm-start")]
+
+
+def test_every_run_end_wakes_the_orchestrator_and_rearms_the_patrol(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    from kiro_crew.dashboard.handlers import swarm as routes
+
+    armed: list[str] = []
+
+    async def arm(state: Any, root: str, source: str) -> str:
+        armed.append(source)
+        return "armed"
+
+    monkeypatch.setattr(routes, "arm_goal_patrol", arm)
+    _start(env, members_at_start=2)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    _run(rt.finish(ROOT, sb.STATE_STOPPED, "person", who=sb.PERSON))
+    assert armed == ["swarm-run-ended"]
+    assert any("ended" in str(t) for _, t in rt.delivered) or rt._fac_pending
+
+
+# ── ruling 5: the daily ceiling counts every Swarm chat on the gateway ───
+
+
+def test_the_daily_ceiling_counts_every_swarm_chat_and_its_workers(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.handlers import swarm as routes
+    from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
+
+    monkeypatch.setattr(sb, "swarms_root", lambda home=None: tmp_path / "swarms")
+    monkeypatch.setattr(routes, "daily_ceiling", lambda **k: 100.0)
+    monkeypatch.setattr(routes, "worker_reserve", lambda **k: 10.0)
+    other = "dashboard_chat-2-other"
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
+    sb.record_brief(other, sb.parse_brief({"objective": "o", "done_when": "d"}))
+    items = {
+        other: [
+            SimpleNamespace(
+                item_id="it_00000001", worker_session_key="w-other", retired_bindings=[]
+            )
+        ]
+    }
+    monkeypatch.setattr(
+        ledger_routes, "list_own_items", lambda root, **k: items.get(sb.chat_of(root), [])
+    )
+    spend = {other: 60.0, "w-other": 15.0, ROOT: 5.0}
+    monkeypatch.setattr(routes, "_usage_total", lambda key, *a, **k: spend.get(key, 0.0))
+    # Another chat's 60, its worker's 15 and the open worker's 10 count against this one.
+    assert routes.daily_spend(ROOT, fresh=True) == 80.0
+    assert routes._open_workers(ROOT) == 1
+    why = routes.ceiling_refusal_text(ROOT, 11.0, what="Start", reserved=0.0)
+    assert "this gateway's Swarm mode chats spent 80" in why
+    assert routes.ceiling_refusal_text(ROOT, 4.0, what="Start", reserved=0.0) == ""

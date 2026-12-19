@@ -439,3 +439,4 @@ def invalidate_daily(key: str) -> None:
     from kiro_crew import swarm_board
 
     _DAILY.pop(swarm_board.chat_of(key), None)
+    _DAILY.pop("*gateway*", None)  # the gateway-wide figure (handlers.swarm.GATEWAY_DAILY_KEY)

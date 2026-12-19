@@ -755,3 +755,15 @@ def list_own_items(
     if open_only:
         return [it for it in items if it.state not in work_ledger.TERMINAL_ITEM_STATES]
     return items
+
+
+def has_own_ledger(root_key: str) -> bool:
+    """Whether *root_key* has opened a work ledger (a goal or a first create). Blocking.
+
+    For a gateway-side caller that resolved *root_key* itself (Swarm mode's goal
+    patrol), like :func:`list_own_items`. A failed read answers ``False``.
+    """
+    try:
+        return work_ledger.read_conductor(root_key) is not None
+    except Exception:  # noqa: BLE001 - a read that fails arms nothing
+        return False

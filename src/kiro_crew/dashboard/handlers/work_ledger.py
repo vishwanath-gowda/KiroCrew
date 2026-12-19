@@ -170,6 +170,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tail_events,
         api_work_ledger_accept_eval,
         api_work_ledger_get,
+        has_own_ledger,
         list_own_items,
         worker_holds_open_item,
     )

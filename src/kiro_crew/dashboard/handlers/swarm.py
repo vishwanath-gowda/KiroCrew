@@ -290,6 +290,36 @@ def live_session_keys(state: Any, root: str, *, strict: bool = False) -> set[str
     return keys
 
 
+#: The daily figure's cache key: the ceiling counts the whole gateway, not one chat.
+GATEWAY_DAILY_KEY: str = "*gateway*"
+
+
+def swarm_chats(root: str = "") -> list[str]:
+    """Every Swarm mode chat on this gateway with a board, and *root*'s own. Blocking."""
+    chats = set(sb.list_board_roots())
+    if root:
+        chats.add(sb.chat_of(root))
+    return sorted(chats)
+
+
+def live_sessions_by_creator(state: Any, *, strict: bool = False) -> dict[str, set[str]]:
+    """``{creator chat: live session keys}`` over every live slot. On the event loop,
+    which owns ``state._slots``. *strict* raises :class:`CeilingUnknown` on a failed scan.
+    """
+    out: dict[str, set[str]] = {}
+    try:
+        for slot in list(getattr(state, "_slots", {}).values()):
+            creator = str(getattr(slot, "_created_by", "") or "")
+            key = str(getattr(slot, "key", "") or "")
+            if creator and key:
+                out.setdefault(creator, set()).add(key)
+    except Exception as exc:
+        if strict:
+            raise CeilingUnknown("the chat's live sessions could not be read") from exc
+        logger.debug("swarm: live sessions not read", exc_info=True)
+    return out
+
+
 def _chat_session_keys(
     state: Any, root: str, *, strict: bool = False, live: set[str] | None = None
 ) -> set[str]:
@@ -336,31 +366,40 @@ def daily_spend(
     *,
     fresh: bool = False,
     state: Any = None,
-    live: set[str] | None = None,
+    live: dict[str, set[str]] | set[str] | None = None,
 ) -> float:
-    """Credits *root*'s chat spent since 00:00 UTC: orchestrator, members and workers. Blocking.
+    """Credits every Swarm mode chat on this gateway spent since 00:00 UTC: each
+    orchestrator, its members and its workers. Blocking.
 
-    A usage read that fails is not counted as zero: it raises, and admission refuses.
+    *live* is :func:`live_sessions_by_creator`'s snapshot (a bare set counts as
+    *root*'s own chat's). A usage read that fails is not counted as zero: it
+    raises, and admission refuses.
     """
     import time as _time
 
     t = float(now if now is not None else _time.time())
-    chat = sb.chat_of(root)
-    held = swarm_mode.daily_cached(chat)
+    held = swarm_mode.daily_cached(GATEWAY_DAILY_KEY)
     if not fresh and held is not None and t - held[0] < DAILY_CACHE_SECS:
         return held[1]
     since = _utc_day_start(t)
+    own = sb.chat_of(root)
+    by: dict[str, set[str]] | None = {own: live} if isinstance(live, set) else live
+    keys: set[str] = set()
+    for chat in swarm_chats(own):
+        keys |= _chat_session_keys(
+            state, chat, strict=fresh, live=(by.get(chat, set()) if by is not None else None)
+        )
     total = 0.0
-    for key in _chat_session_keys(state, chat, strict=fresh, live=live):
+    for key in sorted(keys):
         try:
             total += _usage_total(key, since, days=1.0, strict=fresh)
         except OSError as exc:
             raise CeilingUnknown("a usage shard could not be read") from exc
-    swarm_mode.daily_store(chat, t, round(total, 4))
+    swarm_mode.daily_store(GATEWAY_DAILY_KEY, t, round(total, 4))
     return round(total, 4)
 
 
-def _open_workers(root: str) -> int:
+def _chat_open_workers(root: str) -> int:
     """Open worker items of *root*'s chat: every nonterminal item of its own ledger,
     bound or not, marked or not, once per item id. Fails closed: a ledger or dispatch
     record that cannot be read, or holds malformed data, raises :class:`CeilingUnknown`.
@@ -382,14 +421,22 @@ def _open_workers(root: str) -> int:
     return len({it.item_id for it in items})
 
 
-def live_reserve(rt: Any, root: str, *, exclude: str = "", strict: bool = False) -> float:
-    """The unspent budget of every other live run of *root*'s chat (in credits). Blocking.
+def _open_workers(root: str) -> int:
+    """Open worker items of every Swarm mode chat on this gateway (see
+    :func:`_chat_open_workers`). Raises :class:`CeilingUnknown` on a failed read."""
+    return sum(_chat_open_workers(chat) for chat in swarm_chats(root))
 
-    *strict* (admission) raises :class:`CeilingUnknown` for a board it cannot read,
-    which may be a live run's whole budget.
+
+def live_reserve(rt: Any, root: str, *, exclude: str = "", strict: bool = False) -> float:
+    """The unspent budget of every other live run on this gateway (in credits). Blocking.
+
+    Every Swarm mode chat's runs, *exclude* aside. *strict* (admission) raises
+    :class:`CeilingUnknown` for a board it cannot read, which may be a live run's
+    whole budget.
     """
     total = 0.0
-    for key in sb.board_keys(root):
+    keys = [k for chat in swarm_chats(root) for k in sb.board_keys(chat)]
+    for key in keys:
         if key == exclude:
             continue
         try:
@@ -418,14 +465,14 @@ def ceiling_refusal_text(
     state: Any = None,
     rt: Any = None,
     exclude: str = "",
-    live: set[str] | None = None,
+    live: dict[str, set[str]] | set[str] | None = None,
 ) -> str:
-    """Why *what* would pass the chat's daily credit ceiling, or ``""``. Blocking.
+    """Why *what* would pass the gateway's daily credit ceiling, or ``""``. Blocking.
 
-    Admission counts what was spent today (read fresh), plus *reserved* (the unspent
-    budget of the chat's other live runs), plus each open swarm worker at
-    ``agent.swarm_worker_reserve_credits`` (every nonterminal item of the chat's own
-    ledger), plus *add* (the new run's budget). Still
+    The ceiling counts every Swarm mode chat on this gateway: what they spent today
+    (read fresh), plus *reserved* (the unspent budget of every other live run), plus
+    each open swarm worker at ``agent.swarm_worker_reserve_credits`` (every
+    nonterminal item of each chat's own ledger), plus *add* (the new run's budget). Still
     best-effort: a turn already running can go over.
     """
     try:
@@ -450,7 +497,8 @@ def ceiling_refusal_text(
     if committed + max(0.0, add) <= ceiling and committed < ceiling:
         return ""
     return (
-        f"{what} is refused: this chat spent {spent:g} credits today (UTC), other live "
+        f"{what} is refused: this gateway's Swarm mode chats spent {spent:g} credits today "
+        "(UTC), other live "
         f"runs hold {reserved:g} of unspent budget and open workers {workers:g}, against a "
         f"daily ceiling of {ceiling:g} (agent.swarm_daily_credit_ceiling)"
         + (f"; this run's budget of {add:g} would pass it" if add else "")
@@ -580,7 +628,7 @@ async def ceiling_refusal(
     holds :func:`admission_lock`. A check past :data:`ADMISSION_CHECK_SECS` refuses.
     """
     try:
-        live = live_session_keys(state, sb.chat_of(root), strict=True)
+        live = live_sessions_by_creator(state, strict=True)
     except CeilingUnknown as exc:
         logger.warning("swarm: the daily ceiling could not be checked for %s", root, exc_info=True)
         return f"{what} is refused: {exc}, so the daily ceiling cannot be checked"
@@ -615,6 +663,33 @@ async def ceiling_refusal(
             f"{what} is refused: the daily ceiling check took longer than "
             f"{ADMISSION_CHECK_SECS:g}s, so it cannot be checked"
         )
+
+
+async def arm_goal_patrol(state: Any, root: str, source: str) -> str:
+    """Leave a Swarm mode chat that holds a standing goal with Conductor mode's patrol.
+
+    The goal is the chat's work-ledger goal (``work_ledger_record action=goal``);
+    the patrol is :func:`conductor_patrol.ensure_patrol`, unchanged, the same loop a
+    bind arms. It wakes the orchestrator on worker reports and on its timer while
+    it holds open items; run ends wake it too (``SwarmRuntime.finish``), and each
+    one re-arms the patrol if the system had ended it. A chat with no ledger, or a
+    loop a person stopped, gets nothing. Never raises; answers the outcome.
+    """
+    from kiro_crew import conductor_patrol
+    from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
+
+    chat = sb.chat_of(root)
+    try:
+        has = await asyncio.to_thread(ledger_routes.has_own_ledger, chat)
+        if not has:
+            return "no-ledger"
+        outcome, reason = await conductor_patrol.ensure_patrol(
+            state, chat, has_ledger=True, source=source
+        )
+    except Exception:  # noqa: BLE001 - the run already started or ended
+        logger.warning("swarm: goal patrol not armed for %s", chat, exc_info=True)
+        return "failed"
+    return f"{outcome}:{reason}"
 
 
 def budget_required_text(brief: sb.Brief) -> str:
@@ -952,6 +1027,7 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             key = str(written["board"])
             rt.track(key)
             audit(key, "brief", "ok", f"style={brief.style}")
+            await arm_goal_patrol(state, key, "swarm-start")
             auto = swarm_mode.autostart_posture(state, slot)
             held_back = ""
             if auto and not brief.name:
@@ -1364,6 +1440,7 @@ async def _start_run(
             )
     swarm_mode.invalidate_daily(key)
     rt.track(key)
+    await arm_goal_patrol(state, key, "swarm-run-started")
     if auto:
         audit(key, "auto_start", "ok", f"started without a Start press under {auto}")
     else:

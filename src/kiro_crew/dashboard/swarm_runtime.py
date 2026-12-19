@@ -2061,6 +2061,12 @@ class SwarmRuntime:
         events = await self.events(root)
         settled = await self._end_cleanup(root, events)
         await self.wake_facilitator(root, f"the swarm run ended: {kind}", urgent=True)
+        try:
+            from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+            await swarm_routes.arm_goal_patrol(self.state, root, "swarm-run-ended")
+        except Exception:
+            logger.debug("swarm: goal patrol re-arm failed for %s", root, exc_info=True)
         if settled:
             self._roots.discard(root)
         else:
