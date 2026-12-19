@@ -192,14 +192,20 @@ def max_live_runs() -> int:
     return max(1, min(value, 6))
 
 
-def _usage_total(key: str, since: float | None = None, days: float = 31.0) -> float:
-    """*key*'s billed credits from the usage log (since *since*, when given)."""
+def _usage_total(
+    key: str, since: float | None = None, days: float = 31.0, *, strict: bool = False
+) -> float:
+    """*key*'s billed credits from the usage log (since *since*, when given).
+
+    *strict* raises on an unreadable shard or shard folder instead of reading it as
+    no rows (the daily ceiling's admission must not undercount).
+    """
     from datetime import datetime
 
     from kiro_crew.dashboard.handlers.usage_spend import slot_turn_usage
 
     total = 0.0
-    for row in slot_turn_usage(key, days):
+    for row in slot_turn_usage(key, days, strict=strict):
         if not isinstance(row.get("credits"), (int, float)):
             continue
         if since is not None:
@@ -221,13 +227,23 @@ def _usage_total(key: str, since: float | None = None, days: float = 31.0) -> fl
 DAILY_CACHE_SECS: float = 30.0
 
 
-def daily_ceiling() -> float:
-    """``agent.swarm_daily_credit_ceiling`` (0 = off)."""
+class CeilingUnknown(Exception):
+    """Something the daily ceiling must count could not be read: admission refuses."""
+
+
+def daily_ceiling(*, strict: bool = False) -> float:
+    """``agent.swarm_daily_credit_ceiling`` (0 = off).
+
+    *strict* (admission) raises :class:`CeilingUnknown` when the setting cannot be
+    read; otherwise (the panel) the default stands in.
+    """
     try:
         from kiro_crew.config.loader import KiroCrewConfig
 
         value = float(KiroCrewConfig.load().agent.swarm_daily_credit_ceiling)
-    except Exception:
+    except Exception as exc:
+        if strict:
+            raise CeilingUnknown("the daily ceiling setting could not be read") from exc
         value = 200000.0
     return max(0.0, value)
 
@@ -247,7 +263,7 @@ def _utc_day_start(now: float) -> float:
     return float(int(now // 86400) * 86400)
 
 
-def _chat_session_keys(state: Any, root: str) -> set[str]:
+def _chat_session_keys(state: Any, root: str, *, strict: bool = False) -> set[str]:
     """The orchestrator, every member session any run opened, and every worker attempt.
 
     Workers count by every binding a work item had (its retired bindings too) and by
@@ -259,7 +275,9 @@ def _chat_session_keys(state: Any, root: str) -> set[str]:
     for key in sb.board_keys(root):
         try:
             events = sb.read_events(key)
-        except sb.SwarmError:
+        except sb.SwarmError as exc:
+            if strict:
+                raise CeilingUnknown(f"run {sb.run_of(key)}'s board could not be read") from exc
             continue
         keys.update(
             str(ev["session"])
@@ -273,7 +291,9 @@ def _chat_session_keys(state: Any, root: str) -> set[str]:
             for old in it.retired_bindings or []:
                 if isinstance(old, dict) and old.get("worker_session_key"):
                     keys.add(str(old["worker_session_key"]))
-    except Exception:
+    except Exception as exc:
+        if strict:
+            raise CeilingUnknown("the chat's work ledger could not be read") from exc
         logger.debug("swarm: no work ledger read for %s", root, exc_info=True)
     try:
         for slot in list(getattr(state, "_slots", {}).values()):
@@ -301,42 +321,49 @@ def daily_spend(
         return held[1]
     since = _utc_day_start(t)
     total = 0.0
-    for key in _chat_session_keys(state, chat):
-        total += _usage_total(key, since, days=1.0)
+    for key in _chat_session_keys(state, chat, strict=fresh):
+        try:
+            total += _usage_total(key, since, days=1.0, strict=fresh)
+        except OSError as exc:
+            raise CeilingUnknown("a usage shard could not be read") from exc
     swarm_mode.daily_store(chat, t, round(total, 4))
     return round(total, 4)
 
 
 def _open_workers(root: str) -> int:
+    """Open, bound worker items of *root*'s chat. Raises :class:`CeilingUnknown` on a failed read."""
     from kiro_crew import work_ledger
     from kiro_crew.work_ledger_records import TERMINAL_ITEM_STATES
 
     try:
-        return sum(
-            1
-            for it in work_ledger.list_work_items(root)
-            if it.state not in TERMINAL_ITEM_STATES and it.worker_session_key
-        )
-    except Exception:
-        return 0
+        items = work_ledger.list_work_items(root)
+    except Exception as exc:
+        raise CeilingUnknown("the chat's work ledger could not be read") from exc
+    return sum(1 for it in items if it.state not in TERMINAL_ITEM_STATES and it.worker_session_key)
 
 
-def live_reserve(rt: swarm_runtime.SwarmRuntime, root: str, *, exclude: str = "") -> float:
-    """The unspent budget of every other live run of *root*'s chat (in credits)."""
+def live_reserve(rt: Any, root: str, *, exclude: str = "", strict: bool = False) -> float:
+    """The unspent budget of every other live run of *root*'s chat (in credits). Blocking.
+
+    *strict* (admission) raises :class:`CeilingUnknown` for a board it cannot read,
+    which may be a live run's whole budget.
+    """
     total = 0.0
     for key in sb.board_keys(root):
         if key == exclude:
             continue
         try:
             events = sb.read_events(key)
-        except sb.SwarmError:
+        except sb.SwarmError as exc:
+            if strict:
+                raise CeilingUnknown(f"run {sb.run_of(key)}'s board could not be read") from exc
             continue
         if sb.run_state(events) not in sb.LIVE_STATES:
             continue
         budget = sb.budget_of(events)
         if budget is None:
             continue
-        ledger = rt.budgets.get(key)
+        ledger = getattr(rt, "budgets", {}).get(key)
         settled = (ledger.settled + sum(ledger.in_flight.values())) if ledger else 0.0
         total += max(0.0, float(budget) - settled)
     return total
@@ -347,8 +374,10 @@ def ceiling_refusal_text(
     add: float = 0.0,
     *,
     what: str,
-    reserved: float = 0.0,
+    reserved: float | None = None,
     state: Any = None,
+    rt: Any = None,
+    exclude: str = "",
 ) -> str:
     """Why *what* would pass the chat's daily credit ceiling, or ``""``. Blocking.
 
@@ -357,15 +386,20 @@ def ceiling_refusal_text(
     ``agent.swarm_worker_reserve_credits``, plus *add* (the new run's budget). Still
     best-effort: a turn already running can go over.
     """
-    ceiling = daily_ceiling()
-    if ceiling <= 0:
-        return ""
     try:
+        ceiling = daily_ceiling(strict=True)
+        if ceiling <= 0:
+            return ""
         spent = daily_spend(root, fresh=True, state=state)
-    except Exception:
-        logger.warning("swarm: today's spend could not be read for %s", root, exc_info=True)
-        return f"{what} is refused: today's spend could not be read, so the daily ceiling cannot be checked"
-    workers = _open_workers(sb.chat_of(root)) * worker_reserve()
+        if reserved is None:
+            reserved = live_reserve(rt, root, exclude=exclude, strict=True)
+        workers = _open_workers(sb.chat_of(root)) * worker_reserve()
+    except Exception as exc:
+        # Fail closed: what the ceiling must count is unknown (the setting, a board,
+        # the work ledger or a usage shard could not be read).
+        logger.warning("swarm: the daily ceiling could not be checked for %s", root, exc_info=True)
+        why = str(exc) if isinstance(exc, CeilingUnknown) else "today's spend could not be read"
+        return f"{what} is refused: {why}, so the daily ceiling cannot be checked"
     committed = spent + reserved + workers
     if committed + max(0.0, add) <= ceiling and committed < ceiling:
         return ""
@@ -379,7 +413,11 @@ def ceiling_refusal_text(
 
 def budget_required_text(brief: sb.Brief) -> str:
     """Why a brief with no budget may not start while a ceiling is set, or ``""``."""
-    if brief.budget_credits is not None or daily_ceiling() <= 0:
+    try:
+        ceiling = daily_ceiling(strict=True)
+    except CeilingUnknown:
+        ceiling = 1.0  # unknown counts as set: a budget is needed
+    if brief.budget_credits is not None or ceiling <= 0:
         return ""
     return (
         "this run has no budget, and the chat has a daily credit ceiling "
@@ -396,16 +434,14 @@ async def dispatch_ceiling_refusal(state: Any, caller_key: str) -> web.Response 
     if root is None:
         return None
     key = str(getattr(root, "key", ""))
-    rt = swarm_runtime.get()
-    reserved = live_reserve(rt, key) if rt is not None else 0.0
     why = await asyncio.to_thread(
         functools.partial(
             ceiling_refusal_text,
             key,
             worker_reserve(),
             what="this dispatch",
-            reserved=reserved,
             state=state,
+            rt=swarm_runtime.get(),
         )
     )
     swarm_mode.invalidate_daily(key)
@@ -677,8 +713,8 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
                     root,
                     float(brief.budget_credits or 0.0),
                     what="swarm_start",
-                    reserved=live_reserve(rt, root),
                     state=state,
+                    rt=rt,
                 )
             )
             if why:
@@ -1076,8 +1112,9 @@ async def _start_run(
                 key,
                 float(brief.budget_credits or 0.0),
                 what="Start",
-                reserved=live_reserve(rt, key, exclude=key),
                 state=state,
+                rt=rt,
+                exclude=key,
             )
         )
         if why:

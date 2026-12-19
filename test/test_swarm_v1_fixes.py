@@ -352,19 +352,19 @@ def test_start_needs_the_deny_profiles_and_not_the_examples(profiles_dir: Path) 
 
 
 def test_the_daily_ceiling_refuses_past_its_figure(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(routes, "daily_ceiling", lambda: 1000.0)
+    monkeypatch.setattr(routes, "daily_ceiling", lambda **k: 1000.0)
     monkeypatch.setattr(routes, "daily_spend", lambda *a, **k: 900.0)
     assert routes.ceiling_refusal_text(ROOT, 50.0, what="Start") == ""
     why = routes.ceiling_refusal_text(ROOT, 200.0, what="Start")
     assert "daily ceiling of 1000" in why and "would pass it" in why
     monkeypatch.setattr(routes, "daily_spend", lambda *a, **k: 1000.0)
     assert routes.ceiling_refusal_text(ROOT, 0.0, what="this dispatch")
-    monkeypatch.setattr(routes, "daily_ceiling", lambda: 0.0)
+    monkeypatch.setattr(routes, "daily_ceiling", lambda **k: 0.0)
     assert routes.ceiling_refusal_text(ROOT, 1e9, what="Start") == ""
 
 
 def test_a_dispatch_is_checked_only_from_a_swarm_root(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(routes, "daily_ceiling", lambda: 10.0)
+    monkeypatch.setattr(routes, "daily_ceiling", lambda **k: 10.0)
     monkeypatch.setattr(routes, "daily_spend", lambda *a, **k: 10.0)
     root = _Slot(ROOT, swarm_mode.SWARM_AGENT)
     root.agent_kind = "template"

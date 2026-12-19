@@ -234,6 +234,7 @@ def slot_turn_usage(
     *,
     app: str | None = None,
     until: float | None = None,
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
     """Per-turn usage rows for ONE session, oldest first.
 
@@ -272,7 +273,7 @@ def slot_turn_usage(
     timed: list[tuple[float, dict[str, Any]]] = []
     cutoff = (time.time() if until is None else until) - days * 86400
     upper = math.inf if until is None else until
-    for shard_path in _shards_in_window(days, until):
+    for shard_path in _shards_in_window(days, until, strict=strict):
         try:
             with shard_path.open("rb") as fh:
                 for line in bounded_records(fh, shard_path, label="usage"):
@@ -303,6 +304,10 @@ def slot_turn_usage(
                         row["delivered"] = obj["delivered"]
                     timed.append((ts, row))
         except (OSError, UnicodeDecodeError):
+            if strict:
+                # *strict*: an unreadable shard is an error, not "no rows", for a
+                # caller that must not undercount (the Swarm daily ceiling).
+                raise
             continue
     # Stable: rows with the same ``ts`` keep the order they were read in.
     timed.sort(key=lambda pair: pair[0])

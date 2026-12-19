@@ -154,8 +154,8 @@ it needs (servers): every member starts its own copy of each.
 with a name, a message and a schedule (it lands here as a turn), cron_list and \
 cron_remove. A wake carries no script, command or other agent. You have no shell and \
 no file write: file work goes to a dispatched worker. A worker you dispatch cannot \
-post, mail, share, schedule or start another agent (those tools are denied or not \
-mounted); Slack replies and mail checks are \
+post, mail, share, schedule, start another agent or write lessons and memory (those \
+tools are denied or not served to it); Slack replies and mail checks are \
 the person's own scheduled workers. The chat's daily credit ceiling refuses swarm_start \
 and work_dispatch that would pass it, counting live runs' unspent budgets, and while it \
 is set every run needs a budget (budget_credits).
@@ -390,7 +390,21 @@ def mirror_deny_profile(base_agent: str, agent: str) -> None:
 #: mate thread or a chorus share reaches other people). ``kirocrew-work`` stays, so the
 #: worker can report on its item.
 SWARM_WORKER_DROPPED_SERVERS: Final[frozenset[str]] = frozenset(
-    {"kirocrew-cron", "kirocrew-mate", "chorus", "chorus:chorus"}
+    {"kirocrew-cron", "kirocrew-mate", "kirocrew-computer", "chorus", "chorus:chorus"}
+)
+#: The only ``kirocrew-core`` tools a swarm worker is served: reads. ``kirocrew-core``
+#: is named by these refs alone and ``honourToolRefs`` is on, so the server lists these
+#: and refuses every other tool, one added later included (lessons, pinned memory,
+#: messaging, file sends, spawns, monitors, the browser).
+SWARM_WORKER_CORE_TOOLS: Final[tuple[str, ...]] = (
+    "memory_recall",
+    "resource_status",
+    "skill_search",
+    "skill_fetch",
+    "local_knowledge_search",
+    "search_chat_history",
+    "learn_list",
+    "knowledge_list_sources",
 )
 
 
@@ -408,14 +422,21 @@ def _drop_worker_routes(config: dict[str, Any]) -> None:
     and ``managedToolPolicy.excludeServers`` names the ones the control plane mounts on
     every session whatever a spec says.
     """
+    core_refs = [f"@kirocrew-core/{t}" for t in SWARM_WORKER_CORE_TOOLS]
     for field_name in ("tools", "allowedTools"):
         refs = config.get(field_name)
-        if isinstance(refs, list):
-            config[field_name] = [
-                r
-                for r in refs
-                if not (isinstance(r, str) and _ref_server(r) in SWARM_WORKER_DROPPED_SERVERS)
-            ]
+        if not isinstance(refs, list):
+            refs = []
+        kept = [
+            r
+            for r in refs
+            if isinstance(r, str)
+            # "*" would grant every server whole, kirocrew-core included.
+            and r != "*" and _ref_server(r) not in SWARM_WORKER_DROPPED_SERVERS | {"kirocrew-core"}
+        ]
+        # kirocrew-core by its read-only allowlist only, in both lists: the reads need
+        # no approval, and no whole-server ref is left to widen it.
+        config[field_name] = kept + core_refs
     servers = config.get("mcpServers")
     if isinstance(servers, dict):
         for name in list(servers):
@@ -424,10 +445,13 @@ def _drop_worker_routes(config: dict[str, Any]) -> None:
     policy = config.get("managedToolPolicy")
     policy = dict(policy) if isinstance(policy, dict) else {}
     excluded = [x for x in policy.get("excludeServers") or [] if isinstance(x, str)]
-    for name in ("kirocrew-cron", "kirocrew-mate"):
+    for name in ("kirocrew-cron", "kirocrew-mate", "kirocrew-computer"):
         if name not in excluded:
             excluded.append(name)
     policy["excludeServers"] = excluded
+    # The refs above are honoured: a managed server named only by @server/tool refs
+    # serves exactly those tools (kirocrew-core); one named whole is served whole.
+    policy["honourToolRefs"] = True
     config["managedToolPolicy"] = policy
 
 

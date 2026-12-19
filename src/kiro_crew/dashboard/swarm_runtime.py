@@ -417,7 +417,10 @@ class SwarmRuntime:
                 k == key for k, _ in self._retire_pending.values()
             ):
                 await self._close_session("", key)
-        await self._retry_retires()
+        try:
+            await self._retry_retires()
+        except Exception:
+            logger.warning("swarm: a retirement retry failed; it is tried again", exc_info=True)
         for chat in list(self._fac_pending):
             if self.clock() - self._fac_wake_at.get(chat, 0.0) >= WAKE_MIN_GAP_SECS:
                 await self._flush_facilitator(chat)
@@ -548,6 +551,15 @@ class SwarmRuntime:
         slot_row = sb.slots_of(events).get(str(cur["slot"])) or {}
         failed = slot_row.get("state") in (sb.SLOT_FAILED, sb.SLOT_CLOSED)
         if failed or (isinstance(deadline, (int, float)) and now >= deadline):
+            # The checker is closed first: the check is settled, and a next checker
+            # opened, only once the old one is gone.
+            if slot_row.get("state") in sb.BOUND_SLOT_STATES and not await self._retire(
+                root,
+                str(cur["slot"]),
+                str(slot_row.get("session") or ""),
+                [(sb.SLOT_CLOSED, {})],
+            ):
+                return
             await self.call(
                 root,
                 sb.system,
@@ -558,12 +570,6 @@ class SwarmRuntime:
                 reason="checker failed" if failed else "check limit reached",
             )
             audit(root, "check_timeout", "ok", f"{cur['slot']}")
-            await self._retire(
-                root,
-                str(cur["slot"]),
-                str(slot_row.get("session") or ""),
-                [(sb.SLOT_CLOSED, {})],
-            )
             events = await self.events(root)
             if sb.checks_used(events) >= int(brief.get("max_checks", sb.DEFAULT_MAX_CHECKS)):
                 await self.call(
@@ -585,6 +591,11 @@ class SwarmRuntime:
     async def _check_result(
         self, root: str, cur: dict[str, Any], result: str, text: str, events: list[dict[str, Any]]
     ) -> None:
+        slot_row = sb.slots_of(events).get(str(cur["slot"])) or {}
+        if slot_row.get("state") in sb.BOUND_SLOT_STATES and not await self._retire(
+            root, str(cur["slot"]), str(slot_row.get("session") or ""), [(sb.SLOT_CLOSED, {})]
+        ):
+            return  # the result is recorded once the checker is closed
         await self.call(
             root,
             sb.system,
@@ -596,10 +607,6 @@ class SwarmRuntime:
             text=text,
         )
         audit(root, "check_result", "ok", f"{cur['proposal']} {result}")
-        slot_row = sb.slots_of(events).get(str(cur["slot"])) or {}
-        await self._retire(
-            root, str(cur["slot"]), str(slot_row.get("session") or ""), [(sb.SLOT_CLOSED, {})]
-        )
         if result == "pass":
             await self.finish(
                 root,
@@ -1022,15 +1029,29 @@ class SwarmRuntime:
     ) -> bool:
         """Close *key*, then make *moves* (``(to, transition kwargs)``) on slot *sid*.
 
-        When the close fails nothing is written: the slot stays bound to the live
-        session, and the tick tries the close and the moves again (``_retry_retires``).
+        The intent is written to the board first (a ``retire`` event naming the
+        session and the moves), so a restart after the close finishes the retirement
+        (``reconcile_boot``). When the close fails no slot move is written: the slot
+        stays bound to the live session, and the tick tries the close and the moves
+        again (``_retry_retires``). A ``retired`` event closes the intent.
         """
+        if (root, sid) not in self._retire_pending:
+            await self.call(
+                root,
+                sb.system,
+                "retire",
+                slot=sid,
+                session=key,
+                moves=[[to, kw] for to, kw in moves],
+                when=lambda ev: sid not in sb.pending_retirements(ev),
+            )
+        self._retire_pending[(root, sid)] = (key, moves)
         if not await self._close_session(root, key):
-            self._retire_pending[(root, sid)] = (key, moves)
             return False
-        self._retire_pending.pop((root, sid), None)
         for to, kw in moves:
             await self.call(root, sb.transition, sid, to, **kw)
+        await self.call(root, sb.system, "retired", slot=sid, session=key)
+        self._retire_pending.pop((root, sid), None)
         return True
 
     async def _retry_retires(self) -> None:
@@ -1124,7 +1145,14 @@ class SwarmRuntime:
             if state in sb.TERMINAL_STATES:
                 await self._end_cleanup(root, events)
                 continue
+            # A retirement a restart cut between its close and its moves: finish it.
+            pending = sb.pending_retirements(events)
+            for sid, rec in pending.items():
+                self._retire_pending[(root, sid)] = (rec["session"], rec["moves"])
+                await self._retire(root, sid, rec["session"], rec["moves"])
             for sid, row in sb.slots_of(events).items():
+                if sid in pending:
+                    continue
                 if row["state"] == sb.SLOT_DISPATCHING:
                     await self.call(
                         root,
@@ -1535,9 +1563,11 @@ class SwarmRuntime:
         except Exception:
             logger.debug("swarm settle failed for %s", root, exc_info=True)
             return
+        changed = by != ledger.settled_by
         ledger.settled_by = by
         ledger.settled = sum(by.values())
-        swarm_mode.invalidate_daily(root)
+        if changed:
+            swarm_mode.invalidate_daily(root)
         budget = sb.budget_of(events)
         if budget is not None:
             allowance = float(start.get("allowance") or 0.0)
@@ -1861,15 +1891,21 @@ class SwarmRuntime:
             # After a restart the index is empty: find the chat's member sessions by
             # their stamp (verified creator is this root, agent a member spec).
             stamped = set(swarm_mode.member_keys_of_root(self.state, sb.chat_of(root)))
+
             # The stamp names the chat, not the run: leave the sessions another run of
             # the chat binds on a board that still reads.
-            for other in sb.board_keys(root):
-                if other == root:
-                    continue
-                try:
-                    stamped -= set(sb.member_sessions(sb.read_events(other)))
-                except sb.SwarmError:
-                    continue
+            def _others() -> set[str]:
+                bound: set[str] = set()
+                for other in sb.board_keys(root):
+                    if other == root:
+                        continue
+                    try:
+                        bound |= set(sb.member_sessions(sb.read_events(other)))
+                    except sb.SwarmError:
+                        continue
+                return bound
+
+            stamped -= await asyncio.to_thread(_others)
             keys |= stamped
         left = False
         for key in sorted(keys):
@@ -1929,6 +1965,7 @@ class SwarmRuntime:
         self.budgets.clear()
         self.index.clear()
         self._wake_pending.clear()
+        self._retire_pending.clear()
 
 
 _RUNTIME: SwarmRuntime | None = None

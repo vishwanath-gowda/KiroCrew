@@ -230,7 +230,7 @@ def test_live_runs_hold_their_unspent_budget(home: Path) -> None:
 
 
 def test_admission_counts_spend_reserve_and_open_workers(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(routes, "daily_ceiling", lambda: 1000.0)
+    monkeypatch.setattr(routes, "daily_ceiling", lambda **k: 1000.0)
     monkeypatch.setattr(routes, "daily_spend", lambda *a, **k: 300.0)
     monkeypatch.setattr(routes, "worker_reserve", lambda: 100.0)
     monkeypatch.setattr(routes, "_open_workers", lambda root: 2)
@@ -243,7 +243,7 @@ def test_a_spend_read_that_fails_refuses(monkeypatch: pytest.MonkeyPatch) -> Non
     def broken(*a: Any, **k: Any) -> float:
         raise OSError("usage shards unreadable")
 
-    monkeypatch.setattr(routes, "daily_ceiling", lambda: 1000.0)
+    monkeypatch.setattr(routes, "daily_ceiling", lambda **k: 1000.0)
     monkeypatch.setattr(routes, "daily_spend", broken)
     assert "could not be read" in routes.ceiling_refusal_text(ROOT, 0.0, what="Start")
 
@@ -251,10 +251,10 @@ def test_a_spend_read_that_fails_refuses(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_a_run_with_no_budget_needs_one_while_a_ceiling_is_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(routes, "daily_ceiling", lambda: 1000.0)
+    monkeypatch.setattr(routes, "daily_ceiling", lambda **k: 1000.0)
     assert "set budget_credits" in routes.budget_required_text(_brief())
     assert routes.budget_required_text(_brief(budget_credits=10)) == ""
-    monkeypatch.setattr(routes, "daily_ceiling", lambda: 0.0)
+    monkeypatch.setattr(routes, "daily_ceiling", lambda **k: 0.0)
     assert routes.budget_required_text(_brief()) == ""
 
 
@@ -263,7 +263,7 @@ def test_admission_reads_fresh_and_a_settle_drops_the_panel_figure(
 ) -> None:
     reads: list[str] = []
 
-    def usage(key: str, since: Any = None, days: float = 31.0) -> float:
+    def usage(key: str, since: Any = None, days: float = 31.0, **k: Any) -> float:
         reads.append(key)
         return 5.0
 
@@ -327,7 +327,7 @@ def test_the_swarm_worker_spec_drops_cron_mate_and_chorus(
         assert not any(
             t.startswith(("@kirocrew-cron", "@kirocrew-mate", "@chorus")) for t in spec[field]
         )
-    assert "@kirocrew-work" in spec["tools"] and "@kirocrew-core" in spec["tools"]
+    assert "@kirocrew-work" in spec["tools"] and "@kirocrew-core" not in spec["tools"]
     assert set(spec["mcpServers"]) == {"kirocrew-work"}
     assert {"kirocrew-cron", "kirocrew-mate"} <= set(spec["managedToolPolicy"]["excludeServers"])
     # Conductor mode's worker is untouched.

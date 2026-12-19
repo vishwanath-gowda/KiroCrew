@@ -147,7 +147,8 @@ item.
 
 You have no shell and no file write. File work goes to a worker whose acceptance
 names the file. A worker you dispatch opens on `kirocrew-swarm-worker`. It mounts no
-cron, mate or chorus server, and its deny profile refuses the chat, mail,
+cron, mate, computer-use or chorus server, it is served only read-only Kiro Crew
+tools (no lessons, pinned memory or messaging), and its deny profile refuses the chat, mail,
 document-sharing, code-review and ticket MCP write tools and Kiro Crew's own tools that
 message, schedule or start another agent, so it cannot post either: Slack replies and
 mail checks are the person's own scheduled workers, outside this chat. It still runs

@@ -1606,21 +1606,51 @@ NAMES_FILE_NAME: Final[str] = "names.json"
 
 
 def _names_registry(home: Path | None) -> dict[str, Any]:
+    """The host's run-name registry; ``{}`` when there is none yet.
+
+    Fails closed: a registry that exists but cannot be read or is not a JSON object
+    raises ``registry_unreadable``, so a deleted chat's names are never taken to be free.
+    """
+    path = swarms_root(home) / NAMES_FILE_NAME
     try:
-        data = json.loads((swarms_root(home) / NAMES_FILE_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except OSError as exc:
+        raise SwarmError(
+            "registry_unreadable", f"the run-name registry {path.name} could not be read: {exc}"
+        ) from exc
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise SwarmError(
+            "registry_unreadable", f"the run-name registry {path.name} is not valid JSON"
+        ) from exc
+    if not isinstance(data, dict):
+        raise SwarmError("registry_unreadable", f"the run-name registry {path.name} is malformed")
+    return data
 
 
 def _register_name(name: str, chat: str, run: int, home: Path | None) -> None:
-    """Remember *name* host-wide, so a deleted chat's run names stay taken. Names lock held."""
-    data = _names_registry(home)
+    """Remember *name* host-wide, so a deleted chat's run names stay taken. Names lock held.
+
+    A re-brief of the same run replaces that run's earlier name. The file and its
+    folder are flushed before this returns.
+    """
+    data = {
+        k: v
+        for k, v in _names_registry(home).items()
+        if not (isinstance(v, dict) and v.get("chat") == chat and v.get("run") == run)
+    }
     data[name] = {"chat": chat, "run": run, "at": time.time()}
     base = swarms_root(home)
     tmp = base / f".{NAMES_FILE_NAME}.tmp"
-    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(data, indent=1))
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, base / NAMES_FILE_NAME)
+    _fsync_dir(base)
 
 
 def _refuse_taken_name(
@@ -1656,6 +1686,7 @@ def _refuse_taken_name(
                 + (f", or read that run with swarm_status run={n}" if same else ""),
             )
     # A run of a chat that was deleted: its board is gone, its name is still taken.
+    # Read before any board write, so an unreadable registry refuses the brief whole.
     held = _names_registry(home).get(name)
     if isinstance(held, dict) and not (swarm_dir(str(held.get("chat") or ""), home)).is_dir():
         raise SwarmError(
@@ -1863,6 +1894,29 @@ def system(
     except _NoWrite:
         return None
     return written[-1] if written else None
+
+
+def pending_retirements(events: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """``{slot: {"session", "moves"}}`` for every ``retire`` with no ``retired`` after it.
+
+    Written before a member's or checker's session is closed (``SwarmRuntime._retire``),
+    so a restart between the close and the slot's moves finishes the retirement.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for ev in events:
+        sid = ev.get("slot")
+        if not isinstance(sid, str):
+            continue
+        if ev.get("kind") == "retire":
+            moves = [
+                (str(m[0]), dict(m[1]))
+                for m in ev.get("moves") or []
+                if isinstance(m, (list, tuple)) and len(m) == 2 and isinstance(m[1], dict)
+            ]
+            out[sid] = {"session": str(ev.get("session") or ""), "moves": moves}
+        elif ev.get("kind") == "retired":
+            out.pop(sid, None)
+    return out
 
 
 def end_run(

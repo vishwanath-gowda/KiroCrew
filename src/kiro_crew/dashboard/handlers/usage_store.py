@@ -111,7 +111,9 @@ def _shard_path_for(ts: datetime) -> Path:
     return _token_usage_dir() / f"{ts.astimezone().strftime('%Y-%m-%d')}.jsonl"
 
 
-def _shards_in_window(days: float, until: float | None = None) -> list[Path]:
+def _shards_in_window(
+    days: float, until: float | None = None, *, strict: bool = False
+) -> list[Path]:
     """Return shards whose date falls inside the last ``days`` days, oldest day first.
 
     ``until`` (an epoch) anchors the window's END instead of now, so a range
@@ -146,6 +148,9 @@ def _shards_in_window(days: float, until: float | None = None) -> list[Path]:
     try:
         entries = list(shard_dir.iterdir())
     except OSError as exc:
+        if strict:
+            # A caller that must not undercount (an admission check) is told.
+            raise
         logger.warning("usage: cannot list the per-turn usage shard directory: %s", exc)
         return []
     for p in entries:
