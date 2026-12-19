@@ -232,7 +232,7 @@ def test_live_runs_hold_their_unspent_budget(home: Path) -> None:
 def test_admission_counts_spend_reserve_and_open_workers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(routes, "daily_ceiling", lambda **k: 1000.0)
     monkeypatch.setattr(routes, "daily_spend", lambda *a, **k: 300.0)
-    monkeypatch.setattr(routes, "worker_reserve", lambda: 100.0)
+    monkeypatch.setattr(routes, "worker_reserve", lambda **k: 100.0)
     monkeypatch.setattr(routes, "_open_workers", lambda root: 2)
     assert routes.ceiling_refusal_text(ROOT, 400.0, what="Start", reserved=100.0) == ""
     why = routes.ceiling_refusal_text(ROOT, 401.0, what="Start", reserved=100.0)

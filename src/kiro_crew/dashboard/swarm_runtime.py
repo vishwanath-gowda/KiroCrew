@@ -549,15 +549,21 @@ class SwarmRuntime:
                 return
         deadline = cur.get("deadline")
         slot_row = sb.slots_of(events).get(str(cur["slot"])) or {}
-        failed = slot_row.get("state") in (sb.SLOT_FAILED, sb.SLOT_CLOSED)
-        if failed or (isinstance(deadline, (int, float)) and now >= deadline):
+        state = slot_row.get("state")
+        failed = state in (sb.SLOT_FAILED, sb.SLOT_CLOSED)
+        timed_out = isinstance(deadline, (int, float)) and now >= deadline
+        if failed or timed_out:
             # The checker is closed first: the check is settled, and a next checker
-            # opened, only once the old one is gone.
-            if slot_row.get("state") in sb.BOUND_SLOT_STATES and not await self._retire(
+            # opened, only once the old one is gone. A slot not yet bound is closed
+            # too, so it is never dispatched later; a dispatch in flight lands first.
+            if state == sb.SLOT_DISPATCHING or self._retiring(root, str(cur["slot"])):
+                return  # the dispatch lands, or _retry_retires owns the close
+            unbound = {"expect": [sb.SLOT_PLANNED]} if state == sb.SLOT_PLANNED else {}
+            if not failed and not await self._retire(
                 root,
                 str(cur["slot"]),
                 str(slot_row.get("session") or ""),
-                [(sb.SLOT_CLOSED, {})],
+                [(sb.SLOT_CLOSED, unbound)],
             ):
                 return
             await self.call(
@@ -567,7 +573,7 @@ class SwarmRuntime:
                 proposal=cur["proposal"],
                 verification=cur["verification"],
                 slot=cur["slot"],
-                reason="checker failed" if failed else "check limit reached",
+                reason="check limit reached" if timed_out else "checker failed",
             )
             audit(root, "check_timeout", "ok", f"{cur['slot']}")
             events = await self.events(root)
@@ -592,6 +598,8 @@ class SwarmRuntime:
         self, root: str, cur: dict[str, Any], result: str, text: str, events: list[dict[str, Any]]
     ) -> None:
         slot_row = sb.slots_of(events).get(str(cur["slot"])) or {}
+        if self._retiring(root, str(cur["slot"])):
+            return  # _retry_retires owns the close; the result is recorded after it
         if slot_row.get("state") in sb.BOUND_SLOT_STATES and not await self._retire(
             root, str(cur["slot"]), str(slot_row.get("session") or ""), [(sb.SLOT_CLOSED, {})]
         ):

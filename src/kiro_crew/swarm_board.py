@@ -1664,6 +1664,7 @@ def _refuse_taken_name(
     replaced before Start. The caller holds the host's names lock.
     """
     own = chat_of(root)
+    unreadable: set[tuple[str, int]] = set()  # (chat folder, run) whose board failed to read
     for other_root in list_board_roots(home):
         same = other_root == swarm_dir(own, home).name
         chat = own if same else other_root
@@ -1673,7 +1674,8 @@ def _refuse_taken_name(
             try:
                 other = brief_of(read_events(board_key(chat, n), home)) or {}
             except SwarmError:
-                continue  # an unreadable board names nothing we can compare
+                unreadable.add((other_root, n))  # the registry answers for it below
+                continue
             if other.get("name") != name:
                 continue
             where = f"run {n} of this chat" if same else f"run {n} of another Swarm mode chat"
@@ -1688,10 +1690,24 @@ def _refuse_taken_name(
     # A run of a chat that was deleted: its board is gone, its name is still taken.
     # Read before any board write, so an unreadable registry refuses the brief whole.
     held = _names_registry(home).get(name)
-    if isinstance(held, dict) and not (swarm_dir(str(held.get("chat") or ""), home)).is_dir():
+    if not isinstance(held, dict):
+        return
+    held_chat = str(held.get("chat") or "")
+    if not swarm_dir(held_chat, home).is_dir():
         raise SwarmError(
             "run_name_taken",
             f"a run of a deleted Swarm mode chat was named {name}; pick another name",
+        )
+    # A board that could not be read: the registry's entry for it still holds the name.
+    try:
+        held_run = int(held.get("run"))
+    except (TypeError, ValueError):
+        held_run = -1
+    if (held_chat, held_run) in unreadable:
+        raise SwarmError(
+            "run_name_taken",
+            f"run {held_run}, whose board could not be read, is registered as {name}; "
+            "pick another name",
         )
 
 

@@ -248,13 +248,18 @@ def daily_ceiling(*, strict: bool = False) -> float:
     return max(0.0, value)
 
 
-def worker_reserve() -> float:
-    """``agent.swarm_worker_reserve_credits``: what each open swarm worker is held at."""
+def worker_reserve(*, strict: bool = False) -> float:
+    """``agent.swarm_worker_reserve_credits``: what each open swarm worker is held at.
+
+    *strict* (admission) raises :class:`CeilingUnknown` when the setting cannot be read.
+    """
     try:
         from kiro_crew.config.loader import KiroCrewConfig
 
         value = float(KiroCrewConfig.load().agent.swarm_worker_reserve_credits)
-    except Exception:
+    except Exception as exc:
+        if strict:
+            raise CeilingUnknown("the worker reserve setting could not be read") from exc
         value = 2000.0
     return max(0.0, value)
 
@@ -263,11 +268,31 @@ def _utc_day_start(now: float) -> float:
     return float(int(now // 86400) * 86400)
 
 
-def _chat_session_keys(state: Any, root: str, *, strict: bool = False) -> set[str]:
+def live_session_keys(state: Any, root: str, *, strict: bool = False) -> set[str]:
+    """Every live session *root*'s chat created. Call it on the event loop, which owns
+    ``state._slots``. *strict* (admission) raises :class:`CeilingUnknown` on a failed scan.
+    """
+    keys: set[str] = set()
+    try:
+        for slot in list(getattr(state, "_slots", {}).values()):
+            if str(getattr(slot, "_created_by", "") or "") == root:
+                keys.add(str(getattr(slot, "key", "")))
+    except Exception as exc:
+        if strict:
+            raise CeilingUnknown("the chat's live sessions could not be read") from exc
+        logger.debug("swarm: live sessions of %s not read", root, exc_info=True)
+    keys.discard("")
+    return keys
+
+
+def _chat_session_keys(
+    state: Any, root: str, *, strict: bool = False, live: set[str] | None = None
+) -> set[str]:
     """The orchestrator, every member session any run opened, and every worker attempt.
 
     Workers count by every binding a work item had (its retired bindings too) and by
     every live session the chat created, so a redispatch keeps the earlier attempt's spend.
+    *live* is that live-session set, taken on the event loop; without it the scan runs here.
     """
     from kiro_crew import work_ledger
 
@@ -295,18 +320,18 @@ def _chat_session_keys(state: Any, root: str, *, strict: bool = False) -> set[st
         if strict:
             raise CeilingUnknown("the chat's work ledger could not be read") from exc
         logger.debug("swarm: no work ledger read for %s", root, exc_info=True)
-    try:
-        for slot in list(getattr(state, "_slots", {}).values()):
-            if str(getattr(slot, "_created_by", "") or "") == root:
-                keys.add(str(getattr(slot, "key", "")))
-    except Exception:
-        logger.debug("swarm: live sessions of %s not read", root, exc_info=True)
+    keys.update(live if live is not None else live_session_keys(state, root, strict=strict))
     keys.discard("")
     return keys
 
 
 def daily_spend(
-    root: str, now: float | None = None, *, fresh: bool = False, state: Any = None
+    root: str,
+    now: float | None = None,
+    *,
+    fresh: bool = False,
+    state: Any = None,
+    live: set[str] | None = None,
 ) -> float:
     """Credits *root*'s chat spent since 00:00 UTC: orchestrator, members and workers. Blocking.
 
@@ -321,7 +346,7 @@ def daily_spend(
         return held[1]
     since = _utc_day_start(t)
     total = 0.0
-    for key in _chat_session_keys(state, chat, strict=fresh):
+    for key in _chat_session_keys(state, chat, strict=fresh, live=live):
         try:
             total += _usage_total(key, since, days=1.0, strict=fresh)
         except OSError as exc:
@@ -371,13 +396,14 @@ def live_reserve(rt: Any, root: str, *, exclude: str = "", strict: bool = False)
 
 def ceiling_refusal_text(
     root: str,
-    add: float = 0.0,
+    add: float | None = 0.0,
     *,
     what: str,
     reserved: float | None = None,
     state: Any = None,
     rt: Any = None,
     exclude: str = "",
+    live: set[str] | None = None,
 ) -> str:
     """Why *what* would pass the chat's daily credit ceiling, or ``""``. Blocking.
 
@@ -390,16 +416,20 @@ def ceiling_refusal_text(
         ceiling = daily_ceiling(strict=True)
         if ceiling <= 0:
             return ""
-        spent = daily_spend(root, fresh=True, state=state)
+        spent = daily_spend(root, fresh=True, state=state, live=live)
         if reserved is None:
             reserved = live_reserve(rt, root, exclude=exclude, strict=True)
-        workers = _open_workers(sb.chat_of(root)) * worker_reserve()
+        per_worker = worker_reserve(strict=True)
+        workers = _open_workers(sb.chat_of(root)) * per_worker
+        if add is None:  # a dispatch: the new worker is held at the reserve too
+            add = per_worker
     except Exception as exc:
         # Fail closed: what the ceiling must count is unknown (the setting, a board,
         # the work ledger or a usage shard could not be read).
         logger.warning("swarm: the daily ceiling could not be checked for %s", root, exc_info=True)
         why = str(exc) if isinstance(exc, CeilingUnknown) else "today's spend could not be read"
         return f"{what} is refused: {why}, so the daily ceiling cannot be checked"
+    add = float(add or 0.0)
     committed = spent + reserved + workers
     if committed + max(0.0, add) <= ceiling and committed < ceiling:
         return ""
@@ -408,6 +438,32 @@ def ceiling_refusal_text(
         f"runs hold {reserved:g} of unspent budget and open workers {workers:g}, against a "
         f"daily ceiling of {ceiling:g} (agent.swarm_daily_credit_ceiling)"
         + (f"; this run's budget of {add:g} would pass it" if add else "")
+    )
+
+
+async def ceiling_refusal(
+    root: str, add: float | None, *, what: str, state: Any, rt: Any, exclude: str = ""
+) -> str:
+    """:func:`ceiling_refusal_text` off the loop, with the live sessions read on the loop.
+
+    *add* ``None`` holds one swarm worker at the reserve (a dispatch).
+    """
+    try:
+        live = live_session_keys(state, sb.chat_of(root), strict=True)
+    except CeilingUnknown as exc:
+        logger.warning("swarm: the daily ceiling could not be checked for %s", root, exc_info=True)
+        return f"{what} is refused: {exc}, so the daily ceiling cannot be checked"
+    return await asyncio.to_thread(
+        functools.partial(
+            ceiling_refusal_text,
+            root,
+            add,
+            what=what,
+            state=state,
+            rt=rt,
+            exclude=exclude,
+            live=live,
+        )
     )
 
 
@@ -434,15 +490,8 @@ async def dispatch_ceiling_refusal(state: Any, caller_key: str) -> web.Response 
     if root is None:
         return None
     key = str(getattr(root, "key", ""))
-    why = await asyncio.to_thread(
-        functools.partial(
-            ceiling_refusal_text,
-            key,
-            worker_reserve(),
-            what="this dispatch",
-            state=state,
-            rt=swarm_runtime.get(),
-        )
+    why = await ceiling_refusal(
+        key, None, what="this dispatch", state=state, rt=swarm_runtime.get()
     )
     swarm_mode.invalidate_daily(key)
     if not why:
@@ -707,15 +756,8 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             if bad_model is not None:
                 audit(root, "brief", "denied", "model_unavailable")
                 return bad_model
-            why = await asyncio.to_thread(
-                functools.partial(
-                    ceiling_refusal_text,
-                    root,
-                    float(brief.budget_credits or 0.0),
-                    what="swarm_start",
-                    state=state,
-                    rt=rt,
-                )
+            why = await ceiling_refusal(
+                root, float(brief.budget_credits or 0.0), what="swarm_start", state=state, rt=rt
             )
             if why:
                 audit(root, "brief", "denied", "daily_ceiling")
@@ -1106,16 +1148,13 @@ async def _start_run(
     # One admission at a time per chat: the ceiling check and the start append are one
     # step, so two Starts cannot both pass against the same spend.
     async with rt.lock(f"{sb.chat_of(key)}#admission"):
-        why = await asyncio.to_thread(
-            functools.partial(
-                ceiling_refusal_text,
-                key,
-                float(brief.budget_credits or 0.0),
-                what="Start",
-                state=state,
-                rt=rt,
-                exclude=key,
-            )
+        why = await ceiling_refusal(
+            key,
+            float(brief.budget_credits or 0.0),
+            what="Start",
+            state=state,
+            rt=rt,
+            exclude=key,
         )
         if why:
             audit(key, "auto_start" if auto else "start", "denied", "daily_ceiling")
