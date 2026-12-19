@@ -263,6 +263,9 @@ class SwarmRuntime:
             tuple[str, str], tuple[str, list[tuple[str, dict[str, Any]]]]
         ] = {}
         self._close_retry_at: dict[str, float] = {}
+        #: Sessions a dispatch created that no board names and that are not closed yet:
+        #: ``(root, slot) -> session``. The slot is not dispatched again until it is gone.
+        self._unrecorded: dict[tuple[str, str], str] = {}
         self._heartbeat_at: float = 0.0
         self._fac_pending: dict[str, list[str]] = {}
         self._fac_wake_at: dict[str, float] = {}
@@ -421,6 +424,10 @@ class SwarmRuntime:
             await self._retry_retires()
         except Exception:
             logger.warning("swarm: a retirement retry failed; it is tried again", exc_info=True)
+        try:
+            await self._retry_unrecorded()
+        except Exception:
+            logger.warning("swarm: an unrecorded close retry failed", exc_info=True)
         for chat in list(self._fac_pending):
             if self.clock() - self._fac_wake_at.get(chat, 0.0) >= WAKE_MIN_GAP_SECS:
                 await self._flush_facilitator(chat)
@@ -860,7 +867,10 @@ class SwarmRuntime:
             )
         except Exception:
             if await self._close_unrecorded(root, sid, key, replan=True):
-                return  # the write landed (a refresh after it failed): the tick seeds it
+                # The write landed (a refresh after it failed): the tick seeds it.
+                swarm_mode.invalidate_daily(root)
+                audit(root, "dispatched", "ok", f"{sid} -> {key} by swarm dispatcher")
+                return
             raise
         if moved is None:  # the slot moved on (closed at its check limit, say)
             await self._close_unrecorded(root, sid, key, replan=False)
@@ -897,9 +907,23 @@ class SwarmRuntime:
         the slot is not dispatched again until it is gone; *replan* then moves the
         slot back to planned. A board that cannot be read raises.
         """
-        events = await asyncio.to_thread(sb.read_events, root)
-        if str((sb.slots_of(events).get(sid) or {}).get("session") or "") == key:
+        try:
+            events = await asyncio.to_thread(sb.read_events, root)
+        except Exception:
+            events = None  # unreadable: the session is ours and unnamed as far as we know
+        if events is not None and (
+            str((sb.slots_of(events).get(sid) or {}).get("session") or "") == key
+        ):
             return True
+        # Close first: the session is ours and no board names it. Then record.
+        if await self._close_session(root, key):
+            audit(root, "dispatch_unrecorded", "ok", f"{sid} -> {key}")
+            if replan:
+                await self._replan_unrecorded(root, sid)
+            return False
+        # The close failed: record it as a retirement (durable, a restart finishes it).
+        # If the board cannot take that either, keep it in memory; the tick retries the
+        # close, the slot is not dispatched meanwhile, and a restart's sweep closes it.
         moves: list[tuple[str, dict[str, Any]]] = (
             [
                 (
@@ -910,7 +934,12 @@ class SwarmRuntime:
             if replan
             else []
         )
-        closed = await self._retire(root, sid, key, moves)
+        try:
+            closed = await self._retire(root, sid, key, moves)
+        except Exception:
+            logger.warning("swarm: %s/%s retirement not recorded", root, sid, exc_info=True)
+            self._unrecorded[(root, sid)] = key
+            closed = False
         audit(root, "dispatch_unrecorded", "ok" if closed else "retrying", f"{sid} -> {key}")
         return False
 
@@ -1128,7 +1157,32 @@ class SwarmRuntime:
             await self._retire(root, sid, key, moves)
 
     def _retiring(self, root: str, sid: str) -> bool:
-        return (root, sid) in self._retire_pending
+        return (root, sid) in self._retire_pending or (root, sid) in self._unrecorded
+
+    async def _retry_unrecorded(self) -> None:
+        """Close each session in :attr:`_unrecorded` again; once gone, replan its slot."""
+        for (root, sid), key in list(self._unrecorded.items()):
+            if self.clock() < self._close_retry_at.get(key, 0.0):
+                continue
+            if not await self._close_session(root, key):
+                continue
+            self._unrecorded.pop((root, sid), None)
+            await self._replan_unrecorded(root, sid)
+
+    async def _replan_unrecorded(self, root: str, sid: str) -> None:
+        """Move *sid* from dispatching back to planned; a board that fails leaves it to
+        ``reconcile_boot``, which replans a dispatching slot (its session is closed)."""
+        try:
+            await self.call(
+                root,
+                sb.transition,
+                sid,
+                sb.SLOT_PLANNED,
+                expect=[sb.SLOT_DISPATCHING],
+                reason="dispatch not recorded",
+            )
+        except Exception:
+            logger.warning("swarm: %s/%s replan after a lost dispatch failed", root, sid)
 
     async def _heartbeat(self, *, force: bool = False) -> None:
         """Touch the host's swarm heartbeat, so a restart can tell how long it was down."""
@@ -1259,6 +1313,39 @@ class SwarmRuntime:
                         self._queue_wake(key, "the gateway restarted; read the board", True)
             if root in self.budgets:
                 self.budgets[root].in_flight.clear()
+        await self._sweep_unnamed()
+
+    async def _sweep_unnamed(self) -> None:
+        """Close each member session a chat created that none of its boards names: a
+        dispatch a restart cut before it could record its session or its retirement.
+        A chat with a board that cannot be read is left alone (nothing to compare)."""
+        chats = {sb.chat_of(r) for r in self._roots}
+        for chat in sorted(chats):
+            stamped = set(swarm_mode.member_keys_of_root(self.state, chat))
+            if not stamped:
+                continue
+
+            def _named(chat: str = chat) -> set[str] | None:
+                named: set[str] = set()
+                for key in sb.board_keys(chat):
+                    try:
+                        events = sb.read_events(key)
+                    except sb.SwarmError:
+                        return None
+                    named |= {
+                        str(r["session"]) for r in sb.slots_of(events).values() if r["session"]
+                    }
+                    named |= {
+                        str(rec["session"]) for rec in sb.pending_retirements(events).values()
+                    }
+                return named
+
+            named = await asyncio.to_thread(_named)
+            if named is None:
+                continue
+            for key in sorted(stamped - named):
+                closed = await self._close_session(chat, key)
+                audit(chat, "unnamed_member_closed", "ok" if closed else "retrying", key)
 
     # ── members ────────────────────────────────────────────────────────────
 

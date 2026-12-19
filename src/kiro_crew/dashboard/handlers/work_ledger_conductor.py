@@ -610,7 +610,9 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         # counts every item of its ledger. Any other caller returns at once.
         from kiro_crew.dashboard.handlers import swarm as swarm_routes
 
-        crefusal = await swarm_routes.dispatch_ceiling_refusal(request.app["state"], key)
+        crefusal = await swarm_routes.dispatch_ceiling_refusal(
+            request.app["state"], key, marked=False
+        )
         if crefusal is not None:
             return crefusal
 

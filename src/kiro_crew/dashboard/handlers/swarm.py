@@ -465,7 +465,7 @@ _ADMISSION_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.L
 #: The chats whose admission the current ``work_ledger_record`` request holds: an
 #: admitted create keeps the admission lock until its item is written and the request
 #: ends, so the item itself is the reservation and no other admission sees a gap.
-_HELD_DISPATCHES: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+_HELD_DISPATCHES: contextvars.ContextVar[list[tuple[str, bool]] | None] = contextvars.ContextVar(
     "swarm_held_dispatches", default=None
 )
 #: The ceiling check each chat has in flight. A check that timed out keeps its thread
@@ -537,7 +537,7 @@ async def holding_dispatch_reservations(run: Awaitable[web.Response]) -> web.Res
     failed); the ledger item is what the ceiling counts. The created id is then
     recorded as a dispatch's, for attribution only.
     """
-    held: list[str] = []
+    held: list[tuple[str, bool]] = []
     token = _HELD_DISPATCHES.set(held)
     resp: web.Response | None = None
     try:
@@ -548,10 +548,10 @@ async def holding_dispatch_reservations(run: Awaitable[web.Response]) -> web.Res
         if held:
             admission_lock().release()
             item_id = _created_item_id(resp) if resp is not None and resp.status == 200 else ""
-            for chat in held:
+            for chat, attribute in held:
                 swarm_mode.invalidate_daily(chat)
-                if not item_id:
-                    continue
+                if not item_id or not attribute:
+                    continue  # a plain create is counted, never attributed to a dispatch
                 try:
                     await asyncio.to_thread(sb.record_dispatched_item, chat, item_id)
                 except Exception:
@@ -631,10 +631,13 @@ def budget_required_text(brief: sb.Brief) -> str:
     )
 
 
-async def dispatch_ceiling_refusal(state: Any, caller_key: str) -> web.Response | None:
+async def dispatch_ceiling_refusal(
+    state: Any, caller_key: str, *, marked: bool = True
+) -> web.Response | None:
     """The ceiling check for a ``work_dispatch`` from a Swarm mode chat; ``None`` admits.
 
-    Any other caller is admitted with no other work.
+    Any other caller is admitted with no other work. *marked* is ``False`` for a plain
+    create: it is admitted the same way, and is not recorded as a dispatch's item.
     """
     root = swarm_mode.swarm_root_of(state, caller_key)
     if root is None:
@@ -654,7 +657,7 @@ async def dispatch_ceiling_refusal(state: Any, caller_key: str) -> web.Response 
             # other admission checks. A direct call outside a request keeps nothing.
             keep = not why and held is not None
             if keep and held is not None:
-                held.append(sb.chat_of(key))
+                held.append((sb.chat_of(key), marked))
         finally:
             if not keep:
                 admission_lock().release()
