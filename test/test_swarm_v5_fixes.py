@@ -43,7 +43,12 @@ def _ceiling(monkeypatch: pytest.MonkeyPatch, spent: float, reserve: float) -> N
     monkeypatch.setattr(routes, "daily_ceiling", lambda **k: 1000.0)
     monkeypatch.setattr(routes, "daily_spend", lambda *a, **k: spent)
     monkeypatch.setattr(routes, "worker_reserve", lambda **k: reserve)
-    monkeypatch.setattr(routes, "_open_workers", lambda root: 0)
+    _WRITTEN.clear()
+    monkeypatch.setattr(routes, "_open_workers", lambda root: len(_WRITTEN))
+
+
+#: The work items the fake ledger write below made (the ceiling counts each).
+_WRITTEN: list[str] = []
 
 
 async def _dispatch_request(state: Any) -> web.Response:
@@ -53,7 +58,8 @@ async def _dispatch_request(state: Any) -> web.Response:
         refused = await routes.dispatch_ceiling_refusal(state, ROOT)
         if refused is not None:
             return refused
-        await asyncio.sleep(0.05)  # the work item is written while the other checks
+        await asyncio.sleep(0.05)  # the other admission arrives while this one writes
+        _WRITTEN.append("it")
         return web.json_response({"ok": True})
 
     return await routes.holding_dispatch_reservations(write())
@@ -71,7 +77,8 @@ def test_two_concurrent_dispatches_that_fit_alone_admit_exactly_one(
         return sorted(r.status for r in out)
 
     assert _run(both()) == [200, 409]
-    assert routes._PENDING_DISPATCHES == {}  # released when each request ended
+    assert len(_WRITTEN) == 1
+    _WRITTEN.clear()  # that worker's item is closed
     assert _run(_dispatch_request(state)).status == 200  # alone, it fits
 
 

@@ -33,7 +33,6 @@ import contextvars
 import json
 import functools
 import logging
-import uuid
 import weakref
 from collections.abc import AsyncIterator, Awaitable
 from typing import Any
@@ -91,7 +90,7 @@ async def _model_refusal(
     names = brief.models()
     if not names:
         return None
-    from kiro_crew.dashboard.handlers.core_config_models import _validate_role_model
+    from kiro_crew.dashboard.handlers.core import _validate_role_model
 
     state = request.app["state"]
     backend, _ = swarm_runtime.resolved_backend(state, chat_slot)
@@ -208,7 +207,7 @@ def _usage_total(
     """
     from datetime import datetime
 
-    from kiro_crew.dashboard.handlers.usage_spend import slot_turn_usage
+    from kiro_crew.dashboard.handlers.usage import slot_turn_usage
 
     total = 0.0
     for row in slot_turn_usage(key, days, strict=strict):
@@ -362,27 +361,25 @@ def daily_spend(
 
 
 def _open_workers(root: str) -> int:
-    """Open worker items of *root*'s chat: every bound one, and every one a marked
-    dispatch made, bound or not (it counts from its create until it is terminal).
-    Raises :class:`CeilingUnknown` on a failed read.
+    """Open worker items of *root*'s chat: every nonterminal item of its own ledger,
+    bound or not, marked or not, once per item id. Fails closed: a ledger or dispatch
+    record that cannot be read, or holds malformed data, raises :class:`CeilingUnknown`.
+
+    The dispatch record (``sb.dispatched_items``) is attribution only; it never
+    decides whether an item counts, so a create that survived a restart its record
+    append did not is still counted.
     """
     from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
-    from kiro_crew.work_ledger_records import TERMINAL_ITEM_STATES
 
     try:
-        items = ledger_routes.list_own_items(root)
+        items = ledger_routes.list_own_items(root, strict=True, open_only=True)
     except Exception as exc:
         raise CeilingUnknown("the chat's work ledger could not be read") from exc
     try:
-        dispatched = sb.dispatched_items(root)
+        sb.dispatched_items(root, strict=True)
     except sb.SwarmError as exc:
         raise CeilingUnknown("the chat's dispatch record could not be read") from exc
-    return sum(
-        1
-        for it in items
-        if it.state not in TERMINAL_ITEM_STATES
-        and (it.worker_session_key or it.item_id in dispatched)
-    )
+    return len({it.item_id for it in items})
 
 
 def live_reserve(rt: Any, root: str, *, exclude: str = "", strict: bool = False) -> float:
@@ -422,14 +419,13 @@ def ceiling_refusal_text(
     rt: Any = None,
     exclude: str = "",
     live: set[str] | None = None,
-    pending: int = 0,
 ) -> str:
     """Why *what* would pass the chat's daily credit ceiling, or ``""``. Blocking.
 
     Admission counts what was spent today (read fresh), plus *reserved* (the unspent
     budget of the chat's other live runs), plus each open swarm worker at
-    ``agent.swarm_worker_reserve_credits`` (and each of *pending*, a dispatch admitted
-    whose work item is not written yet), plus *add* (the new run's budget). Still
+    ``agent.swarm_worker_reserve_credits`` (every nonterminal item of the chat's own
+    ledger), plus *add* (the new run's budget). Still
     best-effort: a turn already running can go over.
     """
     try:
@@ -440,7 +436,7 @@ def ceiling_refusal_text(
         if reserved is None:
             reserved = live_reserve(rt, root, exclude=exclude, strict=True)
         per_worker = worker_reserve(strict=True)
-        workers = (_open_workers(sb.chat_of(root)) + max(0, pending)) * per_worker
+        workers = _open_workers(sb.chat_of(root)) * per_worker
         if add is None:  # a dispatch: the new worker is held at the reserve too
             add = per_worker
     except Exception as exc:
@@ -466,13 +462,16 @@ def ceiling_refusal_text(
 _ADMISSION_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
     weakref.WeakKeyDictionary()
 )
-#: Dispatches admitted whose work item is not recorded yet: chat -> tokens. Each
-#: counts as one open worker until its create request ends; from then on the item
-#: itself counts (``sb.record_dispatched_item``, :func:`_open_workers`).
-_PENDING_DISPATCHES: dict[str, set[str]] = {}
-_HELD_DISPATCHES: contextvars.ContextVar[list[tuple[str, str]] | None] = contextvars.ContextVar(
+#: The chats whose admission the current ``work_ledger_record`` request holds: an
+#: admitted create keeps the admission lock until its item is written and the request
+#: ends, so the item itself is the reservation and no other admission sees a gap.
+_HELD_DISPATCHES: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
     "swarm_held_dispatches", default=None
 )
+#: The ceiling check each chat has in flight. A check that timed out keeps its thread
+#: until its read returns; the chat's next admission is refused meanwhile, so a stuck
+#: filesystem holds one executor thread per chat, not one per retry.
+_CHECKS: dict[str, asyncio.Future[str]] = {}
 
 
 #: How long an admission waits for the gateway's admission lock, and how long its
@@ -493,21 +492,27 @@ def admission_lock() -> asyncio.Lock:
     return lk
 
 
+async def _acquire_admission() -> bool:
+    """Take :func:`admission_lock` within :data:`ADMISSION_WAIT_SECS`; ``False`` if not."""
+    try:
+        await asyncio.wait_for(admission_lock().acquire(), ADMISSION_WAIT_SECS)
+    except TimeoutError:
+        logger.warning("swarm: the admission lock was busy for %ss", ADMISSION_WAIT_SECS)
+        return False
+    return True
+
+
 @contextlib.asynccontextmanager
 async def admission() -> AsyncIterator[bool]:
     """Hold :func:`admission_lock`; yields ``False`` (nothing held) when it was not
     free within :data:`ADMISSION_WAIT_SECS`, and the caller refuses."""
-    lk = admission_lock()
-    try:
-        await asyncio.wait_for(lk.acquire(), ADMISSION_WAIT_SECS)
-    except TimeoutError:
-        logger.warning("swarm: the admission lock was busy for %ss", ADMISSION_WAIT_SECS)
+    if not await _acquire_admission():
         yield False
         return
     try:
         yield True
     finally:
-        lk.release()
+        admission_lock().release()
 
 
 def _busy_text(what: str) -> str:
@@ -527,11 +532,12 @@ def _created_item_id(resp: web.Response) -> str:
 
 
 async def holding_dispatch_reservations(run: Awaitable[web.Response]) -> web.Response:
-    """Await *run* (one ``work_ledger_record`` request). A dispatch it admits stays
-    reserved until it returns; a created item is then recorded as a dispatch's, so
-    the ceiling counts it from here until it is terminal, bound or not.
+    """Await *run* (one ``work_ledger_record`` request). A create it admits holds the
+    admission lock until it returns, by when the item is on the ledger (or the request
+    failed); the ledger item is what the ceiling counts. The created id is then
+    recorded as a dispatch's, for attribution only.
     """
-    held: list[tuple[str, str]] = []
+    held: list[str] = []
     token = _HELD_DISPATCHES.set(held)
     resp: web.Response | None = None
     try:
@@ -539,19 +545,24 @@ async def holding_dispatch_reservations(run: Awaitable[web.Response]) -> web.Res
         return resp
     finally:
         _HELD_DISPATCHES.reset(token)
-        item_id = _created_item_id(resp) if held and resp is not None and resp.status == 200 else ""
-        for chat, tok in held:
-            if item_id:
+        if held:
+            admission_lock().release()
+            item_id = _created_item_id(resp) if resp is not None and resp.status == 200 else ""
+            for chat in held:
+                swarm_mode.invalidate_daily(chat)
+                if not item_id:
+                    continue
                 try:
                     await asyncio.to_thread(sb.record_dispatched_item, chat, item_id)
                 except Exception:
-                    # Fail closed: the token stays, so the worker is still counted.
                     logger.warning("swarm: dispatch %s not recorded", item_id, exc_info=True)
-                    continue
-            _PENDING_DISPATCHES.get(chat, set()).discard(tok)
-            if not _PENDING_DISPATCHES.get(chat):
-                _PENDING_DISPATCHES.pop(chat, None)
-            swarm_mode.invalidate_daily(chat)
+
+
+def _settle_check(chat: str, task: asyncio.Future[str]) -> None:
+    if _CHECKS.get(chat) is task:
+        _CHECKS.pop(chat, None)
+    if not task.cancelled():
+        task.exception()  # retrieved: a check that timed out may still fail later
 
 
 async def ceiling_refusal(
@@ -573,21 +584,31 @@ async def ceiling_refusal(
     except CeilingUnknown as exc:
         logger.warning("swarm: the daily ceiling could not be checked for %s", root, exc_info=True)
         return f"{what} is refused: {exc}, so the daily ceiling cannot be checked"
-    check = asyncio.to_thread(
-        functools.partial(
-            ceiling_refusal_text,
-            root,
-            add,
-            what=what,
-            state=state,
-            rt=rt,
-            exclude=exclude,
-            live=live,
-            pending=len(_PENDING_DISPATCHES.get(sb.chat_of(root), ())),
+    chat = sb.chat_of(root)
+    prev = _CHECKS.get(chat)
+    if prev is not None and not prev.done():
+        return (
+            f"{what} is refused: an earlier daily ceiling check of this chat is still "
+            "reading, so it cannot be checked"
+        )
+    task = asyncio.ensure_future(
+        asyncio.to_thread(
+            functools.partial(
+                ceiling_refusal_text,
+                root,
+                add,
+                what=what,
+                state=state,
+                rt=rt,
+                exclude=exclude,
+                live=live,
+            )
         )
     )
+    _CHECKS[chat] = task
+    task.add_done_callback(functools.partial(_settle_check, chat))
     try:
-        return await asyncio.wait_for(check, ADMISSION_CHECK_SECS)
+        return await asyncio.wait_for(asyncio.shield(task), ADMISSION_CHECK_SECS)
     except TimeoutError:
         logger.warning("swarm: the daily ceiling check for %s timed out", root)
         return (
@@ -620,22 +641,23 @@ async def dispatch_ceiling_refusal(state: Any, caller_key: str) -> web.Response 
         return None
     key = str(getattr(root, "key", ""))
     held = _HELD_DISPATCHES.get()
-    async with admission() as admitted:
-        why = (
-            await ceiling_refusal(
+    if not await _acquire_admission():
+        why = _busy_text("this dispatch")
+    else:
+        keep = False
+        try:
+            why = await ceiling_refusal(
                 key, None, what="this dispatch", state=state, rt=swarm_runtime.get()
             )
-            if admitted
-            else _busy_text("this dispatch")
-        )
-        if admitted and not why and held is not None:
-            # The reservation is recorded before the lock is released and held until
-            # the request ends (holding_dispatch_reservations), by when the work item
-            # is written. A direct call outside a request reserves nothing.
-            chat = sb.chat_of(key)
-            tok = uuid.uuid4().hex
-            _PENDING_DISPATCHES.setdefault(chat, set()).add(tok)
-            held.append((chat, tok))
+            # Admitted inside a request: the lock stays held until the request ends
+            # (holding_dispatch_reservations), so the item is written before any
+            # other admission checks. A direct call outside a request keeps nothing.
+            keep = not why and held is not None
+            if keep and held is not None:
+                held.append(sb.chat_of(key))
+        finally:
+            if not keep:
+                admission_lock().release()
     swarm_mode.invalidate_daily(key)
     if not why:
         return None
@@ -968,7 +990,7 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             note = body.get("note")
             root = _live_run(root, body.get("run"), "post a note")
             if note:
-                written, events = await rt.call(
+                noted, events = await rt.call(
                     root,
                     sb.append,
                     {
@@ -978,8 +1000,8 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
                     },
                     check=lambda ev: sb._require_writable(ev, rt.clock()) and None,
                 )
-                if written:
-                    await rt.after_write(root, written[-1], events)
+                if noted:
+                    await rt.after_write(root, noted[-1], events)
             events = await rt.events(root)
             if not events:
                 return _refuse("not_started", "no brief yet; call swarm_start", 404)
@@ -1072,7 +1094,9 @@ async def api_swarm_member(request: web.Request) -> web.Response:
                 logger.debug("swarm: read mark for %s not kept", sid, exc_info=True)
             view.pop("brief_lines", None)
             me = sb.names_of(events).get(sid) or sid
-            mine_row = next((r for r in view.get("slots") or [] if r["slot"] == sid), {})
+            mine_row: dict[str, Any] = next(
+                (r for r in view.get("slots") or [] if r["slot"] == sid), {}
+            )
             return _json(
                 {
                     "you": me,
@@ -1190,7 +1214,7 @@ async def api_chat_swarm(request: web.Request) -> web.Response:
 def _allowance(root: str) -> float:
     """Two facilitator turns at this chat's measured cost, at least the floor (5.4)."""
     try:
-        from kiro_crew.dashboard.handlers.usage_spend import slot_turn_usage
+        from kiro_crew.dashboard.handlers.usage import slot_turn_usage
 
         rows = [
             r
@@ -1586,7 +1610,7 @@ async def api_chat_swarm_files(request: web.Request) -> web.Response:
     return _json(listing)
 
 
-async def api_chat_swarm_file(request: web.Request) -> web.Response:
+async def api_chat_swarm_file(request: web.Request) -> web.StreamResponse:
     """GET .../swarm/file?run=N&path=shared/x.md -- one file, preview-capped; read-only.
 
     ``download=1`` sends the whole file as an attachment. The path is relative to

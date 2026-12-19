@@ -605,6 +605,14 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         crefusal = await swarm_routes.dispatch_ceiling_refusal(request.app["state"], key)
         if crefusal is not None:
             return crefusal
+    elif cleaned.get("action") == "create":
+        # A Swarm mode chat's plain create is admitted like a dispatch: the ceiling
+        # counts every item of its ledger. Any other caller returns at once.
+        from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+        crefusal = await swarm_routes.dispatch_ceiling_refusal(request.app["state"], key)
+        if crefusal is not None:
+            return crefusal
 
     action = str(cleaned.get("action") or "")
     if action not in RECORD_ACTIONS:

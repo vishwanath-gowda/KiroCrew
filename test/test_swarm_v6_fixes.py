@@ -44,7 +44,6 @@ def test_a_dispatch_in_the_create_to_bind_gap_is_refused(
     assert status == 200, body
     first = body["item"]["item_id"]
     assert sb.dispatched_items(ROOT) == {first}
-    assert swarm_routes._PENDING_DISPATCHES == {}  # the item itself counts now
 
     # Step 2 (session_create) is under way: a second dispatch lands in the gap.
     status, body = _record({**create, "title": "w2"})
@@ -78,7 +77,7 @@ def test_an_unreadable_dispatch_record_refuses(
     _one_reserve_fits(mp)
     mp.setattr(swarm_routes, "daily_spend", lambda *a, **k: 0.0)
 
-    def broken(root: str, home: Any = None) -> set[str]:
+    def broken(root: str, home: Any = None, **k: Any) -> set[str]:
         raise sb.SwarmError("dispatched_unreadable", "no")
 
     mp.setattr(sb, "dispatched_items", broken)

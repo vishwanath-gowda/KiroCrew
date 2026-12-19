@@ -63,7 +63,8 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     rt = srt.get(state)
     assert rt is not None
     monkeypatch.setattr(rt, "start", lambda: None)
-    from kiro_crew.dashboard.handlers import crew_workers, work_ledger_caller
+    from kiro_crew.dashboard.handlers import crew_workers
+    from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
 
     async def no_gate(request: Any, op: str) -> None:
         return None
@@ -74,7 +75,7 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     async def caller_key(request: Any, op: str) -> tuple[str, None]:
         return caller["key"], None
 
-    monkeypatch.setattr(work_ledger_caller, "_caller_key", caller_key)
+    monkeypatch.setattr(ledger_routes, "_caller_key", caller_key)
     application = web.Application()
     application["state"] = state
     yield {"app": application, "caller": caller, "rt": rt, "state": state}
@@ -432,7 +433,7 @@ def test_a_member_must_name_itself_before_anything_else(app: dict[str, Any]) -> 
 def test_a_brief_naming_a_model_the_login_lacks_is_refused(
     app: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kiro_crew.dashboard.handlers import core_config_models
+    from kiro_crew.dashboard.handlers import core as core_routes
 
     seen: list[str] = []
 
@@ -440,7 +441,7 @@ def test_a_brief_naming_a_model_the_login_lacks_is_refused(
         seen.append(name)
         return "not offered to this login" if name == "model-x" else None
 
-    monkeypatch.setattr(core_config_models, "_validate_role_model", check)
+    monkeypatch.setattr(core_routes, "_validate_role_model", check)
     body = {"op": "start", "objective": "o", "done_when": "d"}
     status, out = _call(
         routes.api_swarm_facilitator,

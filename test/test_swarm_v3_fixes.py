@@ -197,14 +197,14 @@ def test_an_unreadable_board_refuses(home: Path, monkeypatch: pytest.MonkeyPatch
 
 def test_an_unreadable_usage_shard_refuses(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from kiro_crew import work_ledger
-    from kiro_crew.dashboard.handlers import usage_spend
+    from kiro_crew.dashboard.handlers import usage as usage_routes
 
     monkeypatch.setattr(work_ledger, "list_work_items", lambda root: [])
     shard = home / "2026-12-19.jsonl"
     shard.write_text("{}\n")
     shard.chmod(0)
     monkeypatch.setattr(
-        usage_spend, "_shards_in_window", lambda days, until=None, strict=False: [shard]
+        usage_routes, "_shards_in_window", lambda days, until=None, strict=False: [shard]
     )
     sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d"}))
     try:
@@ -215,7 +215,7 @@ def test_an_unreadable_usage_shard_refuses(home: Path, monkeypatch: pytest.Monke
     why = routes.ceiling_refusal_text(ROOT, what="Start", rt=SimpleNamespace(budgets={}))
     assert "usage shard could not be read" in why
     # The lenient reader (other usage pages) still reads it as no rows.
-    assert usage_spend.slot_turn_usage(ROOT, 1.0) == []
+    assert usage_routes.slot_turn_usage(ROOT, 1.0) == []
 
 
 # ── the run-name registry fails closed ──────────────────────────────────

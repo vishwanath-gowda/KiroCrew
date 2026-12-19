@@ -658,6 +658,10 @@ class SwarmRuntime:
             self._retry_at[(root, sid)] = self.clock() + DISPATCH_RETRY_SECS
             # A claim left in dispatching goes back to planned, so nothing waits on a
             # dispatch that is no longer in flight (a restart did this only at boot).
+            # Not while its created session's retirement is outstanding: that
+            # retirement replans the slot once the session is gone.
+            if self._retiring(root, sid):
+                return
             try:
                 await self.call(
                     root,
@@ -855,10 +859,11 @@ class SwarmRuntime:
                 attempt=attempt,
             )
         except Exception:
-            await self._close_unrecorded(root, sid, key)
+            if await self._close_unrecorded(root, sid, key, replan=True):
+                return  # the write landed (a refresh after it failed): the tick seeds it
             raise
         if moved is None:  # the slot moved on (closed at its check limit, say)
-            await self._close_unrecorded(root, sid, key)
+            await self._close_unrecorded(root, sid, key, replan=False)
             return
         self.dispatch_refusals.pop((root, sid), None)
         swarm_mode.invalidate_daily(root)
@@ -883,16 +888,31 @@ class SwarmRuntime:
             # next member that mounts more through on a smaller reservation.
             self.member_cost_gb = max(swarm_mode.member_cost_gb(), 0.7 * cost + 0.3 * measured)
 
-    async def _close_unrecorded(self, root: str, sid: str, key: str) -> None:
-        """Close session *key*, which *sid*'s dispatch created but the board does not name."""
-        try:
-            closed = await self._close_session(root, key)
-        except Exception:
-            closed = False
-            logger.warning("swarm: close of %s failed", key, exc_info=True)
-        audit(root, "dispatch_unrecorded", "ok" if closed else "failed", f"{sid} -> {key}")
-        if not closed:
-            logger.warning("swarm: %s/%s left session %s open", root, sid, key)
+    async def _close_unrecorded(self, root: str, sid: str, key: str, *, replan: bool) -> bool:
+        """Retire session *key*, which *sid*'s dispatch created, unless the board names it.
+
+        ``True`` when the board does name it (the ``dispatched`` write landed and only
+        what followed failed): nothing is closed. Otherwise the close goes through
+        :meth:`_retire`, so a failed close stays a recorded, retried retirement and
+        the slot is not dispatched again until it is gone; *replan* then moves the
+        slot back to planned. A board that cannot be read raises.
+        """
+        events = await asyncio.to_thread(sb.read_events, root)
+        if str((sb.slots_of(events).get(sid) or {}).get("session") or "") == key:
+            return True
+        moves: list[tuple[str, dict[str, Any]]] = (
+            [
+                (
+                    sb.SLOT_PLANNED,
+                    {"expect": [sb.SLOT_DISPATCHING], "reason": "dispatch not recorded"},
+                )
+            ]
+            if replan
+            else []
+        )
+        closed = await self._retire(root, sid, key, moves)
+        audit(root, "dispatch_unrecorded", "ok" if closed else "retrying", f"{sid} -> {key}")
+        return False
 
     async def _place(self, root: str, sid: str, key: str) -> bool:
         """Make *sid*'s folders and start session *key* in its own folder.
@@ -1211,6 +1231,7 @@ class SwarmRuntime:
                     )
                     audit(root, "dispatch_interrupted", "ok", f"{sid} {row.get('title', '')}")
                 elif row["state"] == sb.SLOT_SEEDING:
+                    moves: list[tuple[str, dict[str, Any]]]
                     if row["replaced"]:
                         moves = [(sb.SLOT_FAILED, {"reason": "seed interrupted; replacement used"})]
                     else:
@@ -1222,16 +1243,16 @@ class SwarmRuntime:
                         ]
                     await self._retire(root, sid, row["session"], moves)
             # Boot debts: no valid snapshot survives a restart, so settle each with one wake.
-            rec = swarm_hold.record(root)
-            if rec and not rec.get("reasons"):
-                for owed in list(rec.get("owed") or []):
+            debts = swarm_hold.record(root)
+            if debts and not debts.get("reasons"):
+                for owed in list(debts.get("owed") or []):
                     member = str(owed.get("member") or "")
                     await asyncio.to_thread(swarm_hold.paid, root, member)
                     self._queue_wake(member, "your turn was interrupted by a restart", True)
             # A restart may have cut a member's turn with nothing left to wake it: give
             # each joined member of a live, unheld run one exempt wake.
-            if state in sb.LIVE_STATES and not (rec and rec.get("reasons")):
-                owed_keys = {str(o.get("member") or "") for o in (rec or {}).get("owed") or []}
+            if state in sb.LIVE_STATES and not (debts and debts.get("reasons")):
+                owed_keys = {str(o.get("member") or "") for o in (debts or {}).get("owed") or []}
                 for row in sb.slots_of(events).values():
                     key = row.get("session") or ""
                     if row["state"] == sb.SLOT_JOINED and key and key not in owed_keys:

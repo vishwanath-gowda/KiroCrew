@@ -726,11 +726,32 @@ def _slot_open(state: DashboardState, key: str) -> bool:
         return False
 
 
-def list_own_items(root_key: str) -> list[work_ledger.WorkItem]:
+def list_own_items(
+    root_key: str, *, strict: bool = False, open_only: bool = False
+) -> list[work_ledger.WorkItem]:
     """Every item of *root_key*'s own ledger, for a gateway-side reader. Blocking.
 
     Swarm mode's daily ceiling and panel read the facilitator's workers through this,
     via the facade. *root_key* is a slot the gateway resolved itself, never a request
-    value, so identity stays server-resolved. A failed read raises.
+    value, so identity stays server-resolved. A failed read raises. *strict* (the
+    ceiling's admission) also raises ``OSError`` when an item file is there but is not
+    listed, malformed or unreadable, instead of skipping it as the store does.
+    *open_only* keeps the items not yet in a terminal state.
     """
-    return work_ledger.list_work_items(root_key)
+    items = work_ledger.list_work_items(root_key)
+    if strict:
+        directory = work_ledger.items_dir(root_key)
+        try:
+            with os.scandir(directory) as listing:
+                names = [
+                    e.name for e in listing if e.name.startswith("it_") and e.name.endswith(".json")
+                ]
+        except FileNotFoundError:
+            names = []
+        listed = {it.item_id for it in items}
+        bad = sorted(n for n in names if n[: -len(".json")] not in listed)
+        if bad:
+            raise OSError(f"work item file(s) could not be read: {', '.join(bad[:3])}")
+    if open_only:
+        return [it for it in items if it.state not in work_ledger.TERMINAL_ITEM_STATES]
+    return items

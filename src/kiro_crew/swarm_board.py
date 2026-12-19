@@ -1608,8 +1608,8 @@ DISPATCHED_FILE_NAME: Final[str] = "dispatched.jsonl"
 def record_dispatched_item(root_key: str, item_id: str, home: Path | None = None) -> None:
     """Remember that *item_id* in *root_key*'s chat ledger was made by a marked dispatch.
 
-    Append-only and flushed before it returns: the daily ceiling counts the item at
-    the worker reserve from its create, bound or not, until it is terminal.
+    Append-only and flushed before it returns. Attribution only: the daily ceiling
+    counts every nonterminal ledger item whether it is recorded here or not.
     """
     d = swarm_dir(root_key, home)
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1617,36 +1617,43 @@ def record_dispatched_item(root_key: str, item_id: str, home: Path | None = None
     line = json.dumps({"item_id": item_id, "at": time.time()}) + "\n"
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
-        os.write(fd, line.encode("utf-8"))
+        data = line.encode("utf-8")
+        while data:  # a short write is finished, never left half a line
+            data = data[os.write(fd, data) :]
         os.fsync(fd)
     finally:
         os.close(fd)
     _fsync_dir(d)
 
 
-def dispatched_items(root_key: str, home: Path | None = None) -> set[str]:
+def dispatched_items(root_key: str, home: Path | None = None, *, strict: bool = False) -> set[str]:
     """The item ids :func:`record_dispatched_item` recorded for *root_key*'s chat.
 
-    Raises ``dispatched_unreadable`` when the file exists but cannot be read. A torn
-    last line (a crash mid-append) is skipped, the append-log rule.
+    Raises ``dispatched_unreadable`` when the file exists but cannot be read or
+    decoded. A malformed line is skipped, unless *strict* (admission), which raises
+    ``dispatched_malformed`` instead.
     """
     path = swarm_dir(root_key, home) / DISPATCHED_FILE_NAME
     try:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return set()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise SwarmError(
             "dispatched_unreadable", f"the dispatch record {path.name} could not be read: {exc}"
         ) from exc
     out: set[str] = set()
-    for line in raw.splitlines():
+    for n, line in enumerate(raw.splitlines(), 1):
         try:
             rec = json.loads(line)
         except ValueError:
-            continue
+            rec = None
         if isinstance(rec, dict) and isinstance(rec.get("item_id"), str) and rec["item_id"]:
             out.add(rec["item_id"])
+        elif strict:
+            raise SwarmError(
+                "dispatched_malformed", f"the dispatch record {path.name} line {n} is malformed"
+            )
     return out
 
 
@@ -1748,7 +1755,7 @@ def _refuse_taken_name(
         )
     # A board that could not be read: the registry's entry for it still holds the name.
     try:
-        held_run = int(held.get("run"))
+        held_run = int(held.get("run") or -1)
     except (TypeError, ValueError):
         held_run = -1
     if (held_chat, held_run) in unreadable:
