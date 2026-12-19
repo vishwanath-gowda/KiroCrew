@@ -551,6 +551,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     expect(on.ok, on.body).toBeTruthy()
     try {
       const reply = await facilitatorStart(root, {
+        name: `auto-start-${Date.now()}`,
         objective: 'Auto-start check', done_when: 'one proposal passes', style: 'free', style_reason: 'open question',
         members_at_start: 2, member_cap: 2, time_limit_min: 30, budget_credits: 40,
       })
@@ -571,20 +572,21 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     test.setTimeout(RUN_TIMEOUT_MS)
     const root = await openNewChat(page)
     await turnOnSwarm(page)
-    await recordBrief(page, root, { name: 'e2e-cache', model: 'model-a', member_models: ['model-b', 'model-a'], members_at_start: 2, member_cap: 2 })
-    await expect(page.getByTestId('swarm-brief')).toContainText('Name: e2e-cache')
+    const runName = `e2e-cache-${Date.now()}`
+    await recordBrief(page, root, { name: runName, model: 'model-a', member_models: ['model-b', 'model-a'], members_at_start: 2, member_cap: 2 })
+    await expect(page.getByTestId('swarm-brief')).toContainText(`Name: ${runName}`)
     await page.getByTestId('swarm-start').click()
     await expectState(page, 'running')
-    await expect(page.getByTestId('swarm-run-name')).toHaveText('e2e-cache')
+    await expect(page.getByTestId('swarm-run-name')).toHaveText(runName)
     await expect(page.getByTestId('swarm-model')).toHaveText('model-a (model-b, model-a)')
     await tab(page, 'agents')
     await expect(page.getByTestId('swarm-agent-model-m1')).toHaveText('model-b')
     await expect(page.getByTestId('swarm-agent-model-m2')).toHaveText('model-a')
-    const again = await facilitatorStartRaw(root, { objective: 'o', done_when: 'd', name: 'e2e-cache', run: 'new' })
+    const again = await facilitatorStartRaw(root, { objective: 'o', done_when: 'd', name: runName, run: 'new' })
     expect(again.status).toBe(409)
     expect(again.json.code).toBe('run_name_taken')
     await tab(page, 'runs')
-    await expect(page.getByTestId('swarm-run-name-1')).toHaveText('e2e-cache')
+    await expect(page.getByTestId('swarm-run-name-1')).toHaveText(runName)
     await tab(page, 'status')
     await page.getByTestId('swarm-stop').click()
     await expectState(page, 'stopped')

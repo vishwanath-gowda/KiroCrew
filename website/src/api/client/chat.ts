@@ -368,7 +368,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     /** One Swarm panel action: start (optionally with an edited brief), stop, pause,
      *  resume, budget (`{ to }`), recruit (`{ recruit }`, research mode's Add member) or
      *  post (`{ thread, text, title? }` in a board thread, or `{ note }` to every member). */
-    swarmAction: (root: string, action: 'start' | 'stop' | 'pause' | 'resume' | 'budget' | 'recruit' | 'post', body: object = {}): Promise<Record<string, unknown>> =>
+    swarmAction: (root: string, action: 'start' | 'stop' | 'pause' | 'resume' | 'budget' | 'recruit' | 'post' | 'purge', body: object = {}): Promise<Record<string, unknown>> =>
       post('/api/chat/slots/' + encodeURIComponent(root) + '/swarm/' + action, body).then(j),
     /** Write a note chip's label into *slot* as the person's note, starting no turn
      *  (`POST .../note` with `optionAction: "note"`, which marks the row as a chip pick). */

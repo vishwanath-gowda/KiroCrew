@@ -563,7 +563,16 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_get(
         "/api/chat/slots/{slot}/swarm/file", _deferred("swarm", "api_chat_swarm_file")
     )
-    for _swarm_action in ("start", "stop", "pause", "resume", "budget", "recruit", "post"):
+    for _swarm_action in (
+        "start",
+        "stop",
+        "pause",
+        "resume",
+        "budget",
+        "recruit",
+        "post",
+        "purge",
+    ):
         app.router.add_post(
             f"/api/chat/slots/{{slot}}/swarm/{_swarm_action}",
             _deferred("swarm", f"api_chat_swarm_{_swarm_action}"),

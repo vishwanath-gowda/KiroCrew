@@ -83,9 +83,11 @@ class _Runtime(srt.SwarmRuntime):
         self.closed: list[str] = []
         self.stopped: list[str] = []
         self.cwd: dict[str, str] = {}
+        self.member_settle_secs = 0.0
 
-    async def _set_member_cwd(self, key: str, path: str) -> None:
+    async def _set_member_cwd(self, key: str, path: str) -> bool:
         self.cwd[key] = path
+        return True
 
     async def rename_member_chat(self, root: str, key: str, name: str) -> None:
         pass
@@ -94,10 +96,11 @@ class _Runtime(srt.SwarmRuntime):
         self.delivered.append((key, text))
         return True
 
-    async def _close_session(self, root: str, key: str) -> None:
+    async def _close_session(self, root: str, key: str) -> bool:
         if key:
             self.closed.append(key)
             self.state.slots.pop(key, None)
+        return True
 
     async def _drain(self, root: str, keys: list[str]) -> None:
         self.stopped.extend(k for k in keys if k != root)
@@ -118,10 +121,12 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(sb, "swarms_root", lambda home=None: tmp_path / "swarms")
     swarm_hold.set_home(tmp_path)
     monkeypatch.setattr(srt.swarm_mode, "preview_on", lambda cfg=None: True)
+    monkeypatch.setattr(srt.swarm_mode, "preview_state", lambda cfg=None: True)
     monkeypatch.setattr(srt, "audit", lambda *a, **k: None)
     # Host free memory is the test's input, never the machine's (``memory["hold"]``).
     memory: dict[str, Any] = {"hold": None}
-    monkeypatch.setattr(srt.swarm_mode, "member_memory_hold", lambda cfg=None: memory["hold"])
+    monkeypatch.setattr(srt.swarm_mode, "member_memory_hold", lambda *a, **k: memory["hold"])
+    monkeypatch.setattr(srt.swarm_mode, "host_free_gb", lambda: memory.get("free", -1.0))
     state = _State()
     clock = [time.time()]
     created: list[dict[str, Any]] = []
@@ -1267,7 +1272,11 @@ def test_the_memory_hold_reads_the_floor_setting(monkeypatch: pytest.MonkeyPatch
         return SimpleNamespace(agent=SimpleNamespace(swarm_member_memory_floor_gb=floor))
 
     monkeypatch.setattr(host_memory, "check_memory_available", lambda gb: (2.0 >= gb, 2.0))
-    assert swarm_mode.member_memory_hold(cfg(3.5)) == {"free_gb": 2.0, "floor_gb": 3.5}
+    assert swarm_mode.member_memory_hold(cfg(3.5)) == {
+        "free_gb": 2.0,
+        "floor_gb": 3.5,
+        "cost_gb": 0.0,
+    }
     assert swarm_mode.member_memory_hold(cfg(1.5)) is None
     assert swarm_mode.member_memory_hold(cfg(0)) is None  # 0 turns the check off
     monkeypatch.setattr(host_memory, "check_memory_available", lambda gb: (True, -1.0))

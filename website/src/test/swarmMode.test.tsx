@@ -203,6 +203,8 @@ describe('session list', () => {
     ]
     expect(crewModeView(rows).map(r => r.key)).toEqual(['root', 'orphan', 'plain'])
     expect(crewModeView([{ key: 'm1', swarm_root: 'root' }]).map(r => r.key)).toEqual(['m1'])
+    // A member or worker waiting on the person stays listed, so its card is in sight.
+    expect(crewModeView([{ key: 'root' }, { key: 'w1', swarm_root: 'root', pending_approval: true }, { key: 'm2', swarm_root: 'root', needs_input: true }, { key: 'm3', swarm_root: 'root' }]).map(r => r.key)).toEqual(['root', 'w1', 'm2'])
   })
 })
 
@@ -331,5 +333,32 @@ describe('SwarmPanel member cap and memory floor', () => {
       memory_hold: { free_gb: 2.1, floor_gb: 3.5 },
     })
     expect(await screen.findByTestId('swarm-memory-hold')).toHaveTextContent('2.1 GB free, below the 3.5 GB floor')
+  })
+})
+
+describe('SwarmPanel v1 review fixes', () => {
+  it('shows spend today against the ceiling, downtime and servers on Status', async () => {
+    renderPanel({
+      exists: true, state: 'running', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, slots: [],
+      daily: { spent: 1200, ceiling: 200000 }, downtime_secs: 125, servers: ['cc_a', 'cc_b'],
+    })
+    expect(await screen.findByTestId('swarm-daily')).toHaveTextContent('1200 / 200000')
+    expect(screen.getByTestId('swarm-downtime')).toHaveTextContent('2:05')
+    expect(screen.getByTestId('swarm-servers')).toHaveTextContent('cc_a, cc_b')
+  })
+
+  it('purges ended runs only after a confirm', async () => {
+    const action = renderPanel({
+      exists: true, state: 'stopped', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, slots: [],
+      run: 1, current_run: 1, runs: [{ run: 1, state: 'stopped', objective: 'o' }],
+    })
+    fireEvent.click(await screen.findByTestId('swarm-tab-runs'))
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    fireEvent.click(screen.getByTestId('swarm-purge'))
+    expect(action).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('swarm-purge'))
+    await waitFor(() => expect(action).toHaveBeenCalled())
+    expect(action.mock.calls[0][1]).toBe('purge')
+    expect(confirm).toHaveBeenCalledTimes(2)
   })
 })

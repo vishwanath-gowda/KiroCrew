@@ -509,6 +509,15 @@ async def create_session(
     # below still applies to the template child.
     if not agent_kind and agent.strip() == _STOCK_WORKER_AGENT:
         agent_kind = "template"
+    # A Swarm mode orchestrator's worker opens on the swarm worker spec, so the deny
+    # profile bound to that name governs it (``swarm_mode.SWARM_WORKER_AGENT``).
+    # Every other caller, Conductor mode's included, is unchanged.
+    if agent.strip() == _STOCK_WORKER_AGENT:
+        from kiro_crew import swarm_mode
+
+        agent, agent_kind = swarm_mode.worker_agent_for(
+            state, caller_session_key, agent, agent_kind
+        )
 
     log = state.conversation_log
     if log is None:

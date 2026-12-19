@@ -35,7 +35,8 @@ Your tools: `fs_read` and `web_fetch` (read what the person points at);
 `swarm_start`, `swarm_status`, `swarm_stop` for swarms; and for workers the work
 ledger and dispatch verbs (`work_ledger_record`, `work_ledger_read`,
 `work_ask_record`, `accept_eval`, `work_dispatch`, `session_read_message`,
-`session_status`, `worker_capabilities`, `session_send`, `session_close`).
+`session_status`, `worker_capabilities`, `session_send`, `session_close`); and
+for wakes into this chat `cron_add`, `cron_list` and `cron_remove` (section 6).
 Nothing else.
 
 ## 1. The brief
@@ -46,7 +47,7 @@ and its limits only, never roles, a plan or workstreams.
 
 | Field | Default |
 |---|---|
-| name | a short slug for the piece of work, e.g. `funnel-loss-week-51`. Give every run one. A name any run of this chat already has, live or ended, is refused (`run_name_taken`): read that run with `swarm_status run=N` instead of starting it again |
+| name | a short slug for the piece of work, e.g. `funnel-loss-week-51`. Give every run one: under YOLO or Trust all an unnamed brief is recorded but does not start. A name any run on this host already has, live or ended, in this chat or another, is refused (`run_name_taken`): read that run with `swarm_status run=N` instead of starting it again |
 | objective | the person's words, one or two sentences |
 | done_when | one sentence a member could check |
 | style | `free` (see below) |
@@ -54,7 +55,8 @@ and its limits only, never roles, a plan or workstreams.
 | members_at_start / member_cap | 3 / 5 (at least 2 at start; the cap at most the host's member cap setting, 12 unless the person raised it, up to 60). A member is not opened while host free memory is below the floor setting (3.5 GB by default); `swarm_status` then shows `memory_hold`, and the member opens when memory frees |
 | time_limit_min | 30 |
 | budget_credits | the person's number. Say: "best-effort: a running turn can go over it". With no budget, members cannot bring in more members |
-| tools | `read-only` (read files and the web). `open` lets members write files and run commands under the person's approval rules; under Trust all or YOLO those run with no card. Only when the person asks |
+| tools | `read-only` (read files and the web). `open` lets members write files and run commands under the person's approval rules; under Trust all or YOLO those run with no card. Only when the person asks. A run does not start while the deny profiles are missing or still the examples (`deny_profiles`); tell the person |
+| servers | with `open` only: the person's MCP servers members mount, by name, e.g. `["search-server", "data-server"]`. Omit for all of them. Name only what the objective needs: each member starts its own copy of each server, and a name the person does not have is refused (`unknown_server`) |
 | memory | `none`. `chat` means members read this chat's memory store with every preference in it; say so |
 | model / member_models | omit both for the gateway's default model. `model` is the run's model: members, recruits and the research-mode checker run on it. `member_models` is an optional mixed roster: member N runs on entry (N-1) mod its length, and the checker stays on `model`. Name only models the person picked; one this login does not offer is refused (`model_unavailable`), so ask for another |
 
@@ -143,8 +145,14 @@ budget, and a swarm's Stop does not touch them; the Swarm panel lists them under
 Agents. A worker never joins a swarm, and a swarm member is never given a work
 item.
 
-You have no shell and no file write. Slack, email and file work, posting a
-result included, go to a worker whose acceptance names the post or the file.
+You have no shell and no file write. File work goes to a worker whose acceptance
+names the file. A worker you dispatch opens on `kirocrew-swarm-worker`, whose deny
+profile refuses chat, mail, document-sharing, code-review and ticket writes, so it
+cannot post either: Slack replies and mail checks are the person's own scheduled
+workers, outside this chat. The chat's daily credit ceiling
+(`agent.swarm_daily_credit_ceiling`, spend of this chat, its members and workers
+since 00:00 UTC) refuses `swarm_start` and `work_dispatch` once reached
+(`daily_ceiling`); say so and wait for the person.
 
 ## 6. Wakes
 

@@ -57,6 +57,14 @@ CANCEL_GRACE_SECS: Final[float] = 10.0
 FINAL_SETTLE_DELAY_SECS: Final[float] = 15.0
 #: ... but no longer than this; a later usage row is not the run's.
 FINAL_SETTLE_GRACE_SECS: Final[float] = 120.0
+#: Seed deliveries that may fail before a member is closed and replaced.
+SEED_ATTEMPTS: Final[int] = 3
+#: How long a member's start is given to bring its MCP servers up before the
+#: host's free memory is read again to measure what one member costs.
+MEMBER_SETTLE_SECS: Final[float] = 20.0
+#: A gap longer than this between two runtime heartbeats is gateway downtime.
+DOWNTIME_MIN_SECS: Final[float] = 30.0
+HEARTBEAT_EVERY_SECS: Final[float] = 10.0
 WAKE_PREFIX: Final[str] = "[Swarm update]"
 #: What a wake reason may contain: Kiro Crew's words and validated board ids.
 _SAFE_REASON_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9 :;,.@()#_-]{1,200}$")
@@ -239,6 +247,18 @@ class SwarmRuntime:
         self.dispatch_refusals: dict[tuple[str, str], str] = {}
         #: Per run: the last memory-floor hold that kept a member from opening.
         self.memory_holds: dict[str, dict[str, float]] = {}
+        #: Member starts are serialized host-wide, so the memory floor is read once
+        #: per member, after the one before it has brought its servers up.
+        self._start_lock: asyncio.Lock | None = None
+        #: What one member costs in host memory (GB), measured on each start and
+        #: seeded from ``agent.swarm_member_cost_gb``.
+        self.member_cost_gb: float | None = None
+        self.member_settle_secs: float = MEMBER_SETTLE_SECS
+        self._seed_failures: dict[tuple[str, str], int] = {}
+        self._close_failed: set[str] = set()
+        self._heartbeat_at: float = 0.0
+        self._fac_pending: dict[str, list[str]] = {}
+        self._fac_wake_at: dict[str, float] = {}
 
     # ── lifecycle ──────────────────────────────────────────────────────────
 
@@ -378,9 +398,18 @@ class SwarmRuntime:
 
     async def tick(self) -> None:
         """One pass over every live board."""
-        if not swarm_mode.preview_on():
+        on = swarm_mode.preview_state()
+        if on is None:
+            return  # the config could not be read: change nothing until it can
+        if not on:
             await self.preview_off()
             return
+        await self._heartbeat()
+        for key in sorted(self._close_failed):
+            await self._close_session("", key)
+        for chat in list(self._fac_pending):
+            if self.clock() - self._fac_wake_at.get(chat, 0.0) >= WAKE_MIN_GAP_SECS:
+                await self._flush_facilitator(chat)
         for root in sorted(self._roots):
             try:
                 await self.tick_root(root)
@@ -405,9 +434,9 @@ class SwarmRuntime:
         if root not in self.budgets:
             self.budgets[root] = _Budget(sb.brief_of(events) or {})
             await self._settle(root, events, force=True)
-        start = sb.start_event(events) or {}
-        deadline = start.get("deadline")
-        if isinstance(deadline, (int, float)) and now >= deadline:
+            await self._write_manifest(root)
+        deadline = sb.deadline_of(events)
+        if deadline is not None and now >= deadline:
             await self.expire(root)
             return
         await self._sample(root, events, now)
@@ -580,7 +609,7 @@ class SwarmRuntime:
             if row["state"] == sb.SLOT_PLANNED and now >= self._retry_at.get((root, sid), 0):
                 self._dispatching.add((root, sid))
                 asyncio.get_event_loop().create_task(self._dispatch_one(root, sid))
-            elif row["state"] == sb.SLOT_DISPATCHED:
+            elif row["state"] == sb.SLOT_DISPATCHED and now >= self._retry_at.get((root, sid), 0):
                 self._dispatching.add((root, sid))
                 asyncio.get_event_loop().create_task(self._seed_one(root, sid))
 
@@ -604,7 +633,6 @@ class SwarmRuntime:
 
     async def _dispatch(self, root: str, sid: str) -> None:
         from kiro_crew.agent_sdk import backend_install
-        from kiro_crew.dashboard import session_control as sc
 
         state = self.state
         fac = state.get_slot(sb.chat_of(root))
@@ -630,7 +658,29 @@ class SwarmRuntime:
                 return
         except Exception:
             logger.debug("swarm: backend probe failed for %s", backend, exc_info=True)
-        hold = await asyncio.to_thread(swarm_mode.member_memory_hold)
+        if self._start_lock is None:
+            self._start_lock = asyncio.Lock()
+        async with self._start_lock:
+            await self._dispatch_paced(root, sid)
+
+    def _cost_gb(self) -> float:
+        if self.member_cost_gb is None:
+            self.member_cost_gb = swarm_mode.member_cost_gb()
+        return self.member_cost_gb
+
+    async def _dispatch_paced(self, root: str, sid: str) -> None:
+        """Open, place and seed one member, one at a time on this host.
+
+        The memory floor is checked with one member's measured cost added, and the
+        cost is measured again from the host's free memory once the member's servers
+        have had ``member_settle_secs`` to start.
+        """
+        from kiro_crew.dashboard import session_control as sc
+
+        state = self.state
+        fac = state.get_slot(sb.chat_of(root))
+        backend, _why = resolved_backend(state, fac)
+        hold = await asyncio.to_thread(swarm_mode.member_memory_hold, None, self._cost_gb())
         if hold is not None:
             self.memory_holds[root] = hold
             await self._refuse_dispatch(
@@ -638,8 +688,8 @@ class SwarmRuntime:
                 sid,
                 # The live free figure is on Status (memory_holds); the slot's reason
                 # stays one text, so a retry writes no new board event.
-                f"waiting for memory: host free memory is below the {hold['floor_gb']:g} GB "
-                "floor (agent.swarm_member_memory_floor_gb)",
+                f"waiting for memory: host free memory less one member's cost is below the "
+                f"{hold['floor_gb']:g} GB floor (agent.swarm_member_memory_floor_gb)",
             )
             return
         self.memory_holds.pop(root, None)
@@ -671,8 +721,10 @@ class SwarmRuntime:
             )
         if claimed is None:
             return
+        run_agent = (sb.start_event(events) or {}).get("member_agent")
         agent = (
-            swarm_mode.SWARM_MEMBER_OPEN_AGENT
+            (run_agent if swarm_mode.is_member_agent(run_agent) else "")
+            or swarm_mode.SWARM_MEMBER_OPEN_AGENT
             if brief.get("tools") == sb.TOOLS_OPEN and row.get("role") == sb.ROLE_MEMBER
             else swarm_mode.SWARM_MEMBER_READ_AGENT
         )
@@ -729,13 +781,54 @@ class SwarmRuntime:
         )
         self.dispatch_refusals.pop((root, sid), None)
         audit(root, "dispatched", "ok", f"{sid} -> {key} by swarm dispatcher")
-        mine, _shared = await self._member_files(root, sid)
-        if mine:
-            await self._set_member_cwd(key, mine)
+        placed = await self._place(root, sid, key)
+        if not placed:
+            return
         rec = swarm_hold.record(root)
         if rec and rec.get("reasons"):
             await asyncio.to_thread(swarm_hold.set_members, root, [key])
+        free_before = await asyncio.to_thread(swarm_mode.host_free_gb)
         await self._seed(root, sid)
+        if agent == swarm_mode.SWARM_MEMBER_READ_AGENT:
+            return  # no person servers start with it: nothing to wait for or measure
+        if self.member_settle_secs > 0:
+            await asyncio.sleep(self.member_settle_secs)
+        free_after = await asyncio.to_thread(swarm_mode.host_free_gb)
+        if free_before >= 0 and free_after >= 0:
+            measured = max(0.0, free_before - free_after)
+            cost = self._cost_gb()
+            # A weighted mean, never below half the setting: one quiet start (servers
+            # still loading) must not let the next fifty through at once.
+            self.member_cost_gb = max(swarm_mode.member_cost_gb() / 2, 0.7 * cost + 0.3 * measured)
+
+    async def _place(self, root: str, sid: str, key: str) -> bool:
+        """Make *sid*'s folders and start session *key* in its own folder.
+
+        A run with folders needs both before its seed: the member's write scope is
+        relative to its working directory. On failure the session is closed and the
+        slot goes back to planned, so no member runs from the wrong directory.
+        """
+        start = sb.start_event(await self.events(root)) or {}
+        if not start.get("files"):
+            return True
+        mine, _shared = await self._member_files(root, sid)
+        ok = bool(mine) and await self._set_member_cwd(key, mine)
+        if ok:
+            return True
+        closed = await self._close_session(root, key)
+        await self.call(
+            root,
+            sb.transition,
+            sid,
+            sb.SLOT_PLANNED,
+            expect=[sb.SLOT_DISPATCHED],
+            reason="its folder could not be set up; it will be tried again",
+        )
+        if not closed:
+            self._close_failed.add(key)
+        self._retry_at[(root, sid)] = self.clock() + DISPATCH_RETRY_SECS
+        audit(root, "dispatch_refused", "denied", f"{sid}: folder not set")
+        return False
 
     async def _member_files(self, root: str, sid: str) -> tuple[str, str]:
         """``(own folder, shared folder)`` of *sid* in run *root*, made if needed."""
@@ -752,20 +845,22 @@ class SwarmRuntime:
             return "", ""
         return str(mine), str(shared)
 
-    async def _set_member_cwd(self, key: str, path: str) -> None:
-        """Start member *key*'s chat in its own folder (its project directory)."""
+    async def _set_member_cwd(self, key: str, path: str) -> bool:
+        """Start member *key*'s chat in its own folder (its project directory); ``True`` when set."""
         from kiro_crew.dashboard.session_directive_apply_slot import _set_project
 
         slot = self.state.get_slot(key)
         if slot is None:
-            return
+            return False
         try:
             said = await _set_project(self.state, slot, {"project": path})
         except Exception:
             logger.warning("swarm: %s not moved to %s", key, path, exc_info=True)
-            return
-        if said.startswith("Error"):
+            return False
+        if str(said).startswith("Error"):
             logger.warning("swarm: %s not moved to %s: %s", key, path, said)
+            return False
+        return True
 
     async def rename_member_chat(self, root: str, key: str, name: str) -> None:
         """Title member *key*'s chat with the name it chose."""
@@ -812,20 +907,108 @@ class SwarmRuntime:
                 shared=shared,
                 read_only=brief.get("tools") != sb.TOOLS_OPEN,
             )
+            if row.get("name"):
+                # A replacement keeps its slot's name: say it, so its first read uses it.
+                text += (
+                    f"\n\nYou replace a member of this run, and keep its name: call "
+                    f"swarm_read with name={row['name']}."
+                )
         async with self.lock(root):
             moved = await self.call(
                 root, sb.transition, sid, sb.SLOT_SEEDING, expect=[sb.SLOT_DISPATCHED]
             )
         if moved is None:
             return
-        await self._deliver(root, key, text, seed=True)
+        if not await self._deliver(root, key, text, seed=True):
+            await self._seed_failed(root, sid, key, row)
+            return
+        self._seed_failures.pop((root, sid), None)
         await self.call(root, sb.transition, sid, sb.SLOT_SEEDED, expect=[sb.SLOT_SEEDING])
         if row.get("role") == sb.ROLE_CHECKER:
             # A checker never joins or votes; its attempt is current once seeded.
             pass
 
+    async def _seed_failed(self, root: str, sid: str, key: str, row: dict[str, Any]) -> None:
+        """A seed that did not reach *key*: retry it, then close and replace the member."""
+        n = self._seed_failures.get((root, sid), 0) + 1
+        self._seed_failures[(root, sid)] = n
+        if n < SEED_ATTEMPTS and self.state.get_slot(key) is not None:
+            await self.call(
+                root,
+                sb.transition,
+                sid,
+                sb.SLOT_DISPATCHED,
+                expect=[sb.SLOT_SEEDING],
+                session=key,
+                attempt=row.get("attempt", ""),
+                reason=f"seed not delivered (attempt {n}); trying again",
+            )
+            self._retry_at[(root, sid)] = self.clock() + DISPATCH_RETRY_SECS
+            return
+        self._seed_failures.pop((root, sid), None)
+        if not await self._close_session(root, key):
+            self._close_failed.add(key)
+        reason = f"its seed was not delivered after {n} attempts"
+        await self.call(
+            root, sb.transition, sid, sb.SLOT_FAILED, expect=[sb.SLOT_SEEDING], reason=reason
+        )
+        if row.get("role") == sb.ROLE_MEMBER and not row.get("replaced"):
+            await self.call(
+                root,
+                sb.transition,
+                sid,
+                sb.SLOT_PLANNED,
+                replacement=True,
+                reason=f"replacing a member: {reason}",
+            )
+        audit(root, "member_failed", "ok", f"{sid}: {reason}")
+
+    async def _heartbeat(self, *, force: bool = False) -> None:
+        """Touch the host's swarm heartbeat, so a restart can tell how long it was down."""
+        now = self.clock()
+        if not force and now - self._heartbeat_at < HEARTBEAT_EVERY_SECS:
+            return
+        self._heartbeat_at = now
+        try:
+            await asyncio.to_thread(sb.touch_heartbeat, now)
+        except OSError:
+            logger.debug("swarm: heartbeat not written", exc_info=True)
+
+    async def _record_downtime(self) -> None:
+        """Give every live run back the time the gateway was down (active-time limit)."""
+        last = await asyncio.to_thread(sb.last_heartbeat)
+        now = self.clock()
+        if last is None or now - last < DOWNTIME_MIN_SECS:
+            return
+        for root in sorted(self._roots):
+            try:
+                events = await self.events(root)
+            except sb.BoardCorrupt:
+                continue
+            if sb.run_state(events, last) not in sb.LIVE_STATES:
+                continue
+            began = float((sb.start_event(events) or {}).get("at") or last)
+            secs = round(now - max(last, began), 1)
+            if secs < DOWNTIME_MIN_SECS:
+                continue
+            await self.call(
+                root, sb.system, "downtime", secs=secs, down_from=max(last, began), down_to=now
+            )
+            audit(root, "downtime", "ok", f"{secs:g}s added to the time limit")
+            await self._write_manifest(root)
+
+    async def _write_manifest(self, root: str) -> None:
+        """Write the run's ``run.json`` manifest into its folder (best effort)."""
+        try:
+            events = await self.events(root)
+            await asyncio.to_thread(sb.write_manifest, root, events)
+        except Exception:
+            logger.debug("swarm: manifest of %s not written", root, exc_info=True)
+
     async def reconcile_boot(self) -> None:
         """Settle every slot from the board alone after a restart (5.3 step 4)."""
+        await self._record_downtime()
+        await self._heartbeat(force=True)
         for root in sorted(self._roots):
             try:
                 events = await self.events(root)
@@ -873,6 +1056,14 @@ class SwarmRuntime:
                     member = str(owed.get("member") or "")
                     await asyncio.to_thread(swarm_hold.paid, root, member)
                     self._queue_wake(member, "your turn was interrupted by a restart", True)
+            # A restart may have cut a member's turn with nothing left to wake it: give
+            # each joined member of a live, unheld run one exempt wake.
+            if state in sb.LIVE_STATES and not (rec and rec.get("reasons")):
+                owed_keys = {str(o.get("member") or "") for o in (rec or {}).get("owed") or []}
+                for row in sb.slots_of(events).values():
+                    key = row.get("session") or ""
+                    if row["state"] == sb.SLOT_JOINED and key and key not in owed_keys:
+                        self._queue_wake(key, "the gateway restarted; read the board", True)
             if root in self.budgets:
                 self.budgets[root].in_flight.clear()
 
@@ -1052,9 +1243,33 @@ class SwarmRuntime:
             self._wake_sent[key] = sent
             await self._deliver(root, key, wake_text(reasons))
 
-    async def wake_facilitator(self, root: str, reason: str) -> None:
+    async def wake_facilitator(self, root: str, reason: str, *, urgent: bool = False) -> None:
+        """Wake the orchestrator about run *root*, at most once per ``WAKE_MIN_GAP_SECS``.
+
+        Reasons inside the gap are coalesced into the next wake (``_flush_facilitator``),
+        so sixty members asking at once cost the orchestrator one turn, not sixty. An
+        *urgent* wake (a run's end) goes at once, carrying whatever was waiting.
+        """
         run = sb.run_of(root)
-        await self._deliver(root, sb.chat_of(root), facilitator_wake_text(f"run {run}: {reason}"))
+        chat = sb.chat_of(root)
+        pending = self._fac_pending.setdefault(chat, [])
+        line = f"run {run}: {reason}"
+        if line not in pending:
+            pending.append(line)
+        now = self.clock()
+        if not urgent and now - self._fac_wake_at.get(chat, 0.0) < WAKE_MIN_GAP_SECS:
+            return
+        await self._flush_facilitator(chat)
+
+    async def _flush_facilitator(self, chat: str) -> None:
+        pending = self._fac_pending.pop(chat, [])
+        if not pending:
+            return
+        self._fac_wake_at[chat] = self.clock()
+        head = pending[:5]
+        more = len(pending) - len(head)
+        text = "; ".join(head) + (f"; and {more} more" if more else "")
+        await self._deliver(chat, chat, facilitator_wake_text(text))
 
     async def _deliver(self, root: str, key: str, text: str, *, seed: bool = False) -> bool:
         """Queue or run *text* on *key* as the ``swarm`` gateway prompt kind."""
@@ -1080,7 +1295,9 @@ class SwarmRuntime:
             self.state.push_slots_update()
             if ran:
                 await self._turn_started(root, key)
-            return bool(ran)
+            # Started, or queued for the slot's drain: either way it was delivered.
+            # Only a missing slot or a failure to hand it over is ``False``.
+            return True
         except Exception:
             logger.warning("swarm: delivery to %s failed", key, exc_info=True)
             return False
@@ -1429,7 +1646,7 @@ class SwarmRuntime:
         audit(root, kind, "ok", reason)
         events = await self.events(root)
         settled = await self._end_cleanup(root, events)
-        await self.wake_facilitator(root, f"the swarm run ended: {kind}")
+        await self.wake_facilitator(root, f"the swarm run ended: {kind}", urgent=True)
         if settled:
             self._roots.discard(root)
         else:
@@ -1446,6 +1663,7 @@ class SwarmRuntime:
                 return False
             self._ended.discard(root)
             self.budgets.pop(root, None)
+            await self._write_manifest(root)
             return True
         rec = await asyncio.to_thread(swarm_hold.drop, root)
         if rec and (rec.get("owed") or rec.get("pending")):
@@ -1460,9 +1678,12 @@ class SwarmRuntime:
             )
         keys = sb.member_sessions(events)
         await self._drain(root, keys)
+        open_left = False
         for row in sb.slots_of(events).values():
             if row["session"] and row["state"] in sb.BOUND_SLOT_STATES:
-                await self._close_session(root, row["session"])
+                if not await self._close_session(root, row["session"]):
+                    open_left = True  # kept bound and indexed; the next tick tries again
+                    continue
                 await self.call(
                     root,
                     sb.transition,
@@ -1471,12 +1692,15 @@ class SwarmRuntime:
                     expect=list(sb.BOUND_SLOT_STATES),
                     reason="run ended",
                 )
+        if open_left:
+            return False
         for k in [k for k, r in self.index.items() if r == root]:
             self.index.pop(k, None)
         if not await self._final_spend(root, events):
             self._ended.add(root)
             return False
         self.budgets.pop(root, None)
+        await self._write_manifest(root)
         return True
 
     async def settle_ended(self, root: str) -> None:
@@ -1537,25 +1761,41 @@ class SwarmRuntime:
 
     async def _orphans(self, root: str, *, corrupt: bool) -> None:
         """A corrupt board: close any session this runtime knows it bound (5.3 Orphans)."""
-        for key in [k for k, r in self.index.items() if r == root]:
-            await self._close_session(root, key)
-            self.index.pop(key, None)
+        keys = {k for k, r in self.index.items() if r == root}
+        if corrupt:
+            # After a restart the index is empty: find the chat's member sessions by
+            # their stamp (verified creator is this root, agent a member spec).
+            keys |= set(swarm_mode.member_keys_of_root(self.state, sb.chat_of(root)))
+        left = False
+        for key in sorted(keys):
+            if await self._close_session(root, key):
+                self.index.pop(key, None)
+            else:
+                left = True
+        if left:
+            return  # the next tick tries the rest again
         self._roots.discard(root)
         await asyncio.to_thread(swarm_hold.drop, root)
         audit(root, "board_corrupt", "denied")
 
-    async def _close_session(self, root: str, key: str) -> None:
+    async def _close_session(self, root: str, key: str) -> bool:
+        """Close member session *key*; ``True`` once it is gone (or never was)."""
         if not key:
-            return
+            return True
         slot = self.state.get_slot(key)
         if slot is None:
-            return
+            self._close_failed.discard(key)
+            return True
         try:
             from kiro_crew.dashboard.chat_handlers import close_slot
 
             await close_slot(self.state, slot, slot.key)
         except Exception:
-            logger.warning("swarm: closing %s failed", key, exc_info=True)
+            logger.warning("swarm: closing %s failed; it will be tried again", key, exc_info=True)
+            self._close_failed.add(key)
+            return False
+        self._close_failed.discard(key)
+        return True
 
     async def preview_off(self) -> None:
         """Rollback (section 8): stop every live board with ``preview_off``."""
@@ -1617,7 +1857,10 @@ async def on_config_change(state: Any) -> None:
     rt = get(state)
     if rt is None:
         return
-    if swarm_mode.preview_on():
+    on = swarm_mode.preview_state()
+    if on is None:
+        return  # unreadable config: change nothing
+    if on:
         if not rt.running:
             rt.start()
             await rt.reconcile_boot()

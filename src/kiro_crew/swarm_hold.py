@@ -51,23 +51,35 @@ def _path() -> Path:
 
 def set_home(home: Path | None) -> None:
     """Tests: point the hold file at *home* and drop the in-memory index."""
-    global _home_override, _loaded_from
+    global _home_override, _loaded_from, _last_good
     with _lock:
         _home_override = home
         _loaded_from = None
         _held.clear()
+        _last_good = {}
+
+
+#: The last hold set read whole: an unreadable file keeps it (fail closed), so a
+#: corrupt ``holds.json`` does not release every Pause and budget hold.
+_last_good: dict[str, Any] = {}
 
 
 def _read() -> dict[str, Any]:
+    global _last_good
     try:
         raw = json.loads(_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
+        _last_good = {}
         return {}
     except (OSError, ValueError):
-        logger.warning("swarm hold file unreadable; holding nothing new", exc_info=True)
-        return {}
+        logger.warning("swarm hold file unreadable; keeping the last holds read", exc_info=True)
+        return json.loads(json.dumps(_last_good))
     holds = raw.get("swarm_holds") if isinstance(raw, dict) else None
-    return holds if isinstance(holds, dict) else {}
+    if not isinstance(holds, dict):
+        logger.warning("swarm hold file has no hold table; keeping the last holds read")
+        return json.loads(json.dumps(_last_good))
+    _last_good = json.loads(json.dumps(holds))
+    return holds
 
 
 def _reindex(holds: dict[str, Any]) -> None:

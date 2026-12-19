@@ -7,6 +7,11 @@ call at the tool gate before any grant is asked, and no approval mode, Trust row
 deny-override card can answer it. A custom row in the denied-commands list does not
 give that: a live YOLO answers its override card (`dashboard/grant_answers.py`).
 
+**A swarm does not start without them.** Start, and a YOLO or Trust all auto-start,
+are refused (`deny_profiles`) while no profile is bound to the member spec the run
+opens or to `kirocrew-swarm-worker`, or while a bound profile still holds the
+example values below.
+
 The examples in [swarm-denies/](swarm-denies/) are tested as shipped
 (`test/test_swarm_member_denies.py`). Copy them, replace the example values with
 your own, and put the files in the data home's `profiles/` folder
@@ -15,33 +20,45 @@ restart is needed.
 
 | File | Binds | Refuses |
 |---|---|---|
-| `swarm-member-open.json` | `kirocrew-swarm-member-open` | Production names in any shell command, the production write tool by name on any server, and the write tools of the chat, mail, document, code-review and ticket servers. Also the code-review and wiki CLIs' write commands. |
-| `swarm-member-read.json` | `kirocrew-swarm-member-read` (the read-only member and the research-mode checker) | The same. The read-only member has no shell or person server today, so this file only keeps the rule if that changes. |
-| `worker.json` | `kirocrew-worker` | Production names and the production write tool only. Workers do the chat, mail and file work, so their write tools stay allowed. This binds every `kirocrew-worker` on the host, Conductor mode's included. |
+| `swarm-member-open.json` | `kirocrew-swarm-member-open` (and, copied by Kiro Crew, each run's own open member spec when its brief names `servers`) | Production names in any shell command, agent launchers and AWS credential files, the code-review and wiki CLIs' writes, the production write tool by name on any server, every MCP tool named like a write (`create_*`, `*_update`, `run_*`, ...), and the listed write tools of the chat, mail, document, file-sharing, code-review, ticket, security and package servers. |
+| `swarm-member-read.json` | `kirocrew-swarm-member-read` (the read-only member and the research-mode checker) | The same. |
+| `swarm-worker.json` | `kirocrew-swarm-worker`, the spec a Swarm mode chat's `work_dispatch` opens | Production names, launchers and credential files, the production tool, and every listed MCP write tool, so a swarm worker writes files and runs commands but does not post, mail or share. Conductor mode's `kirocrew-worker` is not bound. |
 
 What to replace:
 
 - `Example-Prod-Profile` and `111122223333`: the production AWS profile name and
-  account id. A command that names either is refused, whatever the tool (`aws`,
-  your credential helper, an environment assignment).
+  account id. The rules also match the two ends of the profile name in any case
+  (`*[Ee]xample*[Pp]rofile*`) and the account id split in three, so quoting the
+  name in parts, building it from a variable or writing it in lower case still
+  meets a rule.
 - `example-cred refresh`: a credential-refresh command no member should run.
   Replace it with yours.
 - `example_prod_write_tool`: an MCP tool that writes to production. The `tools`
-  rule matches it by name on any server; the `commands` rule catches a script that
-  names it.
-- `@slack/...`, `@mail/...`, `@docs/...`, `@code-review/...`, `@tickets/...`: each
-  `@server/tool` your person servers expose that writes (post, edit, send, draft,
-  upload, comment, create, update, delete). Use the server names from your
+  rule matches it by name on any server; the `commands` rule catches a script
+  command line that names it.
+- `@slack/...`, `@mail/...`, `@docs/...`, `@files/...`, `@code-review/...`,
+  `@tickets/...`, `@security/...`, `@packages/...`: use the server names from your
   `mcp.json`. A whole server written `@server` refuses all its tools, reads
-  included, so list the write tools one by one.
-- `cr`, `raw write`, `raw delete` and the other `raw` rows: the code-review and
-  wiki CLIs' writes. Drop them if you use other CLIs.
+  included, so list the write tools one by one. The verb rules in `tools` catch a
+  write tool a new server adds, as long as its name says what it does.
+- The `cr` and `raw` rows: the code-review and wiki CLIs' writes. Drop them if you
+  use other CLIs.
 
-How the rules read a command: `commands` patterns are case-sensitive globs on the
-command text. `"command_chains": "each"` also asks every command of a chain, so
-`git status && cr --parent HEAD^` meets `cr *`. A pattern written `*name*` matches
-anywhere in the command.
+How the rules read a call: `commands` patterns are case-sensitive globs on the
+command text; `"command_chains": "each"` also asks every command of a chain, so
+`git status && cr --parent HEAD^` meets `cr *`. `tools` patterns are
+case-insensitive globs on the tool name and the call's title. The verb rules leave
+out the forms that would hit a member's own tools (`fs_write`, `swarm_post`), and
+they can refuse a read whose name contains a write verb (`ListPermits`); that errs
+on the side of refusing.
 
-What this does not cover: a tool that reaches production with no production name
-in its arguments (a default profile set on the host, say). Keep the production
-profile out of the member's environment for that.
+What this does not cover, and what the deployment must do:
+
+- A script the member wrote and then runs (`bash step.sh`): the rules read the
+  command line, not the file. The boundary for production is the credentials: run
+  the gateway so a member's AWS config has no production profile (a separate
+  `AWS_CONFIG_FILE` for the gateway's agents, or the `strict` sandbox tier with
+  the tools' own launchers reaching AWS).
+- A tool that reaches production with no production name in its arguments (a
+  default profile set on the host). Same answer: keep the production profile out of
+  the member's environment.

@@ -30,6 +30,7 @@ from kiro_crew.agent_files import (
     MATE_WORKER_AGENT_FILENAME,
     SWARM_MEMBER_OPEN_AGENT_FILENAME,
     SWARM_MEMBER_READ_AGENT_FILENAME,
+    SWARM_WORKER_AGENT_FILENAME,
 )
 from kiro_crew.config.loader import (
     KiroCrewConfig,
@@ -99,6 +100,7 @@ _BACKGROUND_ONLY_FILES = frozenset(
         # Swarm mode's member specs: opened only by the swarm dispatcher.
         SWARM_MEMBER_READ_AGENT_FILENAME,
         SWARM_MEMBER_OPEN_AGENT_FILENAME,
+        SWARM_WORKER_AGENT_FILENAME,
     }
 )
 
@@ -110,6 +112,8 @@ def _is_background_only(agent: AgentInfo) -> bool:
     declare its own ``kirocrew-lite.json`` under ``.kiro/agents`` and that is
     the user's file, an ordinary choice like any other project template.
     """
+    if agent.filename.startswith(swarm_mode.RUN_MEMBER_PREFIX):
+        return True  # a swarm run's own member spec, opened only by the dispatcher
     return agent.kirocrew_owned and agent.filename in _BACKGROUND_ONLY_FILES
 
 

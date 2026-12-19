@@ -59,7 +59,7 @@ _TOOLS: list[dict[str, Any]] = [
                 "name": {
                     "type": "string",
                     "maxLength": 64,
-                    "description": "A short slug naming the run, e.g. funnel-loss-week-51. A name any run of this chat already has (live or ended) is refused (run_name_taken), so a reset cannot start the same work twice.",
+                    "description": "A short slug naming the run, e.g. funnel-loss-week-51. A name any run on this host already has (live or ended) is refused (run_name_taken), so a reset cannot start the same work twice. Under YOLO or Trust all only a named run starts at once.",
                 },
                 "model": {
                     "type": "string",
@@ -110,6 +110,12 @@ _TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "enum": ["read-only", "open"],
                     "description": "read-only (default) or open (file writes and commands under the person's approval rules).",
+                },
+                "servers": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {"type": "string", "maxLength": 80},
+                    "description": "With tools open: only these of the person's MCP servers (by mcp.json name) are mounted on members, plus the board. Omit for every server. A large run should name only what it needs: each member starts its own copy of each server.",
                 },
                 "quiet_secs": {
                     "type": "integer",

@@ -8844,7 +8844,13 @@
       "model_label": "Modelo",
       "run_name": "Nome",
       "memory_wait": "Aguardando memória",
-      "memory_wait_detail": "{{free}} GB livres, abaixo do mínimo de {{floor}} GB; novos membros abrem quando a memória liberar"
+      "memory_wait_detail": "{{free}} GB livres, abaixo do mínimo de {{floor}} GB; novos membros abrem quando a memória liberar",
+      "spent_today": "Gasto hoje (UTC)",
+      "downtime": "Tempo de inatividade devolvido",
+      "servers": "Servidores",
+      "purge": "Excluir as pastas",
+      "purge_note": "Execuções encerradas mantêm suas pastas, também após excluir este chat.",
+      "purge_confirm": "Excluir as pastas de {{n}} execuções encerradas? Os arquivos não podem ser restaurados."
     }
   },
   "hooks": {

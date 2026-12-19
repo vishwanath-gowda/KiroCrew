@@ -8522,7 +8522,13 @@
       "model_label": "モデル",
       "run_name": "名前",
       "memory_wait": "メモリ待ち",
-      "memory_wait_detail": "空き {{free}} GB、下限 {{floor}} GB 未満です。メモリが空くと新しいメンバーが開きます"
+      "memory_wait_detail": "空き {{free}} GB、下限 {{floor}} GB 未満です。メモリが空くと新しいメンバーが開きます",
+      "spent_today": "本日の使用量 (UTC)",
+      "downtime": "返却された停止時間",
+      "servers": "サーバー",
+      "purge": "フォルダーを削除",
+      "purge_note": "終了した実行のフォルダーは、このチャットを削除しても残ります。",
+      "purge_confirm": "終了した {{n}} 件の実行のフォルダーを削除しますか？ファイルは復元できません。"
     }
   },
   "hooks": {

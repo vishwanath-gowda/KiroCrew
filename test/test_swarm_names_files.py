@@ -132,13 +132,13 @@ def test_member_and_shared_folders_and_the_delete_guard(tmp_path: Path) -> None:
         swarm_files.member_dir(root, "../etc")
     other = tmp_path / "keep"
     other.mkdir()
-    assert swarm_files.delete_chat_files("chat-1-swarm", [str(other), str(root)]) == 1
+    assert swarm_files.delete_chat_files("chat-1-swarm", [str(other), str(root)]) == [str(root)]
     assert not root.exists() and other.exists()
     assert not (tmp_path / "swarm-runs" / "chat-1-swarm").exists()
     # Another chat's run root is never removed.
     theirs = swarm_files.run_root(tmp_path, "chat-2", 1)
     theirs.mkdir(parents=True)
-    assert swarm_files.delete_chat_files("chat-1-swarm", [str(theirs)]) == 0
+    assert swarm_files.delete_chat_files("chat-1-swarm", [str(theirs)]) == []
     assert theirs.exists()
 
 

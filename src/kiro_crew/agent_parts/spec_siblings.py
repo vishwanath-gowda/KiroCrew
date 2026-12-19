@@ -395,6 +395,14 @@ def _install_sibling_specs(
                 composition_error = composition_error or exc
             except Exception:
                 logger.debug("kirocrew-worker agent install failed", exc_info=True)
+            # Swarm mode's worker: the stock worker under its own name. Its own try,
+            # after the stock worker, never folded into ``conductor_held``.
+            try:
+                swarm_agents.install_swarm_worker()
+            except PlatformCompositionError as exc:
+                composition_error = composition_error or exc
+            except Exception:
+                logger.warning("Swarm mode worker install failed", exc_info=True)
 
         # A no-op on a public install; see sync_aim_packages.
         sync_aim_packages()

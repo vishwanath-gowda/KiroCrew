@@ -8844,7 +8844,13 @@
       "model_label": "Modello",
       "run_name": "Nome",
       "memory_wait": "In attesa di memoria",
-      "memory_wait_detail": "{{free}} GB liberi, sotto la soglia di {{floor}} GB; i nuovi membri si aprono quando la memoria si libera"
+      "memory_wait_detail": "{{free}} GB liberi, sotto la soglia di {{floor}} GB; i nuovi membri si aprono quando la memoria si libera",
+      "spent_today": "Speso oggi (UTC)",
+      "downtime": "Tempo di inattività restituito",
+      "servers": "Server",
+      "purge": "Elimina le cartelle",
+      "purge_note": "Le esecuzioni concluse conservano le cartelle, anche dopo l'eliminazione di questa chat.",
+      "purge_confirm": "Eliminare le cartelle di {{n}} esecuzioni concluse? I file non si possono ripristinare."
     }
   },
   "hooks": {

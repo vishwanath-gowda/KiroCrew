@@ -38,7 +38,7 @@ const POLL_MS = 2000
 
 type Tab = 'status' | 'agents' | 'activity' | 'board' | 'files' | 'runs'
 const TABS: Tab[] = ['status', 'agents', 'activity', 'board', 'files', 'runs']
-type Action = 'start' | 'stop' | 'pause' | 'resume' | 'budget' | 'recruit' | 'post'
+type Action = 'start' | 'stop' | 'pause' | 'resume' | 'budget' | 'recruit' | 'post' | 'purge'
 
 function fmtSecs(s: number | null | undefined): string {
   if (s === null || s === undefined) return '-'
@@ -174,6 +174,9 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld }: {
             </dd>
             {live && <><dt className="text-muted">{i18nT('components.swarmMode.reserve')}</dt><dd>{n(b.spend?.reserve)} ({n(b.spend?.margin)} + {n(b.spend?.rate)}/s)</dd></>}
             {!!b.spend?.over && <><dt className="text-warn-text">{i18nT('components.swarmMode.over')}</dt><dd className="text-warn-text">{n(b.spend.over)}</dd></>}
+            {b.daily && b.daily.ceiling > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.spent_today')}</dt><dd data-testid="swarm-daily">{n(b.daily.spent)} / {n(b.daily.ceiling)}</dd></>}
+            {!!b.downtime_secs && <><dt className="text-muted">{i18nT('components.swarmMode.downtime')}</dt><dd data-testid="swarm-downtime">{fmtSecs(Math.round(b.downtime_secs))}</dd></>}
+            {(b.servers?.length ?? 0) > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.servers')}</dt><dd className="font-mono text-[11px] break-words" data-testid="swarm-servers">{b.servers!.join(', ')}</dd></>}
             {live && b.memory_hold && <><dt className="text-warn-text">{i18nT('components.swarmMode.memory_wait')}</dt><dd className="text-warn-text" data-testid="swarm-memory-hold">{i18nT('components.swarmMode.memory_wait_detail', { free: b.memory_hold.free_gb, floor: b.memory_hold.floor_gb })}</dd></>}
             {(b.hold?.reasons?.length ?? 0) > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.held')}</dt><dd>{b.hold!.reasons.join(', ')}</dd></>}
           </dl>
@@ -458,12 +461,22 @@ function BoardTab({ b }: { b: SwarmBoard }) {
   )
 }
 
-function RunsTab({ b, onView }: { b: SwarmBoard; onView: (run: number | null) => void }) {
+function RunsTab({ b, onView, act }: { b: SwarmBoard; onView: (run: number | null) => void; act: ReturnType<typeof useAct> }) {
   const runs = b.runs ?? []
+  const ended = runs.filter(r => ['accepted', 'stopped', 'expired'].includes(r.state))
   return (
     <div className="px-3 py-2 text-[12px]" data-testid="swarm-runs">
       {runs.length === 0 && <p className="text-muted">{i18nT('components.swarmMode.runs_empty')}</p>}
       {b.max_live_runs ? <p className="text-[11px] text-muted mb-1" data-testid="swarm-runs-cap">{i18nT('components.swarmMode.runs_cap', { n: b.max_live_runs })}</p> : null}
+      {ended.length > 0 && (
+        <p className="text-[11px] text-muted mb-1">
+          {i18nT('components.swarmMode.purge_note')}{' '}
+          <button type="button" className="rounded border border-border px-1.5 text-[11px] text-danger cursor-pointer hover:bg-bg-hover" data-testid="swarm-purge"
+            onClick={() => { if (window.confirm(i18nT('components.swarmMode.purge_confirm', { n: ended.length }))) act.mutate({ action: 'purge', body: { confirm: 'purge' } }) }}>
+            {i18nT('components.swarmMode.purge')}
+          </button>
+        </p>
+      )}
       <ul>{[...runs].reverse().map(r => (
         <li key={r.run} className="flex items-start gap-2 py-1 border-b border-border last:border-0" data-testid={`swarm-run-${r.run}`}>
           <span className="font-semibold shrink-0">{i18nT('components.swarmMode.run_n', { n: r.run })}</span>
@@ -558,7 +571,7 @@ export default function SwarmPanel({ root }: { root: string }) {
         {tab === 'activity' && <ActivityTab b={b} act={act} viewingOld={viewingOld} />}
         {tab === 'board' && <BoardTab b={b} />}
         {tab === 'files' && <SwarmFilesTab root={root} b={b} run={run} />}
-        {tab === 'runs' && <RunsTab b={b} onView={r => { setRun(r); setTab('status') }} />}
+        {tab === 'runs' && <RunsTab b={b} act={act} onView={r => { setRun(r); setTab('status') }} />}
       </div>
     </div>
   )

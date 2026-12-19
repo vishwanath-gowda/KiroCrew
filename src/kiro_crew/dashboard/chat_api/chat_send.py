@@ -1737,7 +1737,16 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             held = crew_pause.holds_slot(slot) or swarm_hold.holds_slot(slot)
             if held and slot._stop_generation == _stop_gen_before_hold:
                 try:
-                    held = await asyncio.to_thread(crew_pause.owe_turn, slot.key)
+                    if swarm_hold.holds_slot(slot) and not crew_pause.holds_slot(slot):
+                        # A swarm Pause owes the turn to its own hold, as the
+                        # dispatch gate does; Pause all is unchanged.
+                        from kiro_crew.dashboard import swarm_runtime
+
+                        await asyncio.to_thread(
+                            swarm_hold.owe_turn, swarm_runtime.root_of_held(slot.key), slot.key
+                        )
+                    else:
+                        held = await asyncio.to_thread(crew_pause.owe_turn, slot.key)
                 except Exception:
                     # As at the dispatch gate: end it, as the hold says.
                     logger.warning("crew pause: could not record the turn owed to %s", slot.key)

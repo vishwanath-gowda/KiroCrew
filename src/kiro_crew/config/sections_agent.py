@@ -1660,6 +1660,28 @@ class AgentConfig:
             "stop at it. Clamped to 2..60.",
         ),
     )
+    swarm_member_cost_gb: float = field(
+        default=2.5,
+        metadata=_meta(
+            "Swarm mode: memory one member costs (GB)",
+            "What one swarm member is first assumed to take in host memory, its MCP "
+            "servers included. Members are opened one at a time, and one opens only "
+            "while free memory less this figure stays above the free memory floor. "
+            "Kiro Crew then measures each start and adjusts the figure. Clamped to "
+            "0..64.",
+        ),
+    )
+    swarm_daily_credit_ceiling: float = field(
+        default=200000.0,
+        metadata=_meta(
+            "Swarm mode: daily credit ceiling",
+            "The most credits one Swarm mode chat may spend in a UTC day: its "
+            "orchestrator, every swarm member and every worker it dispatched. A "
+            "swarm_start or Start whose budget would pass it, and a work_dispatch once "
+            "it is reached, is refused with a reason. 0 turns the ceiling off, and "
+            "with it YOLO and Trust all auto-start.",
+        ),
+    )
     swarm_member_memory_floor_gb: float = field(
         default=3.5,
         metadata=_meta(

@@ -38,8 +38,10 @@ def _swarm_mode_lock_refusal(
     message (a Swarm mode chat starts empty, as the composer chip offers it). ``None``
     for every other switch, so Conductor mode and plain switches are unchanged.
     """
-    if agent_kind in ("", "template") and agent_name in (
-        swarm_mode.SWARM_AGENTS - swarm_mode.SWARM_TEMPLATES
+    if agent_kind in ("", "template") and (
+        agent_name in (swarm_mode.SWARM_AGENTS - swarm_mode.SWARM_TEMPLATES)
+        or swarm_mode.is_member_agent(agent_name)
+        or agent_name == swarm_mode.SWARM_WORKER_AGENT
     ):
         return _refused("Swarm mode's member agents are opened only by the swarm itself")
     if (

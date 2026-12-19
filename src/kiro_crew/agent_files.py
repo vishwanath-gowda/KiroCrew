@@ -73,6 +73,7 @@ DASHBOARD_MANAGER_AGENT_FILENAME = "kirocrew-dashboard-manager.json"
 SWARM_AGENT_FILENAME = "kirocrew-swarm.json"
 SWARM_MEMBER_READ_AGENT_FILENAME = "kirocrew-swarm-member-read.json"
 SWARM_MEMBER_OPEN_AGENT_FILENAME = "kirocrew-swarm-member-open.json"
+SWARM_WORKER_AGENT_FILENAME = "kirocrew-swarm-worker.json"
 
 # The dashboard manager's agent NAME, derived from its filename: kiro-cli resolves
 # ``<agents dir>/<name>.json``, so a spec whose ``name`` drifted from it cannot be
@@ -166,6 +167,7 @@ OWNED_KIRO_AGENT_FILES = (
     SWARM_AGENT_FILENAME,
     SWARM_MEMBER_READ_AGENT_FILENAME,
     SWARM_MEMBER_OPEN_AGENT_FILENAME,
+    SWARM_WORKER_AGENT_FILENAME,
 )
 
 #: The agent names Kiro Crew writes those specs under: its service agents and the

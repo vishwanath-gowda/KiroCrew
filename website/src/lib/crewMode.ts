@@ -362,7 +362,9 @@ export function crewModeView<T extends { key?: string; mode?: string; crew_root?
   if (rows.some(r => r.swarm_root)) {
     const keys = new Set<string>()
     for (const r of rows) if (r.key) keys.add(r.key)
-    rows = rows.filter(r => !r.swarm_root || !keys.has(r.swarm_root))
+    // A member or worker waiting on the person (an approval card, an input) stays
+    // listed, so the card is not out of sight behind the Swarm panel.
+    rows = rows.filter(r => !r.swarm_root || !keys.has(r.swarm_root) || !!r.pending_approval || !!r.needs_input)
   }
   if (!crewModeEnabled()) return rows
   const listed = new Set<string>()

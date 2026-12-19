@@ -8663,7 +8663,13 @@
       "model_label": "Model",
       "run_name": "Ad",
       "memory_wait": "Bellek bekleniyor",
-      "memory_wait_detail": "{{free}} GB boş, {{floor}} GB alt sınırının altında; bellek boşalınca yeni üyeler açılır"
+      "memory_wait_detail": "{{free}} GB boş, {{floor}} GB alt sınırının altında; bellek boşalınca yeni üyeler açılır",
+      "spent_today": "Bugün harcanan (UTC)",
+      "downtime": "Geri verilen kesinti süresi",
+      "servers": "Sunucular",
+      "purge": "Klasörlerini sil",
+      "purge_note": "Biten çalıştırmalar klasörlerini korur, bu sohbet silindikten sonra da.",
+      "purge_confirm": "{{n}} biten çalıştırmanın klasörleri silinsin mi? Dosyalar geri getirilemez."
     }
   },
   "connectedComputers": {

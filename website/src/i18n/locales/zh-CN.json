@@ -8522,7 +8522,13 @@
       "model_label": "模型",
       "run_name": "名称",
       "memory_wait": "等待内存",
-      "memory_wait_detail": "可用 {{free}} GB，低于 {{floor}} GB 下限；内存释放后再打开新成员"
+      "memory_wait_detail": "可用 {{free}} GB，低于 {{floor}} GB 下限；内存释放后再打开新成员",
+      "spent_today": "今日花费 (UTC)",
+      "downtime": "补回的停机时间",
+      "servers": "服务器",
+      "purge": "删除其文件夹",
+      "purge_note": "已结束的运行会保留其文件夹，删除此聊天后也是如此。",
+      "purge_confirm": "删除 {{n}} 个已结束运行的文件夹？文件无法恢复。"
     }
   },
   "hooks": {

@@ -51,7 +51,11 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(sb, "swarms_root", lambda home=None: tmp_path / "swarms")
     swarm_hold.set_home(tmp_path)
     monkeypatch.setattr(routes.swarm_mode, "preview_on", lambda cfg=None: True)
+    monkeypatch.setattr(routes.swarm_mode, "preview_state", lambda cfg=None: True)
     monkeypatch.setattr(srt, "audit", lambda *a, **k: None)
+    # The deny-profile and daily-ceiling gates have their own tests.
+    monkeypatch.setattr(routes, "deny_profile_refusal", lambda brief: "")
+    monkeypatch.setattr(routes, "daily_spend", lambda root, now=None: 0.0)
     srt.reset_for_tests()
     state = _State()
     rt = srt.get(state)
@@ -373,7 +377,11 @@ def test_swarm_start_starts_at_once_under_yolo_or_trust_all(
     app["state"].yolo_reaches = lambda slot, **k: True
     if posture == "trust":
         app["state"].slots[ROOT]._trust = True
+    # An unnamed brief is recorded but not started at once.
     status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/f", _BRIEF))
+    assert status == 200 and body["state"] == "proposed" and "no name" in body["next"]
+    named = {**_BRIEF, "name": f"auto-{posture}"}
+    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/f", named))
     assert status == 200, body
     assert body["auto_started"] == posture and body["state"] == "running"
     start = sb.start_event(sb.read_events(ROOT)) or {}
@@ -382,7 +390,10 @@ def test_swarm_start_starts_at_once_under_yolo_or_trust_all(
     assert any(a[1] == "auto_start" and a[2] == "ok" for a in audited)
     # The cap still holds: with the cap at one live run, the next brief is refused.
     monkeypatch.setattr(routes, "max_live_runs", lambda: 1)
-    status, body = _call(routes.api_swarm_facilitator, _req(app["app"], "POST", "/f", _BRIEF))
+    status, body = _call(
+        routes.api_swarm_facilitator,
+        _req(app["app"], "POST", "/f", {**named, "name": "other", "run": "new"}),
+    )
     assert status == 409 and body["code"] == "swarm_cap"
 
 

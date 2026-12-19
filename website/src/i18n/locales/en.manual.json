@@ -3980,7 +3980,13 @@
       "model_label": "Model",
       "run_name": "Name",
       "memory_wait": "Waiting for memory",
-      "memory_wait_detail": "{{free}} GB free, below the {{floor}} GB floor; new members open when memory frees"
+      "memory_wait_detail": "{{free}} GB free, below the {{floor}} GB floor; new members open when memory frees",
+      "spent_today": "Spent today (UTC)",
+      "downtime": "Gateway downtime given back",
+      "servers": "Servers",
+      "purge": "Delete their folders",
+      "purge_note": "Ended runs keep their folders, also after this chat is deleted.",
+      "purge_confirm": "Delete the folders of {{n}} ended runs? Their files cannot be restored."
     },
     "crewMode": {
       "chip_off": "Conductor mode",

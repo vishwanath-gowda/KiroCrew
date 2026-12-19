@@ -595,6 +595,12 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         grefusal = await _dispatch_guidance(request, key, dispatch_extra, cleaned)
         if grefusal is not None:
             return grefusal
+        # A Swarm mode chat's daily credit ceiling; no other caller is checked.
+        from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+        crefusal = await swarm_routes.dispatch_ceiling_refusal(request.app["state"], key)
+        if crefusal is not None:
+            return crefusal
 
     action = str(cleaned.get("action") or "")
     if action not in RECORD_ACTIONS:

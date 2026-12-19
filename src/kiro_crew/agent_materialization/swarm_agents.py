@@ -146,12 +146,17 @@ prefer one unless the pieces are independent open questions.
 after opening your work ledger (work_ledger_record action=goal), read its reports and \
 verify them with accept_eval, as goal-conductor says.
 - Swarms and workers may run at the same time. Workers are outside every swarm's budget.
-- A brief may name the run (name: a slug no other run of this chat has) and a model \
-(model, and member_models for a mixed roster) the person picked.
+- Name every run (name: a slug no run on this host has; under YOLO or Trust all an \
+unnamed brief does not start). Use one model per run (model) unless the person asks \
+for a mixed roster (member_models). For an open run, name only the person's servers \
+it needs (servers): every member starts its own copy of each.
 - To keep a goal going over hours or days, schedule wakes into this chat: cron_add \
 with a name, a message and a schedule (it lands here as a turn), cron_list and \
 cron_remove. A wake carries no script, command or other agent. You have no shell and \
-no file write: Slack, email and file work go to a dispatched worker.
+no file write: file work goes to a dispatched worker. A worker you dispatch cannot \
+post, mail or share (its write tools are denied); Slack replies and mail checks are \
+the person's own scheduled workers. The chat's daily credit ceiling refuses swarm_start \
+and work_dispatch once it is reached.
 - While a swarm runs, read swarm_status when woken, relay members' asks to the person, \
 post the person's answers with swarm_status note=..., and report what it has.
 
@@ -200,7 +205,11 @@ def _default_agent_servers() -> dict[str, Any]:
         if isinstance(servers, dict) and servers:
             return servers
     except Exception:
-        agent_mod.logger.debug("swarm installer: default spec unreadable", exc_info=True)
+        agent_mod.logger.warning(
+            "swarm installer: the default agent's spec is unreadable; open members get the "
+            "derived servers only (no mcp.json servers)",
+            exc_info=True,
+        )
     try:
         servers = agent_mod.build_agent_config().get("mcpServers") or {}
     except Exception:
@@ -257,8 +266,11 @@ def facilitator_config() -> dict[str, Any]:
     return config
 
 
-def member_config(open_tools: bool) -> dict[str, Any]:
-    """A member spec (read-only or open), before the governance tail."""
+def member_config(open_tools: bool, servers_only: tuple[str, ...] | None = None) -> dict[str, Any]:
+    """A member spec (read-only or open), before the governance tail.
+
+    *servers_only* narrows an open member to those person servers (plus the board).
+    """
     name = SWARM_MEMBER_OPEN_AGENT_FILENAME if open_tools else SWARM_MEMBER_READ_AGENT_FILENAME
     # Every member may write its own folder and the run's shared folder (fs_write
     # scoped by toolsSettings); fs_write is not auto-approved by name, the scoped
@@ -270,6 +282,8 @@ def member_config(open_tools: bool) -> dict[str, Any]:
         tools += list(MEMBER_OPEN_EXTRA)
         allowed.append("tool_search")
         person = _person_servers()
+        if servers_only is not None:
+            person = {k: v for k, v in person.items() if k in servers_only}
         servers.update(person)
         tools += [f"@{k}" for k in sorted(person)]
     return {
@@ -298,6 +312,108 @@ def member_config(open_tools: bool) -> dict[str, Any]:
             "excludeServers": ["kirocrew-core", "kirocrew-cron"],
         },
     }
+
+
+#: A run's own open member spec, when its brief names a server allowlist.
+RUN_MEMBER_PREFIX: Final[str] = "kirocrew-swarm-member-open-r"  # swarm_mode's, kept equal
+
+
+def person_server_names() -> list[str]:
+    """The person servers an open member would mount whole, by name."""
+    return sorted(_person_servers())
+
+
+def run_member_agent(servers: tuple[str, ...]) -> str:
+    """The name of the open member spec for *servers* (stable for the same list)."""
+    import hashlib
+
+    digest = hashlib.sha256(",".join(sorted(servers)).encode("utf-8")).hexdigest()[:8]
+    return f"{RUN_MEMBER_PREFIX}{digest}"
+
+
+def install_run_member_spec(servers: tuple[str, ...]) -> str:
+    """Write the open member spec carrying only *servers*, and its deny profile; its name.
+
+    The spec is the open member's with the person servers narrowed. The governance
+    profile bound to ``kirocrew-swarm-member-open`` is copied, bound to the new name,
+    so the same denies hold (``mirror_deny_profile``). Raises ``OSError`` or
+    ``ValueError`` when either cannot be written.
+    """
+    from kiro_crew.config.loader_snapshots import publish_materialized_agents
+    from kiro_crew.swarm_mode import SWARM_MEMBER_OPEN_AGENT
+
+    name = run_member_agent(servers)
+    config = member_config(True, servers_only=servers)
+    config["name"] = name
+    agent_mod.kiro_agents_dir_path().mkdir(parents=True, exist_ok=True)
+    path = agent_mod.kiro_agents_dir_path() / f"{name}.json"
+    auto_approve.write_governed_spec(path, config, source="install_run_member_spec")
+    mirror_deny_profile(SWARM_MEMBER_OPEN_AGENT, name)
+    publish_materialized_agents([name])
+    return name
+
+
+def mirror_deny_profile(base_agent: str, agent: str) -> None:
+    """Copy the profile bound to *base_agent* as one bound to *agent* (same denies)."""
+    import json
+    import os
+
+    from kiro_crew.platform import governance_profiles as gp
+
+    gp.poll_profiles_fresh()
+    stem = gp._store().snapshot().by_bind.get(("task", base_agent))
+    if not stem:
+        raise ValueError(f"no deny profile is bound to {base_agent}")
+    directory = gp._profiles_dir()
+    data = json.loads((directory / f"{stem}.json").read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{stem}.json is not a profile")
+    data["bind"] = {"type": "task", "id": agent}
+    data["name"] = agent
+    target = directory / f"{stem}-{agent.removeprefix(RUN_MEMBER_PREFIX)}.json"
+    text = json.dumps(data, indent=2) + "\n"
+    try:
+        if target.read_text(encoding="utf-8") == text:
+            return
+    except OSError:
+        pass
+    tmp = directory / f".{target.name}.tmp"
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, target)
+    gp.poll_profiles_fresh()
+
+
+def install_swarm_worker() -> None:
+    """Write ``kirocrew-swarm-worker.json``: the installed stock worker under its own name.
+
+    A Swarm mode orchestrator's ``work_dispatch`` opens this spec instead of
+    ``kirocrew-worker`` (``session_create``), so a governance profile bound to it
+    (no chat, mail or document writes) governs swarm workers only, and Conductor
+    mode's workers are unchanged. Called after the stock worker is written; with no
+    stock worker on disk nothing is written.
+    """
+    import json
+
+    from kiro_crew.agent_files import WORKER_AGENT_FILENAME
+
+    src = agent_mod.kiro_agents_dir_path() / WORKER_AGENT_FILENAME
+    try:
+        config = json.loads(src.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        agent_mod.logger.warning("swarm worker spec not written: %s unreadable", src)
+        return
+    if not isinstance(config, dict):
+        return
+    from kiro_crew.agent_files import SWARM_WORKER_AGENT_FILENAME
+
+    config["name"] = SWARM_WORKER_AGENT_FILENAME.removesuffix(".json")
+    config["description"] = (
+        "A worker a Swarm mode chat dispatched: the stock worker, governed by the swarm "
+        "worker deny profile instead of Conductor mode's."
+    )
+    path = agent_mod.kiro_agents_dir_path() / SWARM_WORKER_AGENT_FILENAME
+    auto_approve.write_governed_spec(path, config, source="install_swarm_worker")
+    agent_mod.logger.info("Installed swarm worker agent config: %s", path)
 
 
 def install_swarm_agents() -> None:

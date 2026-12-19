@@ -12,6 +12,7 @@ This module is a leaf: it imports only ``agent_files`` at module load.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any, Final
 
@@ -29,6 +30,24 @@ SWARM_MEMBER_OPEN_AGENT: Final[str] = SWARM_MEMBER_OPEN_AGENT_FILENAME.removesuf
 
 #: Swarm mode's own template set: the facilitator.
 SWARM_TEMPLATES: Final[frozenset[str]] = frozenset({SWARM_AGENT})
+#: The worker spec a Swarm mode orchestrator's ``work_dispatch`` opens: the stock
+#: worker under its own name, so a deny profile can bind to swarm workers without
+#: touching Conductor mode's ``kirocrew-worker``.
+SWARM_WORKER_AGENT: Final[str] = "kirocrew-swarm-worker"
+#: Values only the shipped example deny profiles hold; a profile still holding one
+#: is not the operator's own, and a run does not start on it.
+DENY_PLACEHOLDERS: Final[tuple[str, ...]] = (
+    "Example-Prod-Profile",
+    "111122223333",
+    "example_prod_write_tool",
+    "example-cred refresh",
+)
+MEMBER_AGENTS: Final[frozenset[str]] = frozenset(
+    {
+        SWARM_MEMBER_READ_AGENT_FILENAME.removesuffix(".json"),
+        SWARM_MEMBER_OPEN_AGENT_FILENAME.removesuffix(".json"),
+    }
+)
 #: Every agent Swarm mode installs; a normal chat's picker leaves all of them out
 #: (the catalog's ``swarm_agents`` field).
 SWARM_AGENTS: Final[frozenset[str]] = frozenset(
@@ -210,6 +229,14 @@ def swarm_root_of(state: Any, session_key: str) -> Any:
     return slot if slot is not None and slot_is_swarm_root(slot) else None
 
 
+def wake_label(name: str) -> str:
+    """A cron job's name as the wake wrapper ``[Cron notification from "<label>"]`` holds it.
+
+    A quote, a bracket or a line break in the name would break the wrapper.
+    """
+    return re.sub(r'["\]\[\r\n]', " ", name)[:80] or "wake"
+
+
 async def deliver_wake(state: Any, job: Any, text: str) -> bool:
     """Deliver a wake a Swarm mode root scheduled into that root's own chat as a turn.
 
@@ -223,7 +250,7 @@ async def deliver_wake(state: Any, job: Any, text: str) -> bool:
     from kiro_crew.dashboard import session_deliver
     from kiro_crew.dashboard.state import CRON_NOTIFY_END, CRON_NOTIFY_PREFIX
 
-    label = str(getattr(job, "name", "") or "wake")
+    label = wake_label(str(getattr(job, "name", "") or "wake"))
     wrapped = f'{CRON_NOTIFY_PREFIX}"{label}"]\n{text}\n{CRON_NOTIFY_END}'
     outcome = await session_deliver.deliver(
         state, slot, wrapped, session_deliver.cron(label), evict_oldest=True
@@ -245,8 +272,12 @@ def swarm_member_keys(root: str, home: Any = None) -> list[str]:
     return out
 
 
-def preview_on(cfg: Any = None) -> bool:
-    """Whether the ``swarm_mode`` Feature Preview is on (``dashboard.feature_previews``)."""
+def preview_state(cfg: Any = None) -> bool | None:
+    """The ``swarm_mode`` Feature Preview: ``True`` on, ``False`` off, ``None`` unreadable.
+
+    The runtime rolls every run back only on an explicit off; a config that could
+    not be read (mid-write, a validation error) changes nothing.
+    """
     try:
         if cfg is None:
             from kiro_crew.config.loader import KiroCrewConfig
@@ -259,7 +290,12 @@ def preview_on(cfg: Any = None) -> bool:
         )
         return isinstance(previews, Mapping) and previews.get(PREVIEW_NAME) is True
     except Exception:
-        return False
+        return None
+
+
+def preview_on(cfg: Any = None) -> bool:
+    """Whether the ``swarm_mode`` Feature Preview is on (``dashboard.feature_previews``)."""
+    return preview_state(cfg) is True
 
 
 def max_member_cap(cfg: Any = None) -> int:
@@ -305,8 +341,36 @@ def member_memory_floor_gb(cfg: Any = None) -> float:
     return max(0.0, min(value, 1024.0))
 
 
-def member_memory_hold(cfg: Any = None) -> dict[str, float] | None:
-    """``{"free_gb", "floor_gb"}`` when host free memory is below the floor, else ``None``.
+#: Default of ``agent.swarm_member_cost_gb``.
+DEFAULT_MEMBER_COST_GB: Final[float] = 2.5
+
+
+def member_cost_gb(cfg: Any = None) -> float:
+    """``agent.swarm_member_cost_gb``: what one member is first assumed to cost, servers included."""
+    try:
+        if cfg is None:
+            from kiro_crew.config.loader import KiroCrewConfig
+
+            cfg = KiroCrewConfig.load()
+        value = float(cfg.agent.swarm_member_cost_gb)
+    except Exception:
+        value = DEFAULT_MEMBER_COST_GB
+    return max(0.0, min(value, 64.0))
+
+
+def host_free_gb() -> float:
+    """Host free memory in GB, ``-1.0`` when it cannot be read. Blocking."""
+    from kiro_crew.subagent_parts.host_memory import check_memory_available
+
+    try:
+        return float(check_memory_available(0.0)[1])
+    except Exception:
+        return -1.0
+
+
+def member_memory_hold(cfg: Any = None, extra_gb: float = 0.0) -> dict[str, float] | None:
+    """``{"free_gb", "floor_gb", "cost_gb"}`` when host free memory less *extra_gb* (one
+    member's cost) is below the floor, else ``None``.
 
     Blocking (reads ``/proc/meminfo`` or the platform reader): call it off the event
     loop. A host whose free memory cannot be read is not held.
@@ -317,9 +381,40 @@ def member_memory_hold(cfg: Any = None) -> dict[str, float] | None:
     from kiro_crew.subagent_parts.host_memory import check_memory_available
 
     try:
-        ok, free = check_memory_available(floor)
+        ok, free = check_memory_available(floor + max(0.0, extra_gb))
     except Exception:
         return None
     if ok or free < 0:
         return None
-    return {"free_gb": round(free, 2), "floor_gb": floor}
+    return {"free_gb": round(free, 2), "floor_gb": floor, "cost_gb": round(extra_gb, 2)}
+
+
+def worker_agent_for(state: Any, caller_key: str, agent: str, agent_kind: str) -> tuple[str, str]:
+    """``(agent, agent_kind)`` a session create opens: a Swarm mode root's stock worker
+    becomes the swarm worker spec; every other caller and agent is returned as given."""
+    if agent.strip() == "kirocrew-worker" and swarm_root_of(state, caller_key) is not None:
+        return SWARM_WORKER_AGENT, "template"
+    return agent, agent_kind
+
+
+#: The name prefix of a run's own open member spec (a brief with a server allowlist).
+RUN_MEMBER_PREFIX: Final[str] = "kirocrew-swarm-member-open-r"
+
+
+def is_member_agent(name: object) -> bool:
+    """Whether *name* is a swarm member spec: the two stock ones or a run's own."""
+    return isinstance(name, str) and (name in MEMBER_AGENTS or name.startswith(RUN_MEMBER_PREFIX))
+
+
+def member_keys_of_root(state: Any, root: str) -> list[str]:
+    """Live member sessions *root* created on a member spec (for a corrupt board's cleanup)."""
+    out: list[str] = []
+    try:
+        slots = list(getattr(state, "_slots", {}).values())
+    except Exception:
+        return out
+    for slot in slots:
+        creator = str(getattr(slot, "_created_by", "") or "")
+        if creator == root and is_member_agent(getattr(slot, "agent", "")):
+            out.append(str(getattr(slot, "key", "")))
+    return [k for k in out if k]

@@ -35,7 +35,7 @@ import re
 import shutil
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Final
 
@@ -56,7 +56,10 @@ MAX_TITLE_CHARS: Final[int] = 120
 MAX_SOURCES: Final[int] = 10
 MAX_SOURCE_CHARS: Final[int] = 512
 MAX_CITES: Final[int] = 20
+#: The smallest event cap a run has; it grows with members and time (``event_cap``).
 MAX_EVENTS: Final[int] = 5000
+#: Events a run's cap adds per member of its member cap per hour of its time limit.
+EVENTS_PER_MEMBER_HOUR: Final[int] = 200
 MAX_THREADS: Final[int] = 100
 MAX_FINDINGS: Final[int] = 200
 
@@ -224,6 +227,9 @@ class Brief(BaseModel):
     model: str = ""
     #: An optional mixed roster: member mN runs on ``member_models[(N-1) % len]``.
     member_models: tuple[str, ...] = ()
+    #: The person's servers an open member mounts: ``()`` = every one (the default
+    #: agent's merged spec), else only these plus the board.
+    servers: tuple[str, ...] = ()
     #: The run's name ("" = none): unique among the chat's runs, live or ended, so a
     #: compaction or reset cannot start the same piece of work twice.
     name: str = ""
@@ -258,7 +264,8 @@ class Brief(BaseModel):
             f"(at most {self.member_cap} live, {2 * self.member_cap} sessions over the run)",
             f"Time limit: {self.time_limit_min} minutes from Start",
             f"Budget: {budget}",
-            f"Tools: {self.tools}",
+            f"Tools: {self.tools}"
+            + (f" (servers: {', '.join(self.servers)})" if self.servers else ""),
             f"Memory: {self.memory}",
             "Model: "
             + (self.model or "the gateway's default")
@@ -325,10 +332,11 @@ def parse_brief(args: dict[str, Any]) -> Brief:
             f"unknown brief field(s): {', '.join(unknown)}; known: "
             + ", ".join(sorted(Brief.model_fields)),
         )
-    if args.get("servers"):
+    servers = _server_list(args.get("servers"))
+    if servers and (args.get("tools") or TOOLS_READ_ONLY) != TOOLS_OPEN:
         raise SwarmError(
-            "server_subset_unsupported",
-            "tools is read-only or open; a named subset of servers cannot be enforced",
+            "invalid_value",
+            "servers names the person's servers an open member mounts; it needs tools: open",
         )
     cap = _int(args.get("member_cap"), "member_cap", DEFAULT_MEMBER_CAP, 2, MAX_MEMBER_CAP)
     start = _int(
@@ -380,6 +388,7 @@ def parse_brief(args: dict[str, Any]) -> Brief:
         or DEFAULT_RATE_FLOOR,
         model=_model_id(args.get("model"), "model"),
         name=_run_name(args.get("name")),
+        servers=servers,
         member_models=_model_list(args.get("member_models")),
     )
 
@@ -414,6 +423,28 @@ def _run_name(value: Any) -> str:
             "funnel-loss-week-51",
         )
     return text
+
+
+#: A person server's name, as ``mcp.json`` keys it.
+_SERVER_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+MAX_SERVERS: Final[int] = 64
+
+
+def _server_list(value: Any) -> tuple[str, ...]:
+    """The brief's server allowlist: ``()`` for none (every person server)."""
+    if value is None or value == []:
+        return ()
+    if not isinstance(value, list) or len(value) > MAX_SERVERS:
+        raise SwarmError(
+            "invalid_value", f"servers must be a list of up to {MAX_SERVERS} server names"
+        )
+    out: list[str] = []
+    for v in value:
+        if not isinstance(v, str) or not _SERVER_RE.match(v) or v.startswith("kirocrew-swarm"):
+            raise SwarmError("invalid_value", f"servers entry {v!r} is not a server name")
+        if v not in out:
+            out.append(v)
+    return tuple(sorted(out))
 
 
 def _model_list(value: Any) -> tuple[str, ...]:
@@ -623,11 +654,39 @@ def _repair_torn_tail(path: Path) -> int:
     return len(tail)
 
 
+#: Kinds whose loss after a host crash would break a guardrail (a name taken, a
+#: Start, an end), so their write is flushed to disk before the append returns.
+_DURABLE_KINDS: Final[frozenset[str]] = frozenset({"brief", "start", "end", "budget", "downtime"})
+
+#: Kinds a full board still refuses: what members, checkers, the person and the
+#: facilitator write. Kiro Crew's own lifecycle events (slot moves, spend, holds,
+#: end) are always admitted, so a full run can still be stopped, expire and close.
+_CAPPED_KINDS: Final[frozenset[str]] = (
+    MEMBER_KINDS | CHECKER_KINDS | frozenset({"named", "note", "refused", "brief"})
+)
+
+
+def event_cap(events: list[dict[str, Any]]) -> int:
+    """The run's event cap: ``MAX_EVENTS`` plus room per member-hour of its brief."""
+    brief = brief_of(events) or {}
+    try:
+        members = int(brief.get("member_cap") or DEFAULT_MEMBER_CAP)
+        hours = max(1.0, float(brief.get("time_limit_min") or DEFAULT_TIME_LIMIT_MIN) / 60.0)
+    except (TypeError, ValueError):
+        return MAX_EVENTS
+    return MAX_EVENTS + int(EVENTS_PER_MEMBER_HOUR * members * hours)
+
+
 def _write_line(path: Path, event: dict[str, Any]) -> None:
-    line = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+    data = (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
-        os.write(fd, (line + "\n").encode("utf-8"))
+        view = memoryview(data)
+        while view:
+            n = os.write(fd, view)
+            view = view[n:]
+        if event.get("kind") in _DURABLE_KINDS:
+            os.fsync(fd)
     finally:
         os.close(fd)
 
@@ -664,8 +723,13 @@ def append(
 
         if removed:
             _emit({"kind": "recovered", "who": KIRO_CREW, "bytes": removed})
-        if len(events) >= MAX_EVENTS:
-            raise SwarmError("board_full", f"the board holds its cap of {MAX_EVENTS} events")
+        cap = event_cap(events)
+        if len(events) >= cap and event.get("kind") in _CAPPED_KINDS:
+            raise SwarmError(
+                "board_full",
+                f"the board holds its cap of {cap} events; Kiro Crew's own events (stop, "
+                "expiry, budget, closing members) are still written",
+            )
         extra = check(list(events)) if check is not None else None
         follow: list[dict[str, Any]] = []
         if isinstance(extra, dict):
@@ -693,6 +757,101 @@ def brief_of(events: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
                 out = ev["brief"]
             break
     return out
+
+
+def deadline_of(events: list[dict[str, Any]]) -> float | None:
+    """The run's deadline: Start's deadline plus every ``downtime`` the gateway recorded.
+
+    The time limit counts active gateway time: a restart gives back the time the
+    gateway was down (``SwarmRuntime._record_downtime``).
+    """
+    start = start_event(events) or {}
+    deadline = start.get("deadline")
+    if not isinstance(deadline, (int, float)) or isinstance(deadline, bool):
+        return None
+    extra = sum(
+        float(ev.get("secs") or 0)
+        for ev in events
+        if ev.get("kind") == "downtime" and isinstance(ev.get("secs"), (int, float))
+    )
+    return float(deadline) + extra
+
+
+def downtime_of(events: list[dict[str, Any]]) -> float:
+    """Seconds of gateway downtime recorded on the run."""
+    return float(sum(float(ev.get("secs") or 0) for ev in events if ev.get("kind") == "downtime"))
+
+
+HEARTBEAT_FILE_NAME: Final[str] = "heartbeat"
+
+
+def touch_heartbeat(now: float, home: Path | None = None) -> None:
+    """Record that the swarm runtime was alive at *now* (one host-wide file)."""
+    base = swarms_root(home)
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = base / HEARTBEAT_FILE_NAME
+    tmp = base / f".{HEARTBEAT_FILE_NAME}.tmp"
+    tmp.write_text(f"{now:.3f}", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def last_heartbeat(home: Path | None = None) -> float | None:
+    """When the swarm runtime was last alive, or ``None`` when never recorded."""
+    try:
+        return float((swarms_root(home) / HEARTBEAT_FILE_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+MANIFEST_FILE_NAME: Final[str] = "run.json"
+
+
+def manifest(root_key: str, events: list[dict[str, Any]]) -> dict[str, Any]:
+    """The run's record: brief, times, state, outcome, downtime, members and models."""
+    view = board_view(events, time.time())
+    start = start_event(events) or {}
+    end = next((e for e in reversed(events) if e.get("kind") in TERMINAL_STATES), None)
+    spend = next((e for e in reversed(events) if e.get("kind") == "spend" and e.get("final")), None)
+    return {
+        "chat": chat_of(root_key),
+        "run": run_of(root_key),
+        "name": (brief_of(events) or {}).get("name", ""),
+        "state": run_state(events),
+        "brief": brief_of(events),
+        "started_at": start.get("at"),
+        "auto": start.get("auto", ""),
+        "deadline": deadline_of(events),
+        "downtime_secs": downtime_of(events),
+        "downtime": [
+            {"secs": e.get("secs"), "from": e.get("down_from"), "to": e.get("down_to")}
+            for e in events
+            if e.get("kind") == "downtime"
+        ],
+        "servers": start.get("servers"),
+        "ended_at": (end or {}).get("at"),
+        "outcome": view.get("outcome") or {},
+        "spend": {"settled": (spend or {}).get("settled"), "by": (spend or {}).get("by")},
+        "members": [
+            {k: r.get(k) for k in ("slot", "name", "role", "state", "model", "session")}
+            for r in view.get("slots") or []
+        ],
+    }
+
+
+def write_manifest(root_key: str, events: list[dict[str, Any]]) -> Path | None:
+    """Write ``run.json`` into the run's folder (atomic); ``None`` when it has no folder."""
+    start = start_event(events) or {}
+    files = start.get("files")
+    if not isinstance(files, str) or not files:
+        return None
+    folder = Path(files)
+    if not folder.is_dir() or platform_compat.is_link_or_junction(folder):
+        return None
+    path = folder / MANIFEST_FILE_NAME
+    tmp = folder / f".{MANIFEST_FILE_NAME}.tmp"
+    tmp.write_text(json.dumps(manifest(root_key, events), indent=2, default=str), encoding="utf-8")
+    os.replace(tmp, path)
+    return path
 
 
 def start_event(events: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
@@ -738,9 +897,8 @@ def run_state(events: list[dict[str, Any]], now: float | None = None) -> str:
         elif kind == "expired":
             state = STATE_EXPIRED
     if state in LIVE_STATES and now is not None:
-        start = start_event(events) or {}
-        deadline = start.get("deadline")
-        if isinstance(deadline, (int, float)) and now >= deadline:
+        deadline = deadline_of(events)
+        if deadline is not None and now >= deadline:
             return STATE_EXPIRED
     return state
 
@@ -1169,9 +1327,12 @@ def wake_targets(
     return out
 
 
-def changes_for(events: list[dict[str, Any]], slot: str) -> list[str]:
-    """What changed for *slot* since its last ``read`` marker, oldest first."""
-    last = 0
+def changes_for(events: list[dict[str, Any]], slot: str, upto: int = 0) -> list[str]:
+    """What changed for *slot* since it last read the board (*upto*, its read mark), oldest first.
+
+    ``read`` events on boards written before read marks moved off the board count too.
+    """
+    last = int(upto or 0)
     for ev in events:
         if ev.get("kind") == "read" and ev.get("who") == slot:
             last = max(last, int(ev.get("upto") or 0))
@@ -1294,7 +1455,7 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
             outcome = {"kind": kind, "reason": ev.get("reason", ""), "proposal": ev.get("proposal")}
     for row in findings.values():
         row["latest"] = row["versions"][-1] if row["versions"] else None
-    deadline = start.get("deadline")
+    deadline = deadline_of(events)
     state = run_state(events, now)
     slots = list(slots_of(events).values())
     files = start.get("files") if isinstance(start.get("files"), str) else ""
@@ -1320,6 +1481,8 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
         "brief_lines": Brief(**brief).text_lines() if brief else [],
         "started_at": start.get("at"),
         "deadline": deadline,
+        "downtime_secs": downtime_of(events),
+        "servers": start.get("servers"),
         "seconds_left": (
             max(0, int(deadline - now))
             if isinstance(deadline, (int, float)) and state in LIVE_STATES
@@ -1416,24 +1579,34 @@ def _cap_refusal(states: dict[int, str], cap: int, what: str) -> SwarmError:
 def _refuse_taken_name(
     root: str, name: str, target: int, states: dict[int, str], home: Path | None
 ) -> None:
-    """Refuse (``run_name_taken``) a name another run of *root*'s chat already has.
+    """Refuse (``run_name_taken``) a name any run on this host already has.
 
-    Every run counts, proposed, live or ended: the name is what keeps a reset or a
-    compaction from starting the same piece of work twice. Run *target* itself may
-    keep its name when its brief is replaced before Start.
+    Every run of every Swarm mode chat counts, proposed, live or ended: the name is
+    what keeps a reset, a compaction or a second chat from starting the same piece
+    of work twice. Run *target* of *root*'s chat may keep its name when its brief is
+    replaced before Start. The caller holds the host's names lock.
     """
-    for n in states:
-        if n == target:
-            continue
-        try:
-            other = brief_of(read_events(board_key(root, n), home)) or {}
-        except SwarmError:
-            continue  # an unreadable board names nothing we can compare
-        if other.get("name") == name:
+    own = chat_of(root)
+    for other_root in list_board_roots(home):
+        same = other_root == swarm_dir(own, home).name
+        chat = own if same else other_root
+        for n in run_numbers(chat, home):
+            if same and n == target:
+                continue
+            try:
+                other = brief_of(read_events(board_key(chat, n), home)) or {}
+            except SwarmError:
+                continue  # an unreadable board names nothing we can compare
+            if other.get("name") != name:
+                continue
+            where = f"run {n} of this chat" if same else f"run {n} of another Swarm mode chat"
+            state = states.get(n, "") if same else ""
             raise SwarmError(
                 "run_name_taken",
-                f"run {n} of this chat is already named {name} ({states[n] or 'no brief'}); "
-                "pick another name, or read that run with swarm_status run={n}",
+                f"{where} is already named {name}"
+                + (f" ({state})" if state else "")
+                + "; pick another name"
+                + (f", or read that run with swarm_status run={n}" if same else ""),
             )
 
 
@@ -1457,7 +1630,10 @@ def record_brief(
     root = chat_of(root_key)
     d = swarm_dir(root, home)
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with _locked(d / "runs"):
+    names_lock = _locked(swarms_root(home) / "names") if brief.name else nullcontext()
+    # The host's names lock (when named) and the chat's runs lock are held through
+    # the append, so two concurrent briefs cannot both pass the name and cap checks.
+    with names_lock, _locked(d / "runs"):
         states = run_states(root, home)
         if isinstance(run, bool) or (run is not None and run != "new" and not isinstance(run, int)):
             raise SwarmError("invalid_value", 'run must be a run number or "new"')
@@ -1479,23 +1655,23 @@ def record_brief(
             nxt = d / f"run-{target}"
             nxt.mkdir(parents=True, exist_ok=True, mode=0o700)
             (nxt / EVENTS_FILE_NAME).touch(mode=0o600)
-    key = board_key(root, target)
+        key = board_key(root, target)
 
-    def check(events: list[dict[str, Any]]) -> None:
-        state = run_state(events)
-        if state and state != STATE_PROPOSED:
-            raise SwarmError(
-                "not_proposed",
-                f"run {target} is {state}; only a run waiting for Start takes a new brief",
-            )
+        def check(events: list[dict[str, Any]]) -> None:
+            state = run_state(events)
+            if state and state != STATE_PROPOSED:
+                raise SwarmError(
+                    "not_proposed",
+                    f"run {target} is {state}; only a run waiting for Start takes a new brief",
+                )
 
-    written, _ = append(
-        key,
-        {"kind": "brief", "who": FACILITATOR, "brief": brief.as_dict()},
-        home=home,
-        now=now,
-        check=check,
-    )
+        written, _ = append(
+            key,
+            {"kind": "brief", "who": FACILITATOR, "brief": brief.as_dict()},
+            home=home,
+            now=now,
+            check=check,
+        )
     return {**written[-1], "board": key, "run": target}
 
 
@@ -1522,14 +1698,11 @@ def start(
     cap: int | None = None,
     files: str | None = None,
     auto: str = "",
+    extra: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Move ``proposed`` to ``running``: stamp ``started_at`` and the deadline, plan
     the first cohort ``m1..mN``, in one board write (5.3 step 2-3)."""
     t = float(now if now is not None else time.time())
-    if cap is not None:
-        others = {n: st for n, st in run_states(root_key, home).items() if n != run_of(root_key)}
-        if sum(1 for st in others.values() if st in LIVE_STATES) >= cap:
-            raise _cap_refusal(others, cap, "Start is refused")
 
     def check(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         state = run_state(events)
@@ -1549,6 +1722,8 @@ def start(
                 "allowance": allowance if brief.budget_credits is not None else None,
                 # The run's folders (``swarm_files``): members' own and the shared one.
                 **({"files": files} if files else {}),
+                # The member spec it opens and the person servers that spec carries.
+                **(extra or {}),
                 # Started by Kiro Crew on the facilitator's brief under this posture
                 # (yolo or trust) rather than by the person's Start press.
                 **({"auto": auto, "who": KIRO_CREW} if auto else {}),
@@ -1558,7 +1733,16 @@ def start(
             out.append(plan_slot_event(f"m{i}", ROLE_MEMBER, KIRO_CREW))
         return out
 
-    written, _ = append(root_key, {}, home=home, now=t, check=check)
+    # The chat's runs lock covers the live-run count and the start append, so two
+    # Starts at once cannot both pass the cap.
+    with _locked(swarm_dir(root_key, home) / "runs"):
+        if cap is not None:
+            others = {
+                n: st for n, st in run_states(root_key, home).items() if n != run_of(root_key)
+            }
+            if sum(1 for st in others.values() if st in LIVE_STATES) >= cap:
+                raise _cap_refusal(others, cap, "Start is refused")
+        written, _ = append(root_key, {}, home=home, now=t, check=check)
     return written
 
 
@@ -1948,13 +2132,43 @@ def name_member(
     return chosen
 
 
-def mark_read(root_key: str, slot: str, *, home: Path | None = None) -> None:
-    """Record that *slot* has read the board up to its newest event."""
+READS_FILE_NAME: Final[str] = "reads.json"
 
-    def check(events: list[dict[str, Any]]) -> dict[str, Any]:
-        return {"upto": int(events[-1]["seq"]) if events else 0}
 
-    append(root_key, {"kind": "read", "who": slot}, home=home, check=check)
+def _reads_path(root_key: str, home: Path | None = None) -> Path:
+    return events_path(root_key, home).with_name(READS_FILE_NAME)
+
+
+def read_mark(root_key: str, slot: str, *, home: Path | None = None) -> int:
+    """The newest seq *slot* has read (0 when none). Read marks are not board events."""
+    try:
+        data = json.loads(_reads_path(root_key, home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    value = data.get(slot) if isinstance(data, dict) else None
+    return int(value) if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def mark_read(root_key: str, slot: str, upto: int, *, home: Path | None = None) -> None:
+    """Record that *slot* has read the board up to seq *upto*, in a side file.
+
+    Kept off the board so reading never fills the run's event cap. Best effort: a
+    lost mark only repeats a change list.
+    """
+    path = _reads_path(root_key, home)
+    with _locked(path):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        if int(data.get(slot) or 0) >= upto:
+            return
+        data[slot] = int(upto)
+        tmp = path.with_name(f".{READS_FILE_NAME}.tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(tmp, path)
 
 
 def member_prompt(

@@ -8683,7 +8683,13 @@
       "model_label": "Modell",
       "run_name": "Name",
       "memory_wait": "Wartet auf Speicher",
-      "memory_wait_detail": "{{free}} GB frei, unter der Grenze von {{floor}} GB; neue Mitglieder starten, sobald Speicher frei wird"
+      "memory_wait_detail": "{{free}} GB frei, unter der Grenze von {{floor}} GB; neue Mitglieder starten, sobald Speicher frei wird",
+      "spent_today": "Heute ausgegeben (UTC)",
+      "downtime": "Zurückgegebene Ausfallzeit",
+      "servers": "Server",
+      "purge": "Ordner löschen",
+      "purge_note": "Beendete Läufe behalten ihre Ordner, auch nach dem Löschen dieses Chats.",
+      "purge_confirm": "Die Ordner von {{n}} beendeten Läufen löschen? Die Dateien lassen sich nicht wiederherstellen."
     }
   },
   "hooks": {

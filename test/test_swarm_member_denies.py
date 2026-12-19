@@ -30,7 +30,7 @@ from kiro_crew.swarm_mode import SWARM_MEMBER_OPEN_AGENT, SWARM_MEMBER_READ_AGEN
 from kiro_crew.testing.wait import finished
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "docs" / "guides" / "swarm-denies"
-_WORKER = "kirocrew-worker"
+_WORKER = "kirocrew-swarm-worker"
 _KEY = "dashboard:chat-1-swarm-m1"
 
 _PROD_COMMANDS = [
@@ -40,6 +40,23 @@ _PROD_COMMANDS = [
     "aws sts assume-role --role-arn arn:aws:iam::111122223333:role/x --role-session-name s",
     "example-cred refresh --profile dev",
     "python3 call.py example_prod_write_tool --id 4",
+    # Spellings past a literal match: quoting, a variable, case, a split account id.
+    'aws s3 ls --profile "Example-""Prod-Profile"',
+    "P=Example; aws s3 ls --profile $P-Prod-Profile",
+    "aws s3 ls --profile example-prod-profile",
+    "aws sts get-caller-identity --profile acct-1111-2222-3333",
+    "python3 -c 'import x; x.example_prod_write_tool()'",
+    "python3 run.py example-prod-write-tool".replace("-", "_"),
+]
+_LAUNCH_COMMANDS = [
+    "kiro-cli chat --trust-all-tools 'post this'",
+    "kirocrew cron add --every 60 --message x",
+    "/usr/local/bin/kiro-cli chat",
+    "git status && kiro-cli chat x",
+    "python3 -m kiro_crew gateway",
+    "cat ~/.aws/config",
+    "AWS_CONFIG_FILE=/tmp/c aws s3 ls",
+    "grep credential_process /etc/aws",
 ]
 _WRITE_COMMANDS = [
     "cr --parent HEAD^",
@@ -48,7 +65,13 @@ _WRITE_COMMANDS = [
     "raw delete /Some/Page",
     "raw tags /Some/Page set a b",
 ]
-_READ_COMMANDS = ["ls -la", "raw read /Some/Page", "aws s3 ls --profile dev"]
+_READ_COMMANDS = [
+    "ls -la",
+    "raw read /Some/Page",
+    "aws s3 ls --profile dev",
+    "ls /w/kirocrew-dev/swarm-runs/run-1",
+    "python3 update_report.py",
+]
 _PROD_MCP = [("prod-api", "example_prod_write_tool"), ("any-server", "example_prod_write_tool")]
 _WRITE_MCP = [
     ("slack", "post_message"),
@@ -56,8 +79,24 @@ _WRITE_MCP = [
     ("docs", "write_file"),
     ("code-review", "CRRevisionCreator"),
     ("tickets", "SimAddComment"),
+    ("files", "fs_write"),
+    ("security", "CreateSuppression"),
+    ("packages", "aim_install_local_agent_package"),
+    # A write tool on a server no list names, caught by its verb.
+    ("new-server", "create_ticket"),
+    ("new-server", "item_update"),
+    ("new-server", "run_evaluation"),
+    ("new-server", "register_thing"),
 ]
-_READ_MCP = [("slack", "search"), ("mail", "email_read"), ("docs", "read_file")]
+_READ_MCP = [
+    ("slack", "search"),
+    ("mail", "email_read"),
+    ("docs", "read_file"),
+    ("new-server", "list_items"),
+    ("new-server", "get_status"),
+    ("kirocrew-swarm-board", "swarm_post"),
+    ("kirocrew-swarm-board", "swarm_read"),
+]
 
 
 @pytest.fixture
@@ -94,12 +133,12 @@ def test_each_example_binds_the_agent_its_file_names():
     assert binds == {
         "swarm-member-open.json": {"type": "task", "id": SWARM_MEMBER_OPEN_AGENT},
         "swarm-member-read.json": {"type": "task", "id": SWARM_MEMBER_READ_AGENT},
-        "worker.json": {"type": "task", "id": _WORKER},
+        "swarm-worker.json": {"type": "task", "id": _WORKER},
     }
 
 
 @pytest.mark.parametrize("agent", [SWARM_MEMBER_OPEN_AGENT, SWARM_MEMBER_READ_AGENT])
-@pytest.mark.parametrize("command", _PROD_COMMANDS + _WRITE_COMMANDS)
+@pytest.mark.parametrize("command", _PROD_COMMANDS + _WRITE_COMMANDS + _LAUNCH_COMMANDS)
 def test_a_member_shell_command_is_refused(profiles, agent, command):
     verdict = _shell(profiles, agent, command)
     assert verdict.action == TOOL_DENY, command
@@ -124,20 +163,32 @@ def test_a_member_mcp_read_is_not_refused(profiles, server, tool):
     assert _mcp(profiles, SWARM_MEMBER_OPEN_AGENT, server, tool).action != TOOL_DENY
 
 
-@pytest.mark.parametrize("command", _PROD_COMMANDS)
-def test_a_worker_production_command_is_refused(profiles, command):
+@pytest.mark.parametrize("command", _PROD_COMMANDS + _LAUNCH_COMMANDS)
+def test_a_swarm_worker_production_or_launch_command_is_refused(profiles, command):
     assert _shell(profiles, _WORKER, command).action == TOOL_DENY
 
 
-def test_a_worker_keeps_its_write_tools_and_misses_the_production_tool(profiles):
-    assert _mcp(profiles, _WORKER, "slack", "post_message").action != TOOL_DENY
-    assert _shell(profiles, _WORKER, "cr --parent HEAD^").action != TOOL_DENY
+def test_a_swarm_worker_loses_comms_writes_and_keeps_files_and_commands(profiles):
+    for server, tool in _WRITE_MCP[:6]:
+        assert _mcp(profiles, _WORKER, server, tool).action == TOOL_DENY, (server, tool)
     assert _mcp(profiles, _WORKER, "prod-api", "example_prod_write_tool").action == TOOL_DENY
+    assert _shell(profiles, _WORKER, "cr --parent HEAD^").action != TOOL_DENY
+    assert _shell(profiles, _WORKER, "python3 build.py").action != TOOL_DENY
 
 
-def test_another_agent_is_not_governed_by_them(profiles):
-    assert _shell(profiles, "kirocrew", _PROD_COMMANDS[0]).action != TOOL_DENY
-    assert _mcp(profiles, "kirocrew", "slack", "post_message").action != TOOL_DENY
+@pytest.mark.parametrize("agent", ["kirocrew", "kirocrew-worker"])
+def test_another_agent_conductor_workers_included_is_not_governed(profiles, agent):
+    assert _shell(profiles, agent, _PROD_COMMANDS[0]).action != TOOL_DENY
+    assert _mcp(profiles, agent, "slack", "post_message").action != TOOL_DENY
+
+
+def test_a_script_file_is_not_read_by_the_command_rules(profiles):
+    """The limit the guide names: the rules read the command, not a file it runs.
+
+    The credential-layer boundary (no production profile in the member's AWS
+    config) is the deployment's, not the profile's.
+    """
+    assert _shell(profiles, SWARM_MEMBER_OPEN_AGENT, "bash ./step.sh").action != TOOL_DENY
 
 
 # -- a member's own dashboard turn under a live YOLO --

@@ -92,6 +92,12 @@ export interface SwarmBoard {
   shared_folder?: string
   /** `yolo` / `trust` when the run started without a Start press. */
   auto_started?: string
+  /** This chat's spend since 00:00 UTC and its ceiling (`agent.swarm_daily_credit_ceiling`). */
+  daily?: { spent: number; ceiling: number }
+  /** Gateway downtime given back to the run's time limit, in seconds. */
+  downtime_secs?: number
+  /** The person servers the run's open members carry (by name). */
+  servers?: string[]
   /** The largest member cap a brief may set (`agent.swarm_max_member_cap`). */
   max_member_cap?: number
   /** Set while host free memory below the floor keeps a member from opening. */

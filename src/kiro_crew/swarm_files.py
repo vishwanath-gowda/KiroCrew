@@ -78,20 +78,26 @@ def is_run_root(path: Path | str, chat: str) -> bool:
     )
 
 
-def delete_chat_files(chat: str, roots: list[str]) -> int:
-    """Remove *chat*'s run folders named on its boards; the count removed.
+def delete_chat_files(chat: str, roots: list[str]) -> list[str]:
+    """Remove *chat*'s run folders named on its boards; the paths removed.
 
-    Only a path :func:`is_run_root` accepts for *chat* is removed, never through a
-    link, and the then-empty chat folder goes with them.
+    Only the Swarm panel's explicit purge calls this: a chat delete keeps its run
+    folders. Only a path :func:`is_run_root` accepts for *chat* is removed, never
+    through a link anywhere on its path, and the then-empty chat folder goes with them.
     """
-    removed = 0
+    removed: list[str] = []
     parents: set[Path] = set()
     for raw in roots:
         p = Path(raw)
         if not is_run_root(p, chat) or p.is_symlink() or not p.is_dir():
             continue
+        try:
+            if p.resolve(strict=True) != p:
+                continue  # a link in a parent directory: not ours to follow
+        except OSError:
+            continue
         shutil.rmtree(p, ignore_errors=True)
-        removed += 1
+        removed.append(str(p))
         parents.add(p.parent)
     for parent in parents:
         try:
@@ -129,6 +135,9 @@ def _inside(root: Path, rel: str) -> Path:
     parts = rel.replace("\\", "/").split("/")
     if any(p in ("..",) for p in parts):
         raise PathRefused("path_outside", "'..' is refused")
+    if any(p.startswith(".") and p not in (".", "") for p in parts):
+        # A member's .kiro/ (its session data) and other dot folders are not shown.
+        raise PathRefused("path_hidden", "dot files and folders are not shown")
     top = parts[0]
     if top not in (SHARED_DIR_NAME, MEMBERS_DIR_NAME):
         raise PathRefused("path_outside", "only shared/ and members/ are readable")
@@ -161,6 +170,8 @@ def _walk(folder: Path, root: Path, real_root: Path, depth: int, budget: list[in
     for child in children:
         if budget[0] <= 0:
             break
+        if child.name.startswith("."):
+            continue  # a member's .kiro/ session data and other dot entries
         try:
             if child.is_symlink():
                 real = child.resolve()
@@ -232,7 +243,10 @@ def read_file(root: Path | str, rel: str, cap: int = PREVIEW_CAP_BYTES) -> dict[
             except UnicodeDecodeError:
                 text = None
     if text is not None and "\x00" not in text:
-        out.update(kind="text", text=text)
+        # A credential or presigned URL a member wrote is not shown in the preview.
+        from kiro_crew.security.redaction import redact_credentials
+
+        out.update(kind="text", text=redact_credentials(text)[0])
     elif is_image and size <= cap:
         out.update(kind="image", data=base64.b64encode(data).decode("ascii"))
     else:

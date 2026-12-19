@@ -8522,7 +8522,13 @@
       "model_label": "모델",
       "run_name": "이름",
       "memory_wait": "메모리 대기 중",
-      "memory_wait_detail": "여유 {{free}} GB, 하한 {{floor}} GB 미만입니다. 메모리가 확보되면 새 멤버가 열립니다"
+      "memory_wait_detail": "여유 {{free}} GB, 하한 {{floor}} GB 미만입니다. 메모리가 확보되면 새 멤버가 열립니다",
+      "spent_today": "오늘 사용량 (UTC)",
+      "downtime": "돌려받은 중단 시간",
+      "servers": "서버",
+      "purge": "폴더 삭제",
+      "purge_note": "끝난 실행의 폴더는 이 채팅을 삭제한 뒤에도 남습니다.",
+      "purge_confirm": "끝난 실행 {{n}}개의 폴더를 삭제할까요? 파일은 복구할 수 없습니다."
     }
   },
   "hooks": {

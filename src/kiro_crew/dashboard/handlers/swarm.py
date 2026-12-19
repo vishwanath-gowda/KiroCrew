@@ -212,6 +212,172 @@ def _usage_total(key: str, since: float | None = None) -> float:
     return total
 
 
+# ── the daily credit ceiling ──────────────────────────────────────────────
+
+#: ``{chat: (computed at, credits)}``: today's spend, recomputed at most this often.
+_DAILY_CACHE: dict[str, tuple[float, float]] = {}
+DAILY_CACHE_SECS: float = 30.0
+
+
+def daily_ceiling() -> float:
+    """``agent.swarm_daily_credit_ceiling`` (0 = off)."""
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        value = float(KiroCrewConfig.load().agent.swarm_daily_credit_ceiling)
+    except Exception:
+        value = 200000.0
+    return max(0.0, value)
+
+
+def _utc_day_start(now: float) -> float:
+    return float(int(now // 86400) * 86400)
+
+
+def _chat_session_keys(root: str) -> set[str]:
+    """The orchestrator, every member session any run opened, and every worker."""
+    from kiro_crew import work_ledger
+
+    keys = {root}
+    for key in sb.board_keys(root):
+        try:
+            events = sb.read_events(key)
+        except sb.SwarmError:
+            continue
+        keys.update(
+            str(ev["session"])
+            for ev in events
+            if ev.get("kind") == "slot" and isinstance(ev.get("session"), str) and ev["session"]
+        )
+    try:
+        keys.update(
+            it.worker_session_key
+            for it in work_ledger.list_work_items(root)
+            if it.worker_session_key
+        )
+    except Exception:
+        logger.debug("swarm: no work ledger read for %s", root, exc_info=True)
+    return keys
+
+
+def daily_spend(root: str, now: float | None = None) -> float:
+    """Credits *root*'s chat spent since 00:00 UTC: orchestrator, members and workers. Blocking."""
+    import time as _time
+
+    t = float(now if now is not None else _time.time())
+    chat = sb.chat_of(root)
+    held = _DAILY_CACHE.get(chat)
+    if held is not None and t - held[0] < DAILY_CACHE_SECS:
+        return held[1]
+    since = _utc_day_start(t)
+    total = 0.0
+    for key in _chat_session_keys(chat):
+        try:
+            total += _usage_total(key, since)
+        except Exception:
+            logger.debug("swarm: usage of %s not read", key, exc_info=True)
+    _DAILY_CACHE[chat] = (t, round(total, 4))
+    return round(total, 4)
+
+
+def ceiling_refusal_text(root: str, add: float = 0.0, *, what: str) -> str:
+    """Why *what* would pass the chat's daily credit ceiling, or ``""``. Blocking."""
+    ceiling = daily_ceiling()
+    if ceiling <= 0:
+        return ""
+    spent = daily_spend(root)
+    if spent + max(0.0, add) <= ceiling and spent < ceiling:
+        return ""
+    return (
+        f"{what} is refused: this chat spent {spent:g} credits today (UTC) and its daily "
+        f"ceiling is {ceiling:g} (agent.swarm_daily_credit_ceiling)"
+        + (f"; this run's budget of {add:g} would pass it" if add else "")
+    )
+
+
+async def dispatch_ceiling_refusal(state: Any, caller_key: str) -> web.Response | None:
+    """The ceiling check for a ``work_dispatch`` from a Swarm mode chat; ``None`` admits.
+
+    Any other caller is admitted with no other work.
+    """
+    root = swarm_mode.swarm_root_of(state, caller_key)
+    if root is None:
+        return None
+    why = await asyncio.to_thread(
+        ceiling_refusal_text, str(getattr(root, "key", "")), what="this dispatch"
+    )
+    if not why:
+        return None
+    audit(str(getattr(root, "key", "")), "work_dispatch", "denied", "daily_ceiling")
+    return _refuse("daily_ceiling", why, 409)
+
+
+# ── the deny profiles a run needs ─────────────────────────────────────────
+
+
+def deny_profile_refusal_for(agents: list[str]) -> str:
+    """:func:`deny_profile_refusal` for named *agents*. Blocking."""
+    return _deny_refusal(agents)
+
+
+def deny_profile_refusal(brief: sb.Brief) -> str:
+    """Why the installed deny profiles do not cover this run, or ``""``. Blocking.
+
+    A run needs a governance profile bound to the member spec it opens and one bound
+    to the swarm worker spec its orchestrator dispatches, and neither may still be
+    the shipped example (``swarm_mode.DENY_PLACEHOLDERS``).
+    """
+    return _deny_refusal(
+        [
+            (
+                swarm_mode.SWARM_MEMBER_OPEN_AGENT
+                if brief.tools == sb.TOOLS_OPEN
+                else swarm_mode.SWARM_MEMBER_READ_AGENT
+            ),
+            swarm_mode.SWARM_WORKER_AGENT,
+        ]
+    )
+
+
+def _deny_refusal(agents: list[str]) -> str:
+    from kiro_crew.platform import governance_profiles as gp
+
+    missing: list[str] = []
+    placeholder: list[str] = []
+    try:
+        gp.poll_profiles_fresh()
+        snap = gp._store().snapshot()
+        directory = gp._profiles_dir()
+    except Exception:
+        return "the governance profiles could not be read"
+    for agent in agents:
+        stem = snap.by_bind.get(("task", agent))
+        if not stem:
+            missing.append(agent)
+            continue
+        try:
+            text = (directory / f"{stem}.json").read_text(encoding="utf-8")
+        except OSError:
+            missing.append(agent)
+            continue
+        if any(marker in text for marker in swarm_mode.DENY_PLACEHOLDERS):
+            placeholder.append(f"{agent} ({stem}.json)")
+    parts = []
+    if missing:
+        parts.append(f"no deny profile is bound to {', '.join(missing)}")
+    if placeholder:
+        parts.append(
+            f"the deny profile for {', '.join(placeholder)} still holds the example values"
+        )
+    if not parts:
+        return ""
+    return (
+        "; ".join(parts)
+        + ". Install the swarm deny profiles with your own values in the data home's "
+        "profiles folder (docs/guides/swarm-member-denies.md) before a swarm starts"
+    )
+
+
 def _workers(root: str) -> list[dict[str, Any]]:
     """The facilitator's worker items (its own work ledger), newest first.
 
@@ -287,6 +453,10 @@ def _view(
     view["run"] = sb.run_of(key)
     view["max_live_runs"] = max_live_runs()
     view["max_member_cap"] = swarm_mode.max_member_cap()
+    try:
+        view["daily"] = {"spent": daily_spend(root), "ceiling": daily_ceiling()}
+    except Exception:
+        logger.debug("swarm panel: daily spend not read for %s", root, exc_info=True)
     hold = rt.memory_holds.get(key)
     if hold is not None and view.get("state") in sb.LIVE_STATES:
         view["memory_hold"] = hold
@@ -394,6 +564,12 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             if bad_model is not None:
                 audit(root, "brief", "denied", "model_unavailable")
                 return bad_model
+            why = await asyncio.to_thread(
+                ceiling_refusal_text, root, float(brief.budget_credits or 0.0), what="swarm_start"
+            )
+            if why:
+                audit(root, "brief", "denied", "daily_ceiling")
+                return _refuse("daily_ceiling", why, 409)
             written = await asyncio.to_thread(
                 sb.record_brief, root, brief, run=run, cap=max_live_runs()
             )
@@ -401,6 +577,14 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             rt.track(key)
             audit(key, "brief", "ok", f"style={brief.style}")
             auto = swarm_mode.autostart_posture(state, slot)
+            held_back = ""
+            if auto and not brief.name:
+                held_back = "it has no name (YOLO and Trust all start only a named run)"
+            elif auto and daily_ceiling() <= 0:
+                held_back = "the daily credit ceiling is off (agent.swarm_daily_credit_ceiling)"
+            if held_back:
+                audit(key, "auto_start", "denied", "needs_name_or_ceiling")
+                auto = ""
             if auto:
                 # Under YOLO or Trust all the brief starts at once: no Start press.
                 refused = await _start_gates(state, root, "auto_start")
@@ -426,7 +610,8 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
                     "run": written["run"],
                     "state": sb.STATE_PROPOSED,
                     "brief": brief.text_lines(),
-                    "next": f"Nothing runs yet. Ask the person to check run {written['run']}'s "
+                    "next": (f"Not started at once: {held_back}. " if held_back else "")
+                    + f"Nothing runs yet. Ask the person to check run {written['run']}'s "
                     "brief on the Swarm panel and press Start.",
                 }
             )
@@ -487,7 +672,10 @@ async def api_swarm_member(request: web.Request) -> web.Response:
     root = rt.root_of_member(skey) or rt.root_of_member(key)
     if not root:
         # Not in the live index: look the board up from disk (a just-dispatched member).
-        for r in sb.list_board_keys():
+        # The runtime's tracked boards first (boot reindexes every live one), then
+        # the rest on disk: only a member the index has not seen yet gets this far.
+        tracked = sorted(rt._roots)
+        for r in tracked + [k for k in sb.list_board_keys() if k not in rt._roots]:
             try:
                 if sb.slot_for_session(await rt.events(r), skey):
                     root = r
@@ -526,8 +714,13 @@ async def api_swarm_member(request: web.Request) -> web.Response:
         if op == "read":
             events = await rt.events(root)
             view = sb.board_view(events, rt.clock())
-            changes = sb.changes_for(events, sid)
-            await rt.call(root, sb.mark_read, sid)
+            upto = await asyncio.to_thread(sb.read_mark, root, sid)
+            changes = sb.changes_for(events, sid, upto)
+            newest = int(events[-1]["seq"]) if events else 0
+            try:
+                await asyncio.to_thread(sb.mark_read, root, sid, newest)
+            except (OSError, sb.SwarmError):
+                logger.debug("swarm: read mark for %s not kept", sid, exc_info=True)
             view.pop("brief_lines", None)
             me = sb.names_of(events).get(sid) or sid
             mine_row = next((r for r in view.get("slots") or [] if r["slot"] == sid), {})
@@ -566,7 +759,8 @@ async def api_swarm_member(request: web.Request) -> web.Response:
     except sb.SwarmError as exc:
         audit(root, f"member_{op or 'call'}", "denied", f"{exc.code}")
         try:
-            if exc.code not in ("not_a_swarm", "board_corrupt"):
+            # A refused read is not audited on the board: it would fill the event cap.
+            if exc.code not in ("not_a_swarm", "board_corrupt", "board_full") and op != "read":
                 who = (sb.slot_for_session(await rt.events(root), skey) or {}).get("slot") or skey
                 await rt.call(root, sb.system, "refused", what=f"{op} by {who}", reason=exc.code)
         except sb.SwarmError:
@@ -696,6 +890,36 @@ def _run_files_root(state: Any, key: str) -> str:
     return str(swarm_files.run_root(base, chat, sb.run_of(key)))
 
 
+def _member_spec_for(brief: sb.Brief) -> tuple[dict[str, Any], str]:
+    """``(start fields, refusal)``: the member spec a run opens and the servers it carries.
+
+    An open run with a ``servers`` list gets its own member spec carrying only those
+    (and a copy of the open member's deny profile); a name the person does not have
+    is refused. Blocking.
+    """
+    from kiro_crew.agent_materialization import swarm_agents
+
+    if brief.tools != sb.TOOLS_OPEN:
+        return {"servers": []}, ""
+    have = swarm_agents.person_server_names()
+    if not brief.servers:
+        return {"servers": have}, ""
+    unknown = [s for s in brief.servers if s not in have]
+    if unknown:
+        return {}, (
+            f"servers names {', '.join(unknown)}, which the person's merged agent spec does "
+            f"not have (it has: {', '.join(have) or 'none'})"
+        )
+    try:
+        agent = swarm_agents.install_run_member_spec(brief.servers)
+    except (OSError, ValueError) as exc:
+        return {}, f"the run's member spec could not be written: {exc}"
+    why = deny_profile_refusal_for([agent])
+    if why:
+        return {}, why
+    return {"servers": list(brief.servers), "member_agent": agent}, ""
+
+
 async def _start_run(
     state: Any, rt: swarm_runtime.SwarmRuntime, key: str, *, auto: str = ""
 ) -> web.Response | None:
@@ -716,6 +940,20 @@ async def _start_run(
             f"about {floor - allowance:g} more for each member that should run at once.",
             409,
         )
+    why = await asyncio.to_thread(deny_profile_refusal, brief)
+    if why:
+        audit(key, "auto_start" if auto else "start", "denied", "deny_profiles")
+        return _refuse("deny_profiles", why, 409)
+    why = await asyncio.to_thread(
+        ceiling_refusal_text, key, float(brief.budget_credits or 0.0), what="Start"
+    )
+    if why:
+        audit(key, "auto_start" if auto else "start", "denied", "daily_ceiling")
+        return _refuse("daily_ceiling", why, 409)
+    extra, bad = await asyncio.to_thread(_member_spec_for, brief)
+    if bad:
+        audit(key, "auto_start" if auto else "start", "denied", "servers")
+        return _refuse("unknown_server", bad, 409)
     files = await asyncio.to_thread(_run_files_root, state, key)
     async with rt.lock(key):
         await rt.call(
@@ -726,6 +964,7 @@ async def _start_run(
             cap=max_live_runs(),
             files=files or None,
             auto=auto,
+            extra=extra,
         )
     rt.track(key)
     if auto:
@@ -789,6 +1028,45 @@ async def api_chat_swarm_stop(request: web.Request) -> web.Response:
     rt = _runtime(request)
     done = await rt.finish(root, sb.STATE_STOPPED, "stopped by the person", who=sb.PERSON)
     return _json({"ok": True, "run": sb.run_of(root), "stopped": done})
+
+
+def _content_disposition(name: str) -> str:
+    """An attachment header for a member-chosen *name*: ASCII fallback plus RFC 5987."""
+    from urllib.parse import quote
+
+    ascii_name = "".join(c if 32 <= ord(c) < 127 and c not in '"\\;' else "_" for c in name)
+    return f"attachment; filename=\"{ascii_name or 'file'}\"; filename*=UTF-8''{quote(name)}"
+
+
+async def api_chat_swarm_purge(request: web.Request) -> web.Response:
+    """POST .../swarm/purge -- delete the folders of this chat's ended runs.
+
+    The one action that deletes run evidence: a chat delete keeps the folders. The
+    body must say ``{"confirm": "purge"}``; a run that is proposed or live is left
+    alone, and the reply names every folder removed.
+    """
+    from kiro_crew import swarm_files
+
+    root, refused = await _panel_gate(request, "swarm.purge")
+    if refused is not None:
+        return refused
+    body = await _body(request)
+    if isinstance(body, web.Response):
+        return body
+    if body.get("confirm") != "purge":
+        return _refuse("confirm_required", 'send {"confirm": "purge"} to delete the folders', 400)
+    roots: list[str] = []
+    for key in sb.board_keys(root):
+        try:
+            events = sb.read_events(key)
+        except sb.SwarmError:
+            continue
+        files = (sb.start_event(events) or {}).get("files")
+        if sb.run_state(events) in sb.TERMINAL_STATES and isinstance(files, str) and files:
+            roots.append(files)
+    removed = await asyncio.to_thread(swarm_files.delete_chat_files, root, roots)
+    audit(root, "purge", "ok", f"{len(removed)} run folders removed")
+    return _json({"ok": True, "removed": removed})
 
 
 async def api_chat_swarm_pause(request: web.Request) -> web.Response:
@@ -956,7 +1234,7 @@ async def api_chat_swarm_file(request: web.Request) -> web.Response:
             return web.FileResponse(
                 target,
                 headers={
-                    "Content-Disposition": f'attachment; filename="{target.name}"',
+                    "Content-Disposition": _content_disposition(target.name),
                     "Content-Type": "application/octet-stream",
                     "X-Content-Type-Options": "nosniff",
                 },

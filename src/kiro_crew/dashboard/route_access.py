@@ -690,6 +690,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/chat/slots/{slot}/swarm/budget"): RouteAccess("swarm.budget", UNSTABLE),
     ("POST", "/api/chat/slots/{slot}/swarm/recruit"): RouteAccess("swarm.recruit", UNSTABLE),
     ("POST", "/api/chat/slots/{slot}/swarm/post"): RouteAccess("swarm.post", UNSTABLE),
+    ("POST", "/api/chat/slots/{slot}/swarm/purge"): RouteAccess("swarm.purge", UNSTABLE),
     # Owner dashboard only, from this machine's own browser; never an app token or
     # an internal caller (slack_shared_access.py). Writes one listed person's role
     # or name to the people record.

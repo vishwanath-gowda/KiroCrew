@@ -8844,7 +8844,13 @@
       "model_label": "Modèle",
       "run_name": "Nom",
       "memory_wait": "En attente de mémoire",
-      "memory_wait_detail": "{{free}} Go libres, sous le seuil de {{floor}} Go ; les nouveaux membres s'ouvrent quand la mémoire se libère"
+      "memory_wait_detail": "{{free}} Go libres, sous le seuil de {{floor}} Go ; les nouveaux membres s'ouvrent quand la mémoire se libère",
+      "spent_today": "Dépensé aujourd'hui (UTC)",
+      "downtime": "Temps d'arrêt rendu",
+      "servers": "Serveurs",
+      "purge": "Supprimer leurs dossiers",
+      "purge_note": "Les exécutions terminées gardent leurs dossiers, même après la suppression de ce chat.",
+      "purge_confirm": "Supprimer les dossiers de {{n}} exécutions terminées ? Les fichiers ne pourront pas être restaurés."
     }
   },
   "hooks": {

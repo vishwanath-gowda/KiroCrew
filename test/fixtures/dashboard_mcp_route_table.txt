@@ -174,6 +174,7 @@ POST /api/chat/slots/{slot}/swarm/resume api_chat_swarm_resume
 POST /api/chat/slots/{slot}/swarm/budget api_chat_swarm_budget
 POST /api/chat/slots/{slot}/swarm/recruit api_chat_swarm_recruit
 POST /api/chat/slots/{slot}/swarm/post api_chat_swarm_post
+POST /api/chat/slots/{slot}/swarm/purge api_chat_swarm_purge
 POST /api/chat/slots/{slot}/terminal-run api_slot_terminal_run
 HEAD /api/crons api_crons
 GET /api/crons api_crons
