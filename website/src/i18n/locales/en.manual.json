@@ -3986,7 +3986,9 @@
       "servers": "Servers",
       "purge": "Delete their folders",
       "purge_note": "Ended runs keep their folders, also after this chat is deleted.",
-      "purge_confirm": "Delete the folders of {{n}} ended runs? Their files cannot be restored."
+      "purge_confirm": "Delete the folders of {{n}} ended runs? Their files cannot be restored.",
+      "daily_reserved": "{{n}} held by live runs",
+      "best_effort": "best-effort: a running turn can go over"
     },
     "crewMode": {
       "chip_off": "Conductor mode",

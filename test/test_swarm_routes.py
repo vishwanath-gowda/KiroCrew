@@ -55,7 +55,9 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(srt, "audit", lambda *a, **k: None)
     # The deny-profile and daily-ceiling gates have their own tests.
     monkeypatch.setattr(routes, "deny_profile_refusal", lambda brief: "")
-    monkeypatch.setattr(routes, "daily_spend", lambda root, now=None: 0.0)
+    monkeypatch.setattr(routes, "daily_spend", lambda *a, **k: 0.0)
+    # The ceiling is off unless a test turns it on (its own tests are in test_swarm_v1_fixes).
+    monkeypatch.setattr(routes, "daily_ceiling", lambda: 0.0)
     srt.reset_for_tests()
     state = _State()
     rt = srt.get(state)
@@ -373,6 +375,7 @@ def test_swarm_start_starts_at_once_under_yolo_or_trust_all(
     app: dict[str, Any], monkeypatch: pytest.MonkeyPatch, posture: str
 ) -> None:
     audited = _open_start_gates(app, monkeypatch)
+    monkeypatch.setattr(routes, "daily_ceiling", lambda: 200000.0)
     app["state"].is_yolo_active = lambda: posture == "yolo"
     app["state"].yolo_reaches = lambda slot, **k: True
     if posture == "trust":

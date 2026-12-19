@@ -984,6 +984,9 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         swarm_daily_credit_ceiling=section.read(
             "swarm_daily_credit_ceiling", _safe_float, 0.0, 1e9
         ),
+        swarm_worker_reserve_credits=section.read(
+            "swarm_worker_reserve_credits", _safe_float, 0.0, 1e6
+        ),
         swarm_member_memory_floor_gb=section.read(
             "swarm_member_memory_floor_gb", _safe_float, 0.0, 1024.0
         ),

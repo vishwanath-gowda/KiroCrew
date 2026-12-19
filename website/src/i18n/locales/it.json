@@ -8850,7 +8850,9 @@
       "servers": "Server",
       "purge": "Elimina le cartelle",
       "purge_note": "Le esecuzioni concluse conservano le cartelle, anche dopo l'eliminazione di questa chat.",
-      "purge_confirm": "Eliminare le cartelle di {{n}} esecuzioni concluse? I file non si possono ripristinare."
+      "purge_confirm": "Eliminare le cartelle di {{n}} esecuzioni concluse? I file non si possono ripristinare.",
+      "daily_reserved": "{{n}} riservato dalle esecuzioni attive",
+      "best_effort": "indicativo: un turno in corso può superarlo"
     }
   },
   "hooks": {

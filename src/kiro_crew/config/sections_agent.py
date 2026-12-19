@@ -1678,8 +1678,21 @@ class AgentConfig:
             "The most credits one Swarm mode chat may spend in a UTC day: its "
             "orchestrator, every swarm member and every worker it dispatched. A "
             "swarm_start or Start whose budget would pass it, and a work_dispatch once "
-            "it is reached, is refused with a reason. 0 turns the ceiling off, and "
-            "with it YOLO and Trust all auto-start.",
+            "it is reached, is refused with a reason. Admission counts today's spend, "
+            "the unspent budget of the chat's live runs and each open worker's hold "
+            "(agent.swarm_worker_reserve_credits); a run with no budget does not start "
+            "while it is set. Best-effort: a turn already running can go over. 0 turns "
+            "the ceiling off, and with it YOLO and Trust all auto-start.",
+        ),
+    )
+    swarm_worker_reserve_credits: float = field(
+        default=2000.0,
+        metadata=_meta(
+            "Swarm mode: credits held per open worker",
+            "What the daily credit ceiling holds for each open worker a Swarm mode chat "
+            "dispatched, on top of what workers already spent today. Workers have no "
+            "budget of their own, so this is the figure a new swarm_start, Start or "
+            "work_dispatch is judged with. Clamped to 0..1000000.",
         ),
     )
     swarm_member_memory_floor_gb: float = field(

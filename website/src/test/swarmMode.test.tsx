@@ -340,9 +340,11 @@ describe('SwarmPanel v1 review fixes', () => {
   it('shows spend today against the ceiling, downtime and servers on Status', async () => {
     renderPanel({
       exists: true, state: 'running', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, slots: [],
-      daily: { spent: 1200, ceiling: 200000 }, downtime_secs: 125, servers: ['cc_a', 'cc_b'],
+      daily: { spent: 1200, ceiling: 200000, reserved: 300 }, downtime_secs: 125, servers: ['cc_a', 'cc_b'],
     })
     expect(await screen.findByTestId('swarm-daily')).toHaveTextContent('1200 / 200000')
+    expect(screen.getByTestId('swarm-daily')).toHaveTextContent('best-effort')
+    expect(screen.getByTestId('swarm-daily')).toHaveTextContent('300 held by live runs')
     expect(screen.getByTestId('swarm-downtime')).toHaveTextContent('2:05')
     expect(screen.getByTestId('swarm-servers')).toHaveTextContent('cc_a, cc_b')
   })

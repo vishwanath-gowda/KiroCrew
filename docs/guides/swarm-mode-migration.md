@@ -15,7 +15,10 @@ other way round, and the two are never on together.
    and port. A tree someone is editing is for tests on another port only.
 2. **Install the deny profiles** (`swarm-member-denies.md`) with your own values,
    and check them with a member-shaped call before the first run. Start refuses
-   without them.
+   without them. Then make the credential boundary real: the gateway's agents must
+   run with an AWS config that holds no production profile (a separate
+   `AWS_CONFIG_FILE` for the gateway, or the strict sandbox tier), because the
+   command rules do not read a script a member writes and runs.
 3. **Pause the old side's automation.** Pause its daily wake, its channel
    responder and its mail check (`kirocrew cron pause <id>` on the host that owns
    them), note the job ids, and record a cutover line in your decision log. Leave
@@ -34,6 +37,18 @@ other way round, and the two are never on together.
    to end with a person pressing Start.
 7. **Keep a rollback for a day.** To roll back, pause the new side's wake and
    responder first, then resume the old side's. Both sets are never on at once.
+
+## Ceilings, folders and names across chats
+
+- The daily credit ceiling (`agent.swarm_daily_credit_ceiling`) is per Swarm mode
+  chat. A second Swarm chat (the cutover chat, a fork) gets its own. Run the
+  operator from one chat, or lower each chat's ceiling so their sum is the day's
+  limit.
+- Run folders outlive the chat. Deleting the chat deletes its boards, but each
+  ended run's folder keeps `run.json` and `board.jsonl` (a copy of the board). The
+  Swarm panel's Purge removes ended runs' folders while the chat exists; after a
+  delete, remove them by hand from the workspace's `swarm-runs/` folder.
+- Run names stay taken after a chat is deleted (`swarms/names.json`).
 
 ## What Kiro Crew enforces and what it does not
 

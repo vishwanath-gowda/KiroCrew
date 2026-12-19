@@ -679,6 +679,7 @@ def event_cap(events: list[dict[str, Any]]) -> int:
 
 def _write_line(path: Path, event: dict[str, Any]) -> None:
     data = (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    created = not path.exists() or path.stat().st_size == 0
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         view = memoryview(data)
@@ -689,6 +690,22 @@ def _write_line(path: Path, event: dict[str, Any]) -> None:
             os.fsync(fd)
     finally:
         os.close(fd)
+    if created and event.get("kind") in _DURABLE_KINDS:
+        # A new board's directory entry is flushed too, so the file itself survives.
+        _fsync_dir(path.parent)
+
+
+def _fsync_dir(directory: Path) -> None:
+    try:
+        dfd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return  # a platform with no directory handles (Windows)
+    try:
+        os.fsync(dfd)
+    except OSError:
+        pass
+    finally:
+        os.close(dfd)
 
 
 def append(
@@ -804,6 +821,8 @@ def last_heartbeat(home: Path | None = None) -> float | None:
 
 
 MANIFEST_FILE_NAME: Final[str] = "run.json"
+#: The ended run's board, copied into its folder.
+BOARD_COPY_FILE_NAME: Final[str] = "board.jsonl"
 
 
 def manifest(root_key: str, events: list[dict[str, Any]]) -> dict[str, Any]:
@@ -851,6 +870,13 @@ def write_manifest(root_key: str, events: list[dict[str, Any]]) -> Path | None:
     tmp = folder / f".{MANIFEST_FILE_NAME}.tmp"
     tmp.write_text(json.dumps(manifest(root_key, events), indent=2, default=str), encoding="utf-8")
     os.replace(tmp, path)
+    if run_state(events) in TERMINAL_STATES:
+        # The board is the run's main evidence and goes with a deleted chat: a copy
+        # stays in the run's folder beside run.json.
+        board = folder / BOARD_COPY_FILE_NAME
+        tmp_board = folder / f".{BOARD_COPY_FILE_NAME}.tmp"
+        shutil.copyfile(events_path(root_key), tmp_board)
+        os.replace(tmp_board, board)
     return path
 
 
@@ -1576,6 +1602,27 @@ def _cap_refusal(states: dict[int, str], cap: int, what: str) -> SwarmError:
     )
 
 
+NAMES_FILE_NAME: Final[str] = "names.json"
+
+
+def _names_registry(home: Path | None) -> dict[str, Any]:
+    try:
+        data = json.loads((swarms_root(home) / NAMES_FILE_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _register_name(name: str, chat: str, run: int, home: Path | None) -> None:
+    """Remember *name* host-wide, so a deleted chat's run names stay taken. Names lock held."""
+    data = _names_registry(home)
+    data[name] = {"chat": chat, "run": run, "at": time.time()}
+    base = swarms_root(home)
+    tmp = base / f".{NAMES_FILE_NAME}.tmp"
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    os.replace(tmp, base / NAMES_FILE_NAME)
+
+
 def _refuse_taken_name(
     root: str, name: str, target: int, states: dict[int, str], home: Path | None
 ) -> None:
@@ -1608,6 +1655,13 @@ def _refuse_taken_name(
                 + "; pick another name"
                 + (f", or read that run with swarm_status run={n}" if same else ""),
             )
+    # A run of a chat that was deleted: its board is gone, its name is still taken.
+    held = _names_registry(home).get(name)
+    if isinstance(held, dict) and not (swarm_dir(str(held.get("chat") or ""), home)).is_dir():
+        raise SwarmError(
+            "run_name_taken",
+            f"a run of a deleted Swarm mode chat was named {name}; pick another name",
+        )
 
 
 def record_brief(
@@ -1672,6 +1726,8 @@ def record_brief(
             now=now,
             check=check,
         )
+        if brief.name:
+            _register_name(brief.name, swarm_dir(root, home).name, target, home)
     return {**written[-1], "board": key, "run": target}
 
 

@@ -154,9 +154,11 @@ it needs (servers): every member starts its own copy of each.
 with a name, a message and a schedule (it lands here as a turn), cron_list and \
 cron_remove. A wake carries no script, command or other agent. You have no shell and \
 no file write: file work goes to a dispatched worker. A worker you dispatch cannot \
-post, mail or share (its write tools are denied); Slack replies and mail checks are \
+post, mail, share, schedule or start another agent (those tools are denied or not \
+mounted); Slack replies and mail checks are \
 the person's own scheduled workers. The chat's daily credit ceiling refuses swarm_start \
-and work_dispatch once it is reached.
+and work_dispatch that would pass it, counting live runs' unspent budgets, and while it \
+is set every run needs a budget (budget_credits).
 - While a swarm runs, read swarm_status when woken, relay members' asks to the person, \
 post the person's answers with swarm_status note=..., and report what it has.
 
@@ -383,6 +385,52 @@ def mirror_deny_profile(base_agent: str, agent: str) -> None:
     gp.poll_profiles_fresh()
 
 
+#: Servers a swarm worker does not mount: each is a way to post, schedule or start an
+#: agent outside the swarm worker's deny profile (a cron job runs as another agent, a
+#: mate thread or a chorus share reaches other people). ``kirocrew-work`` stays, so the
+#: worker can report on its item.
+SWARM_WORKER_DROPPED_SERVERS: Final[frozenset[str]] = frozenset(
+    {"kirocrew-cron", "kirocrew-mate", "chorus", "chorus:chorus"}
+)
+
+
+def _ref_server(ref: str) -> str:
+    """The server a ``@server`` / ``@server/tool`` ref names, ``""`` for a built-in."""
+    if not ref.startswith("@"):
+        return ""
+    return ref[1:].split("/", 1)[0]
+
+
+def _drop_worker_routes(config: dict[str, Any]) -> None:
+    """Take :data:`SWARM_WORKER_DROPPED_SERVERS` off a worker spec, in place.
+
+    Their refs leave ``tools`` and ``allowedTools``, their entries leave ``mcpServers``,
+    and ``managedToolPolicy.excludeServers`` names the ones the control plane mounts on
+    every session whatever a spec says.
+    """
+    for field_name in ("tools", "allowedTools"):
+        refs = config.get(field_name)
+        if isinstance(refs, list):
+            config[field_name] = [
+                r
+                for r in refs
+                if not (isinstance(r, str) and _ref_server(r) in SWARM_WORKER_DROPPED_SERVERS)
+            ]
+    servers = config.get("mcpServers")
+    if isinstance(servers, dict):
+        for name in list(servers):
+            if name in SWARM_WORKER_DROPPED_SERVERS:
+                del servers[name]
+    policy = config.get("managedToolPolicy")
+    policy = dict(policy) if isinstance(policy, dict) else {}
+    excluded = [x for x in policy.get("excludeServers") or [] if isinstance(x, str)]
+    for name in ("kirocrew-cron", "kirocrew-mate"):
+        if name not in excluded:
+            excluded.append(name)
+    policy["excludeServers"] = excluded
+    config["managedToolPolicy"] = policy
+
+
 def install_swarm_worker() -> None:
     """Write ``kirocrew-swarm-worker.json``: the installed stock worker under its own name.
 
@@ -406,6 +454,7 @@ def install_swarm_worker() -> None:
         return
     from kiro_crew.agent_files import SWARM_WORKER_AGENT_FILENAME
 
+    _drop_worker_routes(config)
     config["name"] = SWARM_WORKER_AGENT_FILENAME.removesuffix(".json")
     config["description"] = (
         "A worker a Swarm mode chat dispatched: the stock worker, governed by the swarm "

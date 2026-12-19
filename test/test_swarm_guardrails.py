@@ -108,12 +108,16 @@ class _Runtime(srt.SwarmRuntime):
     async def _dispatch_planned(self, root: str, events: list[dict[str, Any]]) -> None:
         # Awaited in line rather than spawned as tasks, so a test sees its effect.
         for sid, row in sb.slots_of(events).items():
+            if self._retiring(root, sid):
+                continue
             if row["state"] == sb.SLOT_PLANNED and self.clock() >= self._retry_at.get(
                 (root, sid), 0
             ):
                 await self._dispatch(root, sid)
-            elif row["state"] == sb.SLOT_DISPATCHED:
-                await self._seed(root, sid)
+            elif row["state"] == sb.SLOT_DISPATCHED and self.clock() >= self._retry_at.get(
+                (root, sid), 0
+            ):
+                await self._seed_one(root, sid)
 
 
 @pytest.fixture

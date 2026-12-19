@@ -96,7 +96,12 @@ def delete_chat_files(chat: str, roots: list[str]) -> list[str]:
                 continue  # a link in a parent directory: not ours to follow
         except OSError:
             continue
-        shutil.rmtree(p, ignore_errors=True)
+        try:
+            shutil.rmtree(p)
+        except OSError:
+            logger.warning("swarm: run folder %s not removed", p, exc_info=True)
+        if p.exists():
+            continue  # reported as not removed: the evidence is still there
         removed.append(str(p))
         parents.add(p.parent)
     for parent in parents:

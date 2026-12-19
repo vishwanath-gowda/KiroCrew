@@ -22,7 +22,7 @@ restart is needed.
 |---|---|---|
 | `swarm-member-open.json` | `kirocrew-swarm-member-open` (and, copied by Kiro Crew, each run's own open member spec when its brief names `servers`) | Production names in any shell command, agent launchers and AWS credential files, the code-review and wiki CLIs' writes, the production write tool by name on any server, every MCP tool named like a write (`create_*`, `*_update`, `run_*`, ...), and the listed write tools of the chat, mail, document, file-sharing, code-review, ticket, security and package servers. |
 | `swarm-member-read.json` | `kirocrew-swarm-member-read` (the read-only member and the research-mode checker) | The same. |
-| `swarm-worker.json` | `kirocrew-swarm-worker`, the spec a Swarm mode chat's `work_dispatch` opens | Production names, launchers and credential files, the production tool, and every listed MCP write tool, so a swarm worker writes files and runs commands but does not post, mail or share. Conductor mode's `kirocrew-worker` is not bound. |
+| `swarm-worker.json` | `kirocrew-swarm-worker`, the spec a Swarm mode chat's `work_dispatch` opens | Production names, launchers and credential files, the production tool, every listed MCP write tool, and Kiro Crew's own tools that message, schedule or start another agent (`send_message`, `spawn_*`, `task_run`, `workflow_run`, cron, mate and chorus, `session_create` and `session_send`). The spec itself mounts no cron, mate or chorus server. A swarm worker writes files and runs commands, the code-review CLI included, but does not post, mail or share. It keeps `@kirocrew-work` to report. Conductor mode's `kirocrew-worker` is not bound and not changed. |
 
 What to replace:
 
@@ -51,6 +51,14 @@ case-insensitive globs on the tool name and the call's title. The verb rules lea
 out the forms that would hit a member's own tools (`fs_write`, `swarm_post`), and
 they can refuse a read whose name contains a write verb (`ListPermits`); that errs
 on the side of refusing.
+
+A run whose brief names `servers` gets its own open member spec. Kiro Crew copies
+`swarm-member-open.json` onto it at Start, at each member start and every ten
+seconds while the run is live, so a tightened profile reaches that run's members too.
+
+Agent launchers are matched behind the usual wrappers (`env`, `nohup`, `timeout`,
+`sh -c '...'`, `$(which kiro-cli)`): `kiro-cli` anywhere in the command, and
+`kirocrew` as a word (a workspace path containing `kirocrew-` is not a match).
 
 What this does not cover, and what the deployment must do:
 

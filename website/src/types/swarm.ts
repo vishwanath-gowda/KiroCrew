@@ -93,7 +93,7 @@ export interface SwarmBoard {
   /** `yolo` / `trust` when the run started without a Start press. */
   auto_started?: string
   /** This chat's spend since 00:00 UTC and its ceiling (`agent.swarm_daily_credit_ceiling`). */
-  daily?: { spent: number; ceiling: number }
+  daily?: { spent: number; ceiling: number; reserved?: number }
   /** Gateway downtime given back to the run's time limit, in seconds. */
   downtime_secs?: number
   /** The person servers the run's open members carry (by name). */

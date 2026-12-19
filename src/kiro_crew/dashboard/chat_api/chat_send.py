@@ -1742,7 +1742,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                         # dispatch gate does; Pause all is unchanged.
                         from kiro_crew.dashboard import swarm_runtime
 
-                        await asyncio.to_thread(
+                        held = await asyncio.to_thread(
                             swarm_hold.owe_turn, swarm_runtime.root_of_held(slot.key), slot.key
                         )
                     else:

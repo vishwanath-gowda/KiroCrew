@@ -174,7 +174,7 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld }: {
             </dd>
             {live && <><dt className="text-muted">{i18nT('components.swarmMode.reserve')}</dt><dd>{n(b.spend?.reserve)} ({n(b.spend?.margin)} + {n(b.spend?.rate)}/s)</dd></>}
             {!!b.spend?.over && <><dt className="text-warn-text">{i18nT('components.swarmMode.over')}</dt><dd className="text-warn-text">{n(b.spend.over)}</dd></>}
-            {b.daily && b.daily.ceiling > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.spent_today')}</dt><dd data-testid="swarm-daily">{n(b.daily.spent)} / {n(b.daily.ceiling)}</dd></>}
+            {b.daily && b.daily.ceiling > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.spent_today')}</dt><dd data-testid="swarm-daily">{n(b.daily.spent)} / {n(b.daily.ceiling)}{b.daily.reserved ? ` (${i18nT('components.swarmMode.daily_reserved', { n: n(b.daily.reserved) })})` : ''} <span className="text-[11px] text-muted">{i18nT('components.swarmMode.best_effort')}</span></dd></>}
             {!!b.downtime_secs && <><dt className="text-muted">{i18nT('components.swarmMode.downtime')}</dt><dd data-testid="swarm-downtime">{fmtSecs(Math.round(b.downtime_secs))}</dd></>}
             {(b.servers?.length ?? 0) > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.servers')}</dt><dd className="font-mono text-[11px] break-words" data-testid="swarm-servers">{b.servers!.join(', ')}</dd></>}
             {live && b.memory_hold && <><dt className="text-warn-text">{i18nT('components.swarmMode.memory_wait')}</dt><dd className="text-warn-text" data-testid="swarm-memory-hold">{i18nT('components.swarmMode.memory_wait_detail', { free: b.memory_hold.free_gb, floor: b.memory_hold.floor_gb })}</dd></>}

@@ -8850,7 +8850,9 @@
       "servers": "Servidores",
       "purge": "Eliminar sus carpetas",
       "purge_note": "Las ejecuciones terminadas conservan sus carpetas, también tras borrar este chat.",
-      "purge_confirm": "¿Eliminar las carpetas de {{n}} ejecuciones terminadas? Los archivos no se pueden recuperar."
+      "purge_confirm": "¿Eliminar las carpetas de {{n}} ejecuciones terminadas? Los archivos no se pueden recuperar.",
+      "daily_reserved": "{{n}} reservado por ejecuciones en curso",
+      "best_effort": "aproximado: un turno en curso puede pasarse"
     }
   },
   "hooks": {

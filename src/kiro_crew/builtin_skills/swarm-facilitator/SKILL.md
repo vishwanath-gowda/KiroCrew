@@ -54,7 +54,7 @@ and its limits only, never roles, a plan or workstreams.
 | style_reason | one line, e.g. "an open design question with several competing approaches" |
 | members_at_start / member_cap | 3 / 5 (at least 2 at start; the cap at most the host's member cap setting, 12 unless the person raised it, up to 60). A member is not opened while host free memory is below the floor setting (3.5 GB by default); `swarm_status` then shows `memory_hold`, and the member opens when memory frees |
 | time_limit_min | 30 |
-| budget_credits | the person's number. Say: "best-effort: a running turn can go over it". With no budget, members cannot bring in more members |
+| budget_credits | the person's number. Say: "best-effort: a running turn can go over it". While the chat has a daily ceiling a run needs one; without one it is refused (`budget_required`) |
 | tools | `read-only` (read files and the web). `open` lets members write files and run commands under the person's approval rules; under Trust all or YOLO those run with no card. Only when the person asks. A run does not start while the deny profiles are missing or still the examples (`deny_profiles`); tell the person |
 | servers | with `open` only: the person's MCP servers members mount, by name, e.g. `["search-server", "data-server"]`. Omit for all of them. Name only what the objective needs: each member starts its own copy of each server, and a name the person does not have is refused (`unknown_server`) |
 | memory | `none`. `chat` means members read this chat's memory store with every preference in it; say so |
@@ -146,13 +146,17 @@ Agents. A worker never joins a swarm, and a swarm member is never given a work
 item.
 
 You have no shell and no file write. File work goes to a worker whose acceptance
-names the file. A worker you dispatch opens on `kirocrew-swarm-worker`, whose deny
-profile refuses chat, mail, document-sharing, code-review and ticket writes, so it
-cannot post either: Slack replies and mail checks are the person's own scheduled
-workers, outside this chat. The chat's daily credit ceiling
-(`agent.swarm_daily_credit_ceiling`, spend of this chat, its members and workers
-since 00:00 UTC) refuses `swarm_start` and `work_dispatch` once reached
-(`daily_ceiling`); say so and wait for the person.
+names the file. A worker you dispatch opens on `kirocrew-swarm-worker`. It mounts no
+cron, mate or chorus server, and its deny profile refuses the chat, mail,
+document-sharing, code-review and ticket MCP write tools and Kiro Crew's own tools that
+message, schedule or start another agent, so it cannot post either: Slack replies and
+mail checks are the person's own scheduled workers, outside this chat. It still runs
+commands, including the code-review CLI. The chat's daily credit ceiling
+(`agent.swarm_daily_credit_ceiling`) counts this chat's spend since 00:00 UTC plus the
+unspent budget of its live runs and a hold for each open worker; it refuses
+`swarm_start`, Start and `work_dispatch` that would pass it (`daily_ceiling`), and
+while it is set a run needs a budget (`budget_required`). It is best-effort: a turn
+already running can go over. Say so and wait for the person.
 
 ## 6. Wakes
 

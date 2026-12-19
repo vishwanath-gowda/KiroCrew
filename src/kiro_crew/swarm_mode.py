@@ -418,3 +418,24 @@ def member_keys_of_root(state: Any, root: str) -> list[str]:
         if creator == root and is_member_agent(getattr(slot, "agent", "")):
             out.append(str(getattr(slot, "key", "")))
     return [k for k in out if k]
+
+
+#: ``{chat: (computed at, credits)}``: the chat's spend today, as last read. Kept
+#: here (a leaf) so the runtime can drop it on every settle without importing the
+#: handlers.
+_DAILY: dict[str, tuple[float, float]] = {}
+
+
+def daily_cached(chat: str) -> tuple[float, float] | None:
+    return _DAILY.get(chat)
+
+
+def daily_store(chat: str, at: float, credits: float) -> None:
+    _DAILY[chat] = (at, credits)
+
+
+def invalidate_daily(key: str) -> None:
+    """Drop the cached spend-today figure of *key*'s chat (a settle, start or dispatch)."""
+    from kiro_crew import swarm_board
+
+    _DAILY.pop(swarm_board.chat_of(key), None)

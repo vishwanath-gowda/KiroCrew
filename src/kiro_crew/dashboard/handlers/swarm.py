@@ -28,6 +28,7 @@ Every route is refused while the ``swarm_mode`` Feature Preview is off.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from typing import Any
 
@@ -191,14 +192,14 @@ def max_live_runs() -> int:
     return max(1, min(value, 6))
 
 
-def _usage_total(key: str, since: float | None = None) -> float:
+def _usage_total(key: str, since: float | None = None, days: float = 31.0) -> float:
     """*key*'s billed credits from the usage log (since *since*, when given)."""
     from datetime import datetime
 
     from kiro_crew.dashboard.handlers.usage_spend import slot_turn_usage
 
     total = 0.0
-    for row in slot_turn_usage(key, 31.0):
+    for row in slot_turn_usage(key, days):
         if not isinstance(row.get("credits"), (int, float)):
             continue
         if since is not None:
@@ -214,8 +215,9 @@ def _usage_total(key: str, since: float | None = None) -> float:
 
 # ── the daily credit ceiling ──────────────────────────────────────────────
 
-#: ``{chat: (computed at, credits)}``: today's spend, recomputed at most this often.
-_DAILY_CACHE: dict[str, tuple[float, float]] = {}
+#: How long the panel's "spent today" figure is reused. Admission never reuses it:
+#: every check reads fresh, and a settle, a start or a dispatch drops the cached
+#: figure (``swarm_mode.invalidate_daily``).
 DAILY_CACHE_SECS: float = 30.0
 
 
@@ -230,12 +232,27 @@ def daily_ceiling() -> float:
     return max(0.0, value)
 
 
+def worker_reserve() -> float:
+    """``agent.swarm_worker_reserve_credits``: what each open swarm worker is held at."""
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        value = float(KiroCrewConfig.load().agent.swarm_worker_reserve_credits)
+    except Exception:
+        value = 2000.0
+    return max(0.0, value)
+
+
 def _utc_day_start(now: float) -> float:
     return float(int(now // 86400) * 86400)
 
 
-def _chat_session_keys(root: str) -> set[str]:
-    """The orchestrator, every member session any run opened, and every worker."""
+def _chat_session_keys(state: Any, root: str) -> set[str]:
+    """The orchestrator, every member session any run opened, and every worker attempt.
+
+    Workers count by every binding a work item had (its retired bindings too) and by
+    every live session the chat created, so a redispatch keeps the earlier attempt's spend.
+    """
     from kiro_crew import work_ledger
 
     keys = {root}
@@ -250,48 +267,123 @@ def _chat_session_keys(root: str) -> set[str]:
             if ev.get("kind") == "slot" and isinstance(ev.get("session"), str) and ev["session"]
         )
     try:
-        keys.update(
-            it.worker_session_key
-            for it in work_ledger.list_work_items(root)
-            if it.worker_session_key
-        )
+        for it in work_ledger.list_work_items(root):
+            if it.worker_session_key:
+                keys.add(it.worker_session_key)
+            for old in it.retired_bindings or []:
+                if isinstance(old, dict) and old.get("worker_session_key"):
+                    keys.add(str(old["worker_session_key"]))
     except Exception:
         logger.debug("swarm: no work ledger read for %s", root, exc_info=True)
+    try:
+        for slot in list(getattr(state, "_slots", {}).values()):
+            if str(getattr(slot, "_created_by", "") or "") == root:
+                keys.add(str(getattr(slot, "key", "")))
+    except Exception:
+        logger.debug("swarm: live sessions of %s not read", root, exc_info=True)
+    keys.discard("")
     return keys
 
 
-def daily_spend(root: str, now: float | None = None) -> float:
-    """Credits *root*'s chat spent since 00:00 UTC: orchestrator, members and workers. Blocking."""
+def daily_spend(
+    root: str, now: float | None = None, *, fresh: bool = False, state: Any = None
+) -> float:
+    """Credits *root*'s chat spent since 00:00 UTC: orchestrator, members and workers. Blocking.
+
+    A usage read that fails is not counted as zero: it raises, and admission refuses.
+    """
     import time as _time
 
     t = float(now if now is not None else _time.time())
     chat = sb.chat_of(root)
-    held = _DAILY_CACHE.get(chat)
-    if held is not None and t - held[0] < DAILY_CACHE_SECS:
+    held = swarm_mode.daily_cached(chat)
+    if not fresh and held is not None and t - held[0] < DAILY_CACHE_SECS:
         return held[1]
     since = _utc_day_start(t)
     total = 0.0
-    for key in _chat_session_keys(chat):
-        try:
-            total += _usage_total(key, since)
-        except Exception:
-            logger.debug("swarm: usage of %s not read", key, exc_info=True)
-    _DAILY_CACHE[chat] = (t, round(total, 4))
+    for key in _chat_session_keys(state, chat):
+        total += _usage_total(key, since, days=1.0)
+    swarm_mode.daily_store(chat, t, round(total, 4))
     return round(total, 4)
 
 
-def ceiling_refusal_text(root: str, add: float = 0.0, *, what: str) -> str:
-    """Why *what* would pass the chat's daily credit ceiling, or ``""``. Blocking."""
+def _open_workers(root: str) -> int:
+    from kiro_crew import work_ledger
+    from kiro_crew.work_ledger_records import TERMINAL_ITEM_STATES
+
+    try:
+        return sum(
+            1
+            for it in work_ledger.list_work_items(root)
+            if it.state not in TERMINAL_ITEM_STATES and it.worker_session_key
+        )
+    except Exception:
+        return 0
+
+
+def live_reserve(rt: swarm_runtime.SwarmRuntime, root: str, *, exclude: str = "") -> float:
+    """The unspent budget of every other live run of *root*'s chat (in credits)."""
+    total = 0.0
+    for key in sb.board_keys(root):
+        if key == exclude:
+            continue
+        try:
+            events = sb.read_events(key)
+        except sb.SwarmError:
+            continue
+        if sb.run_state(events) not in sb.LIVE_STATES:
+            continue
+        budget = sb.budget_of(events)
+        if budget is None:
+            continue
+        ledger = rt.budgets.get(key)
+        settled = (ledger.settled + sum(ledger.in_flight.values())) if ledger else 0.0
+        total += max(0.0, float(budget) - settled)
+    return total
+
+
+def ceiling_refusal_text(
+    root: str,
+    add: float = 0.0,
+    *,
+    what: str,
+    reserved: float = 0.0,
+    state: Any = None,
+) -> str:
+    """Why *what* would pass the chat's daily credit ceiling, or ``""``. Blocking.
+
+    Admission counts what was spent today (read fresh), plus *reserved* (the unspent
+    budget of the chat's other live runs), plus each open swarm worker at
+    ``agent.swarm_worker_reserve_credits``, plus *add* (the new run's budget). Still
+    best-effort: a turn already running can go over.
+    """
     ceiling = daily_ceiling()
     if ceiling <= 0:
         return ""
-    spent = daily_spend(root)
-    if spent + max(0.0, add) <= ceiling and spent < ceiling:
+    try:
+        spent = daily_spend(root, fresh=True, state=state)
+    except Exception:
+        logger.warning("swarm: today's spend could not be read for %s", root, exc_info=True)
+        return f"{what} is refused: today's spend could not be read, so the daily ceiling cannot be checked"
+    workers = _open_workers(sb.chat_of(root)) * worker_reserve()
+    committed = spent + reserved + workers
+    if committed + max(0.0, add) <= ceiling and committed < ceiling:
         return ""
     return (
-        f"{what} is refused: this chat spent {spent:g} credits today (UTC) and its daily "
-        f"ceiling is {ceiling:g} (agent.swarm_daily_credit_ceiling)"
+        f"{what} is refused: this chat spent {spent:g} credits today (UTC), other live "
+        f"runs hold {reserved:g} of unspent budget and open workers {workers:g}, against a "
+        f"daily ceiling of {ceiling:g} (agent.swarm_daily_credit_ceiling)"
         + (f"; this run's budget of {add:g} would pass it" if add else "")
+    )
+
+
+def budget_required_text(brief: sb.Brief) -> str:
+    """Why a brief with no budget may not start while a ceiling is set, or ``""``."""
+    if brief.budget_credits is not None or daily_ceiling() <= 0:
+        return ""
+    return (
+        "this run has no budget, and the chat has a daily credit ceiling "
+        "(agent.swarm_daily_credit_ceiling): set budget_credits so the ceiling can hold it"
     )
 
 
@@ -303,12 +395,23 @@ async def dispatch_ceiling_refusal(state: Any, caller_key: str) -> web.Response 
     root = swarm_mode.swarm_root_of(state, caller_key)
     if root is None:
         return None
+    key = str(getattr(root, "key", ""))
+    rt = swarm_runtime.get()
+    reserved = live_reserve(rt, key) if rt is not None else 0.0
     why = await asyncio.to_thread(
-        ceiling_refusal_text, str(getattr(root, "key", "")), what="this dispatch"
+        functools.partial(
+            ceiling_refusal_text,
+            key,
+            worker_reserve(),
+            what="this dispatch",
+            reserved=reserved,
+            state=state,
+        )
     )
+    swarm_mode.invalidate_daily(key)
     if not why:
         return None
-    audit(str(getattr(root, "key", "")), "work_dispatch", "denied", "daily_ceiling")
+    audit(key, "work_dispatch", "denied", "daily_ceiling")
     return _refuse("daily_ceiling", why, 409)
 
 
@@ -454,7 +557,11 @@ def _view(
     view["max_live_runs"] = max_live_runs()
     view["max_member_cap"] = swarm_mode.max_member_cap()
     try:
-        view["daily"] = {"spent": daily_spend(root), "ceiling": daily_ceiling()}
+        view["daily"] = {
+            "spent": daily_spend(root, state=getattr(rt, "state", None)),
+            "ceiling": daily_ceiling(),
+            "reserved": round(live_reserve(rt, root), 4),
+        }
     except Exception:
         logger.debug("swarm panel: daily spend not read for %s", root, exc_info=True)
     hold = rt.memory_holds.get(key)
@@ -565,11 +672,23 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
                 audit(root, "brief", "denied", "model_unavailable")
                 return bad_model
             why = await asyncio.to_thread(
-                ceiling_refusal_text, root, float(brief.budget_credits or 0.0), what="swarm_start"
+                functools.partial(
+                    ceiling_refusal_text,
+                    root,
+                    float(brief.budget_credits or 0.0),
+                    what="swarm_start",
+                    reserved=live_reserve(rt, root),
+                    state=state,
+                )
             )
             if why:
                 audit(root, "brief", "denied", "daily_ceiling")
                 return _refuse("daily_ceiling", why, 409)
+            if swarm_mode.autostart_posture(state, slot) and budget_required_text(brief):
+                # Under YOLO or Trust all the brief would start at once: refused, so the
+                # orchestrator sends it again with a budget.
+                audit(root, "brief", "denied", "budget_required")
+                return _refuse("budget_required", budget_required_text(brief), 409)
             written = await asyncio.to_thread(
                 sb.record_brief, root, brief, run=run, cap=max_live_runs()
             )
@@ -944,28 +1063,43 @@ async def _start_run(
     if why:
         audit(key, "auto_start" if auto else "start", "denied", "deny_profiles")
         return _refuse("deny_profiles", why, 409)
-    why = await asyncio.to_thread(
-        ceiling_refusal_text, key, float(brief.budget_credits or 0.0), what="Start"
-    )
+    why = budget_required_text(brief)
     if why:
-        audit(key, "auto_start" if auto else "start", "denied", "daily_ceiling")
-        return _refuse("daily_ceiling", why, 409)
-    extra, bad = await asyncio.to_thread(_member_spec_for, brief)
-    if bad:
-        audit(key, "auto_start" if auto else "start", "denied", "servers")
-        return _refuse("unknown_server", bad, 409)
-    files = await asyncio.to_thread(_run_files_root, state, key)
-    async with rt.lock(key):
-        await rt.call(
-            key,
-            sb.start,
-            allowance=allowance,
-            now=rt.clock(),
-            cap=max_live_runs(),
-            files=files or None,
-            auto=auto,
-            extra=extra,
+        audit(key, "auto_start" if auto else "start", "denied", "budget_required")
+        return _refuse("budget_required", why, 409)
+    # One admission at a time per chat: the ceiling check and the start append are one
+    # step, so two Starts cannot both pass against the same spend.
+    async with rt.lock(f"{sb.chat_of(key)}#admission"):
+        why = await asyncio.to_thread(
+            functools.partial(
+                ceiling_refusal_text,
+                key,
+                float(brief.budget_credits or 0.0),
+                what="Start",
+                reserved=live_reserve(rt, key, exclude=key),
+                state=state,
+            )
         )
+        if why:
+            audit(key, "auto_start" if auto else "start", "denied", "daily_ceiling")
+            return _refuse("daily_ceiling", why, 409)
+        extra, bad = await asyncio.to_thread(_member_spec_for, brief)
+        if bad:
+            audit(key, "auto_start" if auto else "start", "denied", "servers")
+            return _refuse("unknown_server", bad, 409)
+        files = await asyncio.to_thread(_run_files_root, state, key)
+        async with rt.lock(key):
+            await rt.call(
+                key,
+                sb.start,
+                allowance=allowance,
+                now=rt.clock(),
+                cap=max_live_runs(),
+                files=files or None,
+                auto=auto,
+                extra=extra,
+            )
+    swarm_mode.invalidate_daily(key)
     rt.track(key)
     if auto:
         audit(key, "auto_start", "ok", f"started without a Start press under {auto}")
@@ -1065,8 +1199,11 @@ async def api_chat_swarm_purge(request: web.Request) -> web.Response:
         if sb.run_state(events) in sb.TERMINAL_STATES and isinstance(files, str) and files:
             roots.append(files)
     removed = await asyncio.to_thread(swarm_files.delete_chat_files, root, roots)
-    audit(root, "purge", "ok", f"{len(removed)} run folders removed")
-    return _json({"ok": True, "removed": removed})
+    kept = [r for r in roots if r not in removed]
+    audit(
+        root, "purge", "ok" if not kept else "partial", f"{len(removed)} removed, {len(kept)} kept"
+    )
+    return _json({"ok": not kept, "removed": removed, "not_removed": kept})
 
 
 async def api_chat_swarm_pause(request: web.Request) -> web.Response:

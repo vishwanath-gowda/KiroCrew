@@ -8669,7 +8669,9 @@
       "servers": "Sunucular",
       "purge": "Klasörlerini sil",
       "purge_note": "Biten çalıştırmalar klasörlerini korur, bu sohbet silindikten sonra da.",
-      "purge_confirm": "{{n}} biten çalıştırmanın klasörleri silinsin mi? Dosyalar geri getirilemez."
+      "purge_confirm": "{{n}} biten çalıştırmanın klasörleri silinsin mi? Dosyalar geri getirilemez.",
+      "daily_reserved": "{{n}} canlı çalıştırmalarca ayrıldı",
+      "best_effort": "en iyi çaba: süren bir tur aşabilir"
     }
   },
   "connectedComputers": {

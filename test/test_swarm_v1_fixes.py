@@ -277,10 +277,9 @@ def test_a_restart_records_downtime_and_wakes_joined_members(
     events = _events()
     down = [e for e in events if e.get("kind") == "downtime"]
     assert down and down[0]["secs"] == pytest.approx(600, abs=1)
-    woken = {k for k, _ in rt._wake_pending.get(ROOT, [])} | {
-        k for k, v in rt._wake_pending.items() if v
-    }
-    assert woken  # every joined member gets one exempt wake
+    joined = {r["session"] for r in sb.slots_of(events).values()}
+    woken = {k for k, v in rt._wake_pending.items() if v}
+    assert joined and joined <= woken  # every joined member gets one exempt wake
 
 
 def test_a_corrupt_board_after_restart_closes_stamped_members(
@@ -354,11 +353,11 @@ def test_start_needs_the_deny_profiles_and_not_the_examples(profiles_dir: Path) 
 
 def test_the_daily_ceiling_refuses_past_its_figure(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(routes, "daily_ceiling", lambda: 1000.0)
-    monkeypatch.setattr(routes, "daily_spend", lambda root, now=None: 900.0)
+    monkeypatch.setattr(routes, "daily_spend", lambda *a, **k: 900.0)
     assert routes.ceiling_refusal_text(ROOT, 50.0, what="Start") == ""
     why = routes.ceiling_refusal_text(ROOT, 200.0, what="Start")
-    assert "daily ceiling is 1000" in why and "would pass it" in why
-    monkeypatch.setattr(routes, "daily_spend", lambda root, now=None: 1000.0)
+    assert "daily ceiling of 1000" in why and "would pass it" in why
+    monkeypatch.setattr(routes, "daily_spend", lambda *a, **k: 1000.0)
     assert routes.ceiling_refusal_text(ROOT, 0.0, what="this dispatch")
     monkeypatch.setattr(routes, "daily_ceiling", lambda: 0.0)
     assert routes.ceiling_refusal_text(ROOT, 1e9, what="Start") == ""
@@ -366,7 +365,7 @@ def test_the_daily_ceiling_refuses_past_its_figure(monkeypatch: pytest.MonkeyPat
 
 def test_a_dispatch_is_checked_only_from_a_swarm_root(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(routes, "daily_ceiling", lambda: 10.0)
-    monkeypatch.setattr(routes, "daily_spend", lambda root, now=None: 10.0)
+    monkeypatch.setattr(routes, "daily_spend", lambda *a, **k: 10.0)
     root = _Slot(ROOT, swarm_mode.SWARM_AGENT)
     root.agent_kind = "template"
     plain = _Slot("dashboard_plain", "kirocrew")

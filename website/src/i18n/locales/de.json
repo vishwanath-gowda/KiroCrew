@@ -8689,7 +8689,9 @@
       "servers": "Server",
       "purge": "Ordner löschen",
       "purge_note": "Beendete Läufe behalten ihre Ordner, auch nach dem Löschen dieses Chats.",
-      "purge_confirm": "Die Ordner von {{n}} beendeten Läufen löschen? Die Dateien lassen sich nicht wiederherstellen."
+      "purge_confirm": "Die Ordner von {{n}} beendeten Läufen löschen? Die Dateien lassen sich nicht wiederherstellen.",
+      "daily_reserved": "{{n}} für laufende Läufe reserviert",
+      "best_effort": "nach bestem Bemühen: ein laufender Zug kann darüber gehen"
     }
   },
   "hooks": {
