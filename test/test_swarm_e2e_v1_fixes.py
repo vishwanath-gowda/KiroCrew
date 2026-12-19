@@ -144,3 +144,22 @@ def test_a_raise_above_what_the_stop_needs_lifts_the_hold_and_the_run_continues(
         env["clock"][0] += 5
         _run(rt.tick_root(ROOT))
     assert sb.run_state(_events()) == sb.STATE_RUNNING
+
+
+# ── ruling 2: the facilitator starts with kirocrew-cron ──────────────────
+
+
+def test_a_new_swarm_chat_lists_the_cron_wake_tools() -> None:
+    """Every ``@server`` the facilitator's tools name is a server its spec defines, so
+    the session-start report has no unresolved control-plane ref (the 'started
+    without kirocrew-cron' notice), and kirocrew-cron serves the three wake verbs."""
+    from kiro_crew.agent_materialization import swarm_agents
+    from kiro_crew.dashboard.handlers.sessions_parts.tool_policy import _policy_answer
+
+    cfg = swarm_agents.facilitator_config()
+    named = {t[1:].split("/", 1)[0] for t in cfg["tools"] if t.startswith("@")}
+    assert named <= set(cfg["mcpServers"]), named - set(cfg["mcpServers"])
+    entry = cfg["mcpServers"]["kirocrew-cron"]
+    assert "mcp-cron" in entry["args"]
+    answer = _policy_answer(cfg["managedToolPolicy"], cfg, cfg["name"], None)
+    assert sorted(answer["include"]["kirocrew-cron"]) == ["cron_add", "cron_list", "cron_remove"]

@@ -107,6 +107,7 @@ def test_facilitator_spec_is_the_exact_allowlist() -> None:
     assert cfg["managedToolPolicy"]["honourToolRefs"] is True
     assert set(cfg["mcpServers"]) == {
         "kirocrew-core",
+        "kirocrew-cron",
         "kirocrew-swarm-board",
         "kirocrew-dashboard",
         "kirocrew-work",

@@ -258,10 +258,13 @@ def facilitator_config() -> dict[str, Any]:
                 {"mcpServers": {"kirocrew-core": managed_mcp._managed_opt_in_entry("mcp-core")}}
             ),
             BOARD_SERVER: _board_entry(),
+            # Named here like kirocrew-core: a custom agent on kiro-cli gets the
+            # control-plane servers only through its skill view, so a session that
+            # fell back to the authored spec started without cron (e2e v1). With refs
+            # honoured only the three wake verbs are served, and the gateway holds
+            # a Swarm mode chat's cron to wakes into its own chat.
+            "kirocrew-cron": managed_mcp._managed_opt_in_entry("mcp-cron"),
         },
-        # The control plane mounts kirocrew-cron on every session; with refs honoured
-        # only the three wake verbs above are served, and the gateway holds a Swarm
-        # mode chat's cron to wakes into its own chat.
         "managedToolPolicy": {"honourToolRefs": True},
     }
     skill_resources.map_prompt_skills(config, SKILL_KEY)
