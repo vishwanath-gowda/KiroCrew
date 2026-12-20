@@ -55,8 +55,11 @@ SETTLE_EVERY_SECS: Final[float] = 10.0
 #: early, an under-read lets the first turns pass the budget (e2e v2: Opus members
 #: billed about 0.075/s against a 0.03 prior and ended 62% over).
 SPEND_RATE_PRIOR: Final[float] = 0.1
-#: A model's rate before the gateway has seen enough of its turns: credits per second
-#: of turn, matched by substring of the model id, first match wins.
+#: A model's rate before any member turn of it has settled on this gateway: credits
+#: per second of turn, matched by substring of the model id, first match wins. Set
+#: high on purpose: an over-read stops a run a little early, an under-read passes the
+#: budget (smoke on 84dd73d: Opus members billed 0.075/s; the gateway-wide rate,
+#: which counts idle and orchestrator turns, read 0.031/s).
 MODEL_RATE_TABLE: Final[tuple[tuple[str, float], ...]] = (
     ("opus", 0.09),
     ("gpt-5", 0.07),
@@ -64,11 +67,16 @@ MODEL_RATE_TABLE: Final[tuple[tuple[str, float], ...]] = (
     ("sonnet", 0.05),
     ("haiku", 0.015),
 )
-#: Turn-seconds of a model's settled turns the gateway needs before it trusts their rate.
-MODEL_RATE_MIN_SECS: Final[float] = 120.0
-#: How long the gateway's per-model rates are reused before the usage log is read again.
-MODEL_RATE_CACHE_SECS: Final[float] = 600.0
-_MODEL_RATES: dict[str, tuple[float, float]] = {}
+#: A settled member turn shorter than this is a wake or an idle read, not work: it
+#: teaches no rate.
+RATE_MIN_TURN_SECS: Final[float] = 20.0
+#: The rate is learned from this many of the model's most recent settled member turns,
+#: the newest weighted most (linear weights 1..N).
+RATE_RECENT_TURNS: Final[int] = 8
+#: Settled Swarm member turns per model: ``{model: {(session, ts): (at, credits, secs)}}``.
+#: shortcut: in memory only, so a gateway restart falls back to the table until a
+#: member turn settles; persist it if restarts mid-goal turn out to matter.
+_MODEL_TURNS: dict[str, dict[tuple[str, str], tuple[float, float, float]]] = {}
 
 
 def _resolve_model(model: str) -> str:
@@ -83,56 +91,55 @@ def _resolve_model(model: str) -> str:
         return ""
 
 
-def _gateway_model_rate(model: str, now: float) -> float | None:
-    """Credits per turn-second of *model*'s settled turns over the last day on this
-    gateway (the usage log's rows), or ``None`` with too few. Blocking; cached."""
-    held = _MODEL_RATES.get(model)
-    if held is not None and now - held[0] < MODEL_RATE_CACHE_SECS:
-        return held[1] or None
-    rate = 0.0
-    try:
-        import json
+def _table_rate(model: str) -> float:
+    """The conservative default for *model*: :data:`MODEL_RATE_TABLE`, else
+    :data:`SPEND_RATE_PRIOR`."""
+    low = model.lower()
+    for needle, rate in MODEL_RATE_TABLE:
+        if needle in low:
+            return rate
+    return SPEND_RATE_PRIOR
 
-        from kiro_crew.dashboard.handlers.usage import _shards_in_window
 
-        credits = secs = 0.0
-        for shard in _shards_in_window(1.0):
-            with open(shard, encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    if model not in line:
-                        continue
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    if row.get("model") != model:
-                        continue
-                    c, d = row.get("credits"), row.get("duration_ms")
-                    if isinstance(c, (int, float)) and isinstance(d, (int, float)) and d > 0:
-                        credits += float(c)
-                        secs += float(d) / 1000.0
-        if secs >= MODEL_RATE_MIN_SECS and credits > 0:
-            rate = credits / secs
-    except Exception:
-        logger.debug("swarm: model rate for %s not read", model, exc_info=True)
-    _MODEL_RATES[model] = (now, rate)
-    return rate or None
+def record_member_turn(
+    model: str, session: str, ts: str, at: float, credits: float, secs: float
+) -> None:
+    """Teach *model*'s rate one settled Swarm member turn (idempotent per turn).
+
+    Only member turns reach here (never the orchestrator's); a turn shorter than
+    :data:`RATE_MIN_TURN_SECS` or with no credits is ignored.
+    """
+    if not model or secs < RATE_MIN_TURN_SECS or credits <= 0:
+        return
+    turns = _MODEL_TURNS.setdefault(model, {})
+    turns[(session, ts)] = (at, credits, secs)
+    if len(turns) > 4 * RATE_RECENT_TURNS:
+        for old in sorted(turns, key=lambda k: turns[k][0])[: len(turns) - 4 * RATE_RECENT_TURNS]:
+            turns.pop(old, None)
+
+
+def model_rate(model: str) -> float:
+    """Credits a second one running member turn on *model* is estimated to bill.
+
+    Learned from the model's :data:`RATE_RECENT_TURNS` most recent settled Swarm member
+    turns (credits over turn wall time, newest weighted most); before any, the
+    conservative per-model default (:func:`_table_rate`). The live estimate, the start
+    floor and the raise figure all read it. Never blocks (*model* already resolved).
+    """
+    recent = sorted((_MODEL_TURNS.get(model) or {}).values())[-RATE_RECENT_TURNS:]
+    if not recent:
+        return _table_rate(model)
+    credits = sum((i + 1) * c for i, (_, c, _s) in enumerate(recent))
+    secs = sum((i + 1) * d for i, (_, _c, d) in enumerate(recent))
+    return credits / secs if secs > 0 else _table_rate(model)
 
 
 def model_rate_prior(model: str, now: float) -> float:
-    """The live-estimate rate for a run on *model* before its own turns settle: the
-    gateway's measured rate for that model, else :data:`MODEL_RATE_TABLE`, else the
-    conservative :data:`SPEND_RATE_PRIOR`. Blocking (reads the usage log, cached)."""
-    resolved = _resolve_model(model)
-    if resolved:
-        measured = _gateway_model_rate(resolved, now)
-        if measured is not None:
-            return measured
-        low = resolved.lower()
-        for needle, rate in MODEL_RATE_TABLE:
-            if needle in low:
-                return rate
-    return SPEND_RATE_PRIOR
+    """:func:`model_rate` for a brief's *model* (``""`` or ``auto``: the gateway
+    default). Blocking (resolving the default reads the config). *now* is unused and
+    kept for the callers' signature."""
+    del now
+    return model_rate(_resolve_model(model))
 
 
 WAKE_MIN_GAP_SECS: Final[float] = 60.0
@@ -317,15 +324,9 @@ class _Budget:
         #: last ended turn left behind (a new turn's first sample may still read it).
         self.turn_start: dict[str, float] = {}
         self.ended_stats: dict[str, int] = {}
-        #: Seconds of ended member turns, and the credits they settled: the run's own
-        #: measured spend rate, which estimates a turn whose backend bills only at its end.
-        self.member_turn_secs = 0.0
-        self.member_settled = 0.0
-        #: The run model's prior (``model_rate_prior``), set when the ledger opens.
-        self.rate_prior = SPEND_RATE_PRIOR
-        #: Turn-seconds of this run's settled member turns, from the usage log's
-        #: ``duration_ms``: what :meth:`spend_rate` divides by once turns settle.
-        self.settled_turn_secs = 0.0
+        #: The run's resolved model id (set when the ledger opens): whose settled
+        #: member turns :meth:`spend_rate` learns from.
+        self.model = ""
         #: The settled figure the last live ``spend`` event carried.
         self.last_spend_event = 0.0
 
@@ -333,18 +334,10 @@ class _Budget:
         return sb.Reserve(margin=self.margin, rate=self.rate, turn_grace=CANCEL_GRACE_SECS).value
 
     def spend_rate(self) -> float:
-        """Credits per second one running member turn is estimated to bill.
-
-        This run's own settled member turns (credits per turn-second the usage log
-        recorded) once there are some, never below the model's prior while fewer than
-        two minutes of turns have settled; before that the run model's prior
-        (:func:`model_rate_prior`). An estimate, not a bound (the budget is best-effort).
-        """
-        secs = self.settled_turn_secs or self.member_turn_secs
-        if secs >= 1.0 and self.member_settled > 0:
-            own = self.member_settled / secs
-            return own if secs >= MODEL_RATE_MIN_SECS else max(own, self.rate_prior)
-        return self.rate_prior
+        """Credits per second one running member turn is estimated to bill: the run
+        model's :func:`model_rate`, the same figure the start floor used. An estimate,
+        not a bound (the budget is best-effort)."""
+        return model_rate(self.model)
 
     def observe(
         self,
@@ -387,9 +380,7 @@ class _Budget:
         stats_id: int | None = None,
         member: bool = False,
     ) -> None:
-        start = self.turn_start.pop(key, None)
-        if member and start is not None and now is not None:
-            self.member_turn_secs += max(0.0, now - start)
+        self.turn_start.pop(key, None)
         if stats_id is not None:
             self.ended_stats[key] = stats_id
         self.in_flight.pop(key, None)
@@ -651,9 +642,7 @@ class SwarmRuntime:
         if root not in self.budgets:
             self.budgets[root] = _Budget(sb.brief_of(events) or {})
             model = str((sb.brief_of(events) or {}).get("model") or "")
-            self.budgets[root].rate_prior = await asyncio.to_thread(
-                model_rate_prior, model, self.clock()
-            )
+            self.budgets[root].model = await asyncio.to_thread(_resolve_model, model)
             await self._settle(root, events, force=True)
             await self._write_manifest(root)
         deadline = sb.deadline_of(events)
@@ -1981,7 +1970,7 @@ class SwarmRuntime:
             *[r["session"] for r in sb.slots_of(events).values() if r["session"]],
         ]
 
-        member_secs = [0.0]
+        run_model = ledger.model
 
         def _sum() -> dict[str, float]:
             from kiro_crew.dashboard.handlers.usage_spend import slot_turn_usage
@@ -2003,8 +1992,19 @@ class SwarmRuntime:
                     if t >= started_at and isinstance(row.get("credits"), (int, float)):
                         total += float(row["credits"])
                         d = row.get("duration_ms")
-                        if key != sb.chat_of(root) and isinstance(d, (int, float)) and d > 0:
-                            member_secs[0] += float(d) / 1000.0
+                        if key != sb.chat_of(root) and isinstance(d, (int, float)):
+                            # A member turn teaches the run model's rate; the
+                            # orchestrator's never does. shortcut: a mixed
+                            # member_models roster is learned under the run's
+                            # model; key by row model if rosters become common.
+                            record_member_turn(
+                                run_model,
+                                key,
+                                str(ts),
+                                t,
+                                float(row["credits"]),
+                                float(d) / 1000.0,
+                            )
                 out[key] = total
             return out
 
@@ -2016,8 +2016,6 @@ class SwarmRuntime:
         changed = by != ledger.settled_by
         ledger.settled_by = by
         ledger.settled = sum(by.values())
-        ledger.member_settled = sum(v for k, v in by.items() if k != sb.chat_of(root))
-        ledger.settled_turn_secs = member_secs[0]
         if changed:
             swarm_mode.invalidate_daily(root)
             if until is None and round(ledger.settled, 4) != ledger.last_spend_event:
@@ -2515,6 +2513,7 @@ def get(state: Any = None) -> SwarmRuntime | None:
 def reset_for_tests() -> None:
     global _RUNTIME
     _RUNTIME = None
+    _MODEL_TURNS.clear()
 
 
 #: Tool ids that write a file and take a ``path`` (kiro-cli and KAS spellings). A

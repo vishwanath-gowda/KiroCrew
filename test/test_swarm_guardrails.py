@@ -123,6 +123,7 @@ class _Runtime(srt.SwarmRuntime):
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(sb, "swarms_root", lambda home=None: tmp_path / "swarms")
+    monkeypatch.setattr(srt, "_MODEL_TURNS", {})  # learned rates stay in this test
     swarm_hold.set_home(tmp_path)
     monkeypatch.setattr(srt.swarm_mode, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(srt.swarm_mode, "preview_state", lambda cfg=None: True)

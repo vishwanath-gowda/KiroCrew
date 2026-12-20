@@ -44,15 +44,83 @@ def test_an_ended_run_shows_finishing_until_its_spend_settles(
 # ── ruling 2: the live estimate uses the run model's rate ────────────────
 
 
-def test_the_prior_comes_from_the_model_table_then_the_default(
+def test_the_rate_is_the_model_default_until_its_member_turns_settle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(srt, "_gateway_model_rate", lambda model, now: None)
-    assert srt.model_rate_prior("claude-opus-4.5", 0.0) == pytest.approx(0.09)
+    monkeypatch.setattr(srt, "_MODEL_TURNS", {})
+    assert srt.model_rate("claude-opus-4.5") >= 0.08
     assert srt.model_rate_prior("claude-haiku-4.5", 0.0) == pytest.approx(0.015)
-    assert srt.model_rate_prior("some-new-model", 0.0) == srt.SPEND_RATE_PRIOR
-    monkeypatch.setattr(srt, "_gateway_model_rate", lambda model, now: 0.123)
-    assert srt.model_rate_prior("claude-opus-4.5", 0.0) == pytest.approx(0.123)
+    assert srt.model_rate("some-new-model") == srt.SPEND_RATE_PRIOR
+    # Short (wake or idle) turns and turns with no credits teach nothing.
+    srt.record_member_turn("claude-opus-4.5", "m1", "t0", 1.0, 0.2, 5.0)
+    srt.record_member_turn("claude-opus-4.5", "m1", "t1", 2.0, 0.0, 60.0)
+    assert srt.model_rate("claude-opus-4.5") == pytest.approx(0.09)
+    # Settled member turns: the smoke's 5.4 credits over 72 s.
+    srt.record_member_turn("claude-opus-4.5", "m1", "t2", 3.0, 5.44, 72.0)
+    srt.record_member_turn("claude-opus-4.5", "m2", "t3", 4.0, 5.27, 72.0)
+    srt.record_member_turn("claude-opus-4.5", "m2", "t3", 4.0, 5.27, 72.0)  # same turn again
+    assert srt.model_rate("claude-opus-4.5") == pytest.approx(
+        (5.44 + 2 * 5.27) / (3 * 72.0), rel=1e-6
+    )
+    # The newest turns weigh most, and only the last RATE_RECENT_TURNS count.
+    for i in range(srt.RATE_RECENT_TURNS):
+        srt.record_member_turn("claude-opus-4.5", "m3", f"u{i}", 10.0 + i, 7.2, 72.0)
+    assert srt.model_rate("claude-opus-4.5") == pytest.approx(0.1)
+    # The start floor reads the same rate.
+    brief = sb.parse_brief(
+        {"objective": "o", "done_when": "d", "members_at_start": 2, "model": "claude-opus-4.5"}
+    )
+    floor = srt.smallest_budget(brief, 1.0, srt.model_rate_prior(brief.model, 0.0))
+    assert floor == srt.smallest_budget(brief, 1.0, 0.1)
+
+
+def test_the_smokes_two_opus_members_cross_the_budget_before_their_turns_settle(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    # Swarm-host smoke on 84dd73d: two Opus members, each turn about 5.4 credits over
+    # about 72 s (0.075/s), budget 10, orchestrator 1.43 settled. At the gateway-wide
+    # 0.0313/s the drain line peaked at 9.75 and the stop fired only on settle (12.14).
+    rows = _usage(monkeypatch)
+    _start(env, members_at_start=2, budget_credits=10, model="claude-opus-4.5")
+    rt = env["rt"]
+    rows[ROOT] = [(env["clock"][0] + 1, 1.43)]
+    _run(_settle_dispatch(rt))
+    env["clock"][0] += srt.SETTLE_EVERY_SECS + 1
+    _run(rt.tick_root(ROOT))
+    assert rt.budgets[ROOT].settled == pytest.approx(1.43)
+    keys = _members(env)
+    began = env["clock"][0]
+    for k in keys:
+        env["state"].slots[k].running = True
+        _run(rt._turn_started(ROOT, k))
+    fired = None
+    while env["clock"][0] - began < 72:
+        env["clock"][0] += 5
+        _run(rt.tick_root(ROOT))
+        if sb.run_state(_events()) == sb.STATE_BUDGET:
+            fired = env["clock"][0] - began
+            break
+    # The estimate, not the settle, crossed the budget: no member credit had landed.
+    assert fired is not None and fired < 72, "the stop waited for the turns to settle"
+    assert rt.budgets[ROOT].settled == pytest.approx(1.43)
+    # The turns end and bill the smoke's figures; the overshoot is under one turn.
+    for k, c in zip(keys, (5.44, 5.27)):
+        env["state"].slots[k].running = False
+        rows[k] = [(env["clock"][0], c * fired / 72, float(fired))]
+    env["clock"][0] += srt.SETTLE_EVERY_SECS + 1
+    _run(rt.tick_root(ROOT))
+    assert rt.budgets[ROOT].settled < 10 + 5.4
+    # Those settled member turns now set the run model's rate (and the floor's).
+    assert rt.budgets[ROOT].spend_rate() == pytest.approx(0.0743, rel=0.05)
+    # The old gateway-wide rate would not have crossed: same line at 0.0313/s.
+    line = sb.stop_line(
+        settled=1.43,
+        in_flight=(0.0313 * 72, 0.0313 * 72),
+        reserve=rt.budgets[ROOT].reserve(),
+        running=2,
+        allowance_unspent=1.0,
+    )
+    assert line < 10
 
 
 def test_opus_like_turns_stop_before_the_budget_is_passed_by_more_than_one_turn(
@@ -60,13 +128,12 @@ def test_opus_like_turns_stop_before_the_budget_is_passed_by_more_than_one_turn(
 ) -> None:
     # e2e v2 (Opus N1): at the old 0.03 prior three Opus members ran 16 credits to 27.
     rate = 0.09  # what an Opus-like member turn really bills, credits a second
-    monkeypatch.setattr(srt, "_gateway_model_rate", lambda model, now: None)
     rows = _usage(monkeypatch)
     _start(env, members_at_start=3, budget_credits=16, model="claude-opus-4.5")
     rt = env["rt"]
     _run(_settle_dispatch(rt))
     keys = _members(env)
-    assert rt.budgets[ROOT].rate_prior == pytest.approx(rate)
+    assert rt.budgets[ROOT].spend_rate() == pytest.approx(rate)
     began = env["clock"][0]
     for k in keys:
         env["state"].slots[k].running = True
@@ -81,7 +148,7 @@ def test_opus_like_turns_stop_before_the_budget_is_passed_by_more_than_one_turn(
     turn = rate * (env["clock"][0] - began + srt.CANCEL_GRACE_SECS)
     for k in keys:
         env["state"].slots[k].running = False
-        rows[k] = [(env["clock"][0], turn)]
+        rows[k] = [(env["clock"][0], turn, env["clock"][0] - began)]
     env["clock"][0] += srt.SETTLE_EVERY_SECS + 1
     _run(rt.tick_root(ROOT))
     assert rt.budgets[ROOT].settled <= 16 + turn

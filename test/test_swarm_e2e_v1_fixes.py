@@ -17,17 +17,25 @@ from kiro_crew import swarm_board as sb
 from kiro_crew.dashboard import swarm_runtime as srt
 
 
-def _usage(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[float, float]]]:
-    """Fake usage log: ``rows[key] = [(epoch, credits), ...]`` (one row per ended turn)."""
+def _usage(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[float, ...]]]:
+    """Fake usage log: ``rows[key] = [(epoch, credits[, turn secs]), ...]`` (one row per
+    ended turn; the turn seconds become the row's ``duration_ms``)."""
     from kiro_crew.dashboard.handlers import usage_spend
 
-    rows: dict[str, list[tuple[float, float]]] = {}
+    srt._MODEL_TURNS.clear()
+    rows: dict[str, list[tuple[float, ...]]] = {}
 
     def slot_turn_usage(key: str, days: float = 1.0, **k: Any) -> list[dict[str, Any]]:
-        return [
-            {"ts": datetime.fromtimestamp(t, timezone.utc).isoformat(), "credits": c}
-            for t, c in rows.get(key, [])
-        ]
+        out: list[dict[str, Any]] = []
+        for row in rows.get(key, []):
+            item: dict[str, Any] = {
+                "ts": datetime.fromtimestamp(row[0], timezone.utc).isoformat(),
+                "credits": row[1],
+            }
+            if len(row) > 2:
+                item["duration_ms"] = row[2] * 1000.0
+            out.append(item)
+        return out
 
     monkeypatch.setattr(usage_spend, "slot_turn_usage", slot_turn_usage)
     return rows
@@ -81,7 +89,7 @@ def test_the_run_measures_its_own_rate_from_ended_turns(
     env["clock"][0] += 150
     _run(rt.tick_root(ROOT))
     env["state"].slots[k1].running = False
-    rows[k1] = [(env["clock"][0], 11.25)]  # 11.25 credits over 150 s
+    rows[k1] = [(env["clock"][0], 11.25, 150.0)]  # 11.25 credits over 150 s
     _run(rt.tick_root(ROOT))
     env["clock"][0] += srt.SETTLE_EVERY_SECS + 1
     _run(rt.tick_root(ROOT))
