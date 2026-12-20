@@ -625,6 +625,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/slots/{slot}/swarm/pause"),
         ("POST", "/api/chat/slots/{slot}/swarm/post"),
         ("POST", "/api/chat/slots/{slot}/swarm/purge"),
+        ("POST", "/api/chat/slots/{slot}/swarm/answer"),
         ("POST", "/api/chat/slots/{slot}/swarm/recruit"),
         ("POST", "/api/chat/slots/{slot}/swarm/resume"),
         ("POST", "/api/chat/slots/{slot}/swarm/start"),

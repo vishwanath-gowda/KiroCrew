@@ -48,7 +48,7 @@ const TAB_LABEL_KEY = {
   files: 'components.swarmMode.tab_files',
   runs: 'components.swarmMode.tab_runs',
 } as const satisfies Record<Tab, string>
-type Action = 'start' | 'stop' | 'pause' | 'resume' | 'budget' | 'recruit' | 'post' | 'purge'
+type Action = 'start' | 'stop' | 'pause' | 'resume' | 'budget' | 'recruit' | 'post' | 'purge' | 'answer'
 
 function fmtSecs(s: number | null | undefined): string {
   if (s === null || s === undefined) return '-'
@@ -151,7 +151,7 @@ function ProposalCard({ p, testId }: { p: SwarmProposal; testId: string }) {
       </div>
       <div>{p.text}</div>
       <div className="text-[11px] text-muted">
-        {i18nT('components.swarmMode.cites')}: {Object.entries(p.cites).map(([f, v]) => `${f} v${v}`).join(', ')}
+        {i18nT('components.swarmMode.cites')}: {Object.entries(p.cites).map(([f, v]) => `${f} v${v}${(p.follows?.[f] ?? v) > v ? ` \u2192 v${p.follows![f]}` : ''}`).join(', ')}
         {' | '}{i18nT('components.swarmMode.endorsed')}: {p.endorsed_by.join(', ') || '-'} ({p.endorsed_by.length}/{p.live_voters.length})
         {p.open_challenges.length > 0 && <> | {i18nT('components.swarmMode.challenged')}: {p.open_challenges.map(c => c.by).join(', ')}</>}
       </div>
@@ -221,7 +221,7 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld, onOpen, confirm }:
             {!!b.spend?.over && <><dt className="text-warn-text">{i18nT('components.swarmMode.over')}</dt><dd className="text-warn-text">{n(b.spend.over)}</dd></>}
             {b.daily && b.daily.ceiling > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.spent_today')}</dt><dd data-testid="swarm-daily">{n(b.daily.spent)} / {n(b.daily.ceiling)}{b.daily.reserved ? ` (${i18nT('components.swarmMode.daily_reserved', { n: n(b.daily.reserved) })})` : ''} <span className="text-[11px] text-muted">{i18nT('components.swarmMode.best_effort')}</span></dd></>}
             {!!b.downtime_secs && <><dt className="text-muted">{i18nT('components.swarmMode.downtime')}</dt><dd data-testid="swarm-downtime">{fmtSecs(Math.round(b.downtime_secs))}</dd></>}
-            {(b.servers?.length ?? 0) > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.servers')}</dt><dd className="font-mono text-[11px] break-words" data-testid="swarm-servers">{b.servers!.join(', ')}</dd></>}
+            {(b.servers?.length ?? 0) > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.servers')}</dt><dd className="font-mono text-[11px] break-words" data-testid="swarm-servers">{b.servers_scope ? `${b.servers_scope}: ` : ''}{b.servers!.join(', ')}</dd></>}
             {live && b.host_memory && <><dt className="text-muted">{i18nT('components.swarmMode.host_memory')}</dt><dd data-testid="swarm-host-memory">{i18nT('components.swarmMode.host_memory_detail', { free: b.host_memory.free_gb, floor: b.host_memory.floor_gb, cost: b.host_memory.cost_gb, held: b.host_memory.held_runs })}</dd></>}
             {b.operator_notes && <><dt className="text-muted">{i18nT('components.swarmMode.operator_notes')}</dt><dd className="font-mono text-[11px] break-all" data-testid="swarm-operator-notes">{b.operator_notes}</dd></>}
             {live && b.memory_hold && <><dt className="text-warn-text">{i18nT('components.swarmMode.memory_wait')}</dt><dd className="text-warn-text" data-testid="swarm-memory-hold">{i18nT('components.swarmMode.memory_wait_detail', { free: b.memory_hold.free_gb, floor: b.memory_hold.floor_gb })}</dd></>}
@@ -250,6 +250,7 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld, onOpen, confirm }:
             )}
           </div>
         )}
+        <RequestsBlock b={b} act={act} />
         {accepted && (
           <div className="mt-2 text-[12px]">
             <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted mb-1">{i18nT('components.swarmMode.accepted_proposal')}</h3>
@@ -552,6 +553,33 @@ function RunsTab({ b, onView, act, confirm }: { b: SwarmBoard; onView: (run: num
           )}
         </li>
       ))}</ul>
+    </div>
+  )
+}
+
+/** What the goal waits on from a person (swarm_request), and where posters may post. */
+function RequestsBlock({ b, act }: { b: SwarmBoard; act: ReturnType<typeof useAct> }) {
+  const [answers, setAnswers] = useState<Record<string, string>>({})
+  const open = b.requests ?? []
+  return (
+    <div className="mt-2 text-[12px]" data-testid="swarm-requests">
+      {open.length > 0 && <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted mb-1">{i18nT('components.swarmMode.requests')}</h3>}
+      {open.map(r => (
+        <div key={r.id} className="mb-1" data-testid={`swarm-request-${r.id}`}>
+          <div>{i18nT('components.swarmMode.request_item', { id: r.id, what: r.what, owner: r.owner, due: r.due || '-' })}</div>
+          <div className="text-muted">{i18nT('components.swarmMode.request_unblocks', { unblocks: r.unblocks })}</div>
+          <form className="mt-0.5 flex gap-1" onSubmit={e => { e.preventDefault(); const text = (answers[r.id] ?? '').trim(); if (text) act.mutate({ action: 'answer', body: { id: r.id, answer: text } }) }}>
+            <input className="flex-1 rounded border border-border bg-bg px-1 text-[12px]" value={answers[r.id] ?? ''} onChange={e => setAnswers({ ...answers, [r.id]: e.target.value })} placeholder={i18nT('components.swarmMode.request_answer_placeholder')} aria-label={i18nT('components.swarmMode.request_answer_placeholder')} data-testid={`swarm-request-answer-${r.id}`} />
+            <button type="submit" className="rounded border border-border px-2 text-[12px] cursor-pointer hover:bg-bg-hover" data-testid={`swarm-request-send-${r.id}`}>{i18nT('components.swarmMode.request_answer')}</button>
+          </form>
+        </div>
+      ))}
+      {b.destinations && (
+        <p className="text-muted" data-testid="swarm-destinations">
+          {i18nT('components.swarmMode.destinations')}: {b.destinations.length ? b.destinations.map(d => `slack:${d}`).join(', ') : i18nT('components.swarmMode.destinations_none')}
+          {b.poster_dry_run ? ` (${i18nT('components.swarmMode.poster_dry_run')})` : ''}
+        </p>
+      )}
     </div>
   )
 }

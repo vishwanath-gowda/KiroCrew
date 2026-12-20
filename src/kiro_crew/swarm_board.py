@@ -869,6 +869,7 @@ def manifest(root_key: str, events: list[dict[str, Any]]) -> dict[str, Any]:
             if e.get("kind") == "downtime"
         ],
         "servers": start.get("servers"),
+        "servers_scope": start.get("servers_scope") or "",
         "ended_at": (end or {}).get("at"),
         "outcome": view.get("outcome") or {},
         "spend": {
@@ -1068,8 +1069,16 @@ def finding_versions(events: Iterable[dict[str, Any]]) -> dict[str, int]:
 def evaluate_proposals(events: list[dict[str, Any]], now: float) -> dict[str, dict[str, Any]]:
     """The completion rule (5.5) for every proposal: ``{proposal id: row}``.
 
-    Status is one of ``open``, ``challenged``, ``stale``, ``accepted`` (passes the
-    rule), ``refuted`` or ``unverified`` (research mode), ``no_voters``.
+    Status is one of ``open``, ``challenged``, ``accepted`` (passes the rule),
+    ``withdrawn`` (by its proposer), ``refuted`` or ``unverified`` (research mode),
+    ``no_voters``.
+
+    A proposal follows each finding it cites to the finding's newest version
+    (``follows``) instead of going stale (e2e v4, Opus N13). Each endorsement and
+    challenge is stamped with the cited findings' versions when it was posted. An
+    endorsement counts unless an open challenge was posted against a newer version
+    than the one it endorsed; only an open challenge posted on the latest versions
+    blocks (an older one has lapsed: ``lapsed_challenges``).
     """
     brief = brief_of(events) or {}
     quiet = int(brief.get("quiet_secs", DEFAULT_QUIET_SECS))
@@ -1079,10 +1088,19 @@ def evaluate_proposals(events: list[dict[str, Any]], now: float) -> dict[str, di
     # end of the run keeps its vote, so the record shows the outcome it reached.
     failed = {sid for sid, r in slots.items() if r["state"] == SLOT_FAILED}
     out: dict[str, dict[str, Any]] = {}
+    running: dict[str, int] = {}
+
+    def seen(row: dict[str, Any]) -> dict[str, int]:
+        return {fid: max(int(ver), running.get(fid, 0)) for fid, ver in row["cites"].items()}
+
     for ev in events:
         kind = ev.get("kind")
         pid = ev.get("proposal")
-        if kind == "propose" and isinstance(pid, str):
+        if kind == "finding":
+            fid, ver = ev.get("finding"), ev.get("version")
+            if isinstance(fid, str) and isinstance(ver, int):
+                running[fid] = max(running.get(fid, 0), ver)
+        elif kind == "propose" and isinstance(pid, str):
             out[pid] = {
                 "proposal": pid,
                 "by": ev.get("who"),
@@ -1092,14 +1110,19 @@ def evaluate_proposals(events: list[dict[str, Any]], now: float) -> dict[str, di
                 "at": ev.get("at"),
                 "voters": list(ev.get("voters") or []),
                 "endorsed_by": [],
+                "endorsed_at": {},
                 "challenges": {},
+                "challenged_at": {},
+                "withdrawn": False,
                 "verdict": "",
             }
         elif kind == "endorse" and pid in out:
             who = ev.get("who")
             row = out[pid]
-            if who != row["by"] and who not in row["endorsed_by"]:
-                row["endorsed_by"].append(who)
+            if who != row["by"]:
+                if who not in row["endorsed_by"]:
+                    row["endorsed_by"].append(who)
+                row["endorsed_at"][who] = seen(row)
             # Endorsing a proposal that answers an earlier one lapses that one's
             # challenge by the same member (5.5).
             ans = row.get("answers")
@@ -1107,7 +1130,10 @@ def evaluate_proposals(events: list[dict[str, Any]], now: float) -> dict[str, di
                 out[ans]["challenges"].pop(who, None)
         elif kind == "challenge" and pid in out:
             out[pid]["challenges"][ev.get("who")] = ev.get("text", "")
+            out[pid]["challenged_at"][ev.get("who")] = seen(out[pid])
         elif kind == "withdraw" and pid in out:
+            if ev.get("who") == out[pid]["by"] and ev.get("who") not in out[pid]["challenges"]:
+                out[pid]["withdrawn"] = True  # the proposer takes its proposal back
             out[pid]["challenges"].pop(ev.get("who"), None)
         elif kind in ("check_result", "unverified") and pid in out:
             res = ev.get("result")
@@ -1117,15 +1143,22 @@ def evaluate_proposals(events: list[dict[str, Any]], now: float) -> dict[str, di
     for row in out.values():
         voters = [v for v in row["voters"] if v not in failed]
         row["live_voters"] = voters
-        endorsers = [e for e in row["endorsed_by"] if e in voters]
-        open_challenges = {k: v for k, v in row["challenges"].items() if k not in failed}
-        row["open_challenges"] = [{"by": k, "reason": v} for k, v in open_challenges.items()]
-        stale = [
-            f"{fid} v{ver} (now v{newest.get(fid, ver)})"
-            for fid, ver in row["cites"].items()
-            if newest.get(fid, 0) > ver
+        latest = {fid: max(int(ver), newest.get(fid, 0)) for fid, ver in row["cites"].items()}
+        row["follows"] = latest
+        open_at = {k: row["challenged_at"].get(k, {}) for k in row["challenges"] if k not in failed}
+        blocking = {k: row["challenges"][k] for k, at in open_at.items() if at == latest}
+        row["open_challenges"] = [{"by": k, "reason": v} for k, v in blocking.items()]
+        row["lapsed_challenges"] = [
+            {"by": k, "reason": row["challenges"][k]} for k in open_at if k not in blocking
         ]
-        row["stale_cites"] = stale
+
+        def voided(who: str) -> bool:
+            mine = row["endorsed_at"].get(who, {})
+            return any(at.get(fid, 0) > mine.get(fid, 0) for at in open_at.values() for fid in at)
+
+        endorsers = [e for e in row["endorsed_by"] if e in voters and not voided(e)]
+        row["counted_endorsers"] = endorsers
+        row["stale_cites"] = []  # kept for older readers: a proposal no longer goes stale
         need_quiet = max(1, math.ceil(len(voters) / 3))
         row["need_majority"] = len(voters) // 2 + 1
         row["need_quiet"] = need_quiet
@@ -1137,11 +1170,11 @@ def evaluate_proposals(events: list[dict[str, Any]], now: float) -> dict[str, di
             row["status"] = "unverified"
         elif row["verdict"] == "verified":
             row["status"] = "accepted"
-        elif stale:
-            row["status"] = "stale"
+        elif row["withdrawn"]:
+            row["status"] = "withdrawn"
         elif not voters:
             row["status"] = "no_voters"
-        elif open_challenges:
+        elif blocking:
             row["status"] = "challenged"
         elif len(endorsers) * 2 > len(voters):
             row["status"] = "accepted"
@@ -1574,6 +1607,12 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
         p["open_challenges"] = [
             {**c, "by": _display(names, c.get("by"))} for c in p.get("open_challenges") or []
         ]
+        p["lapsed_challenges"] = [
+            {**c, "by": _display(names, c.get("by"))} for c in p.get("lapsed_challenges") or []
+        ]
+        p["counted_endorsers"] = [_display(names, w) for w in p.get("counted_endorsers") or []]
+        for key in ("endorsed_at", "challenged_at"):
+            p.pop(key, None)  # bookkeeping, not for the view
     return {
         "exists": True,
         "state": display_state(events, now) if state in TERMINAL_STATES else state,
@@ -1585,6 +1624,7 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
         "deadline": deadline,
         "downtime_secs": downtime_of(events),
         "servers": start.get("servers"),
+        "servers_scope": start.get("servers_scope") or "",
         "seconds_left": (
             max(0, int(deadline - now))
             if isinstance(deadline, (int, float)) and state in LIVE_STATES
@@ -2283,8 +2323,12 @@ def post(
                 raise SwarmError("unknown_proposal", f"no proposal {body['proposal']}")
             if kind == "endorse" and prow["by"] == slot:
                 raise SwarmError("own_proposal", "a member cannot endorse its own proposal")
-            if kind == "withdraw" and slot not in prow["challenges"]:
-                raise SwarmError("no_challenge", "you have no open challenge on that proposal")
+            if kind == "withdraw" and slot not in prow["challenges"] and prow["by"] != slot:
+                raise SwarmError(
+                    "no_challenge",
+                    "you have no open challenge on that proposal (a proposer may withdraw "
+                    "its own proposal)",
+                )
         return extra
 
     written, events = append(root_key, body, home=home, now=t, check=check)
@@ -2468,7 +2512,13 @@ def member_prompt(
         "- kind=endorse, kind=challenge (with a reason) or kind=withdraw (your challenge) "
         "answers a proposal. It is accepted when more than half of its voters endorse and no "
         "challenge is open, or after the quiet period with a third of them endorsing and no "
-        "open challenge. A newer version of a cited finding makes it stale.",
+        "open challenge. A proposal follows each finding it cites to its newest version; an "
+        "endorsement stays counted unless someone challenges a newer version than the one you "
+        "endorsed, and only a challenge on the latest version blocks. kind=withdraw on your own "
+        "proposal takes it back.",
+        "- Work the brief says must happen exactly once (a submit, a write outside your "
+        "folder, a probe): post a claim in a thread first, and leave it to the member whose "
+        "claim came first.",
         "- Act on the run's current state only: swarm_read's run_state line (running, "
         "verifying, held at its budget, or ended). An older budget_reached in changes or in "
         "the threads is history once the budget is raised: keep working while run_state is "
@@ -2526,7 +2576,7 @@ def checker_prompt(
             )
     cited = "\n".join(
         f"- {fid} v{ver}: {versions.get((fid, ver), '(missing)')}"
-        for fid, ver in (row.get("cites") or {}).items()
+        for fid, ver in (row.get("follows") or row.get("cites") or {}).items()
     )
     brief = brief_of(events) or {}
     return "\n".join(

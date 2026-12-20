@@ -572,6 +572,7 @@ def _register_mcp_routes(app: web.Application) -> None:
         "recruit",
         "post",
         "purge",
+        "answer",
     ):
         app.router.add_post(
             f"/api/chat/slots/{{slot}}/swarm/{_swarm_action}",

@@ -543,6 +543,32 @@ def _swarm_orchestrator_cleanup(state: Any, slot: Any, event: Any) -> bool:
         return False
 
 
+def _swarm_post_refusal(slot: Any, event: Any) -> str:
+    """Swarm mode's refusal of a post or a destinations.md write, ``""`` when none
+    (``swarm_runtime.post_gate_refusal``). Fails CLOSED for a Swarm mode session."""
+    try:
+        from kiro_crew.agent_sdk import mcp_call_arguments
+        from kiro_crew.dashboard import swarm_runtime
+        from kiro_crew.platform.tool_paths import target_paths
+
+        server = str(getattr(event, "mcp_server_name", "") or "")
+        tool = str(getattr(event, "tool_name", "") or "")
+        args = mcp_call_arguments(event, server, tool) if server else {}
+        raw = getattr(event, "raw_tool_params", None)
+        paths = list(target_paths(raw)) if isinstance(raw, dict) else []
+        return swarm_runtime.post_gate_refusal(slot, server, tool, args or {}, paths)
+    except Exception:  # noqa: BLE001 - an unreadable call from a swarm session is refused
+        logger.debug("swarm post gate check failed", exc_info=True)
+        try:
+            from kiro_crew.dashboard import swarm_runtime
+
+            if swarm_runtime._is_swarm_session(slot):
+                return "Swarm mode could not read this call's target, so it is refused"
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
+
 def _approve_for_me_allows(state: Any, session_key: str, event: Any) -> bool:
     """Whether KAS's approve-for-me verdict may approve *event* after Crew's checks.
 
@@ -876,6 +902,12 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         else ""
     )
     turn._child_lf_warning = _child_lf_warning
+    # Swarm mode's posting scope (e2e v4): refuses only, and only for a Swarm mode
+    # session; every other slot answers "" at once and takes the gate unchanged.
+    _swarm_post = _swarm_post_refusal(slot, event)
+    if _swarm_post:
+        await _refuse_overridden_call(turn, event, _swarm_post, why="swarm_post_scope")
+        return _Flow.CONTINUE
     if state.context_builder:
         # Pass the raw shell command (not just the display title)
         # so the security gate evaluates what actually executes.

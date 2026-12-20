@@ -1706,6 +1706,16 @@ class AgentConfig:
             "to 0..1024.",
         ),
     )
+    swarm_poster_dry_run: bool = field(
+        default=True,
+        metadata=_meta(
+            "Swarm mode: poster dry run",
+            "While on, a Swarm mode poster worker sends nothing: each post it would make "
+            "(to a destination listed in the chat's notes/destinations.md, with its dedupe "
+            "key) is written to notes/posts.md instead. Turn it off to let posters send "
+            "through the person's Slack tool, one post per dedupe key.",
+        ),
+    )
     member_branch_prefix: str = field(
         default=_BRANCH_PREFIX,
         metadata=_meta(

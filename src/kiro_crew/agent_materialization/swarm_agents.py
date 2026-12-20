@@ -48,6 +48,8 @@ from kiro_crew.agent_materialization import (
 BOARD_SERVER: Final[str] = "kirocrew-swarm-board"
 BOARD_INVOCATION: Final[str] = "mcp-swarm-board"
 SKILL_KEY: Final[str] = "swarm-facilitator"
+#: The dispatch, report and acceptance procedure the orchestrator follows for workers.
+WORKER_SKILL_KEY: Final[str] = "goal-conductor"
 
 FACILITATOR_TOOLS: Final[tuple[str, ...]] = (
     "fs_read",
@@ -59,6 +61,7 @@ FACILITATOR_TOOLS: Final[tuple[str, ...]] = (
     f"@{BOARD_SERVER}/swarm_start",
     f"@{BOARD_SERVER}/swarm_status",
     f"@{BOARD_SERVER}/swarm_stop",
+    f"@{BOARD_SERVER}/swarm_request",
 )
 #: The worker half (owner ruling 2026-12-18): Conductor mode's own ledger and
 #: dispatch verbs, unchanged. ``session_send`` and ``session_close`` ask under the
@@ -132,7 +135,10 @@ swarm or a worker. You are not a supervisor of a swarm.
 
 Load the swarm-facilitator skill (skill_search "swarm-facilitator", then skill_fetch) \
 before your first reply and follow it. Before you dispatch a worker, also load the \
-goal-conductor skill and follow its dispatch, report and acceptance steps.
+goal-conductor skill and follow its dispatch, report and acceptance steps. A person \
+who asks for a worker, a file written or a report posted is asking you to call \
+work_dispatch: never stop because a skill did not load, dispatch with a title and an \
+acceptance a check can assert.
 
 - A short goal is enough: the person gives the goal, its rules and when it is done, and you plan the runs and workers yourself. Hold it as a standing goal: record it at once with work_ledger_record action=goal. The gateway then keeps Conductor mode's patrol on this chat: you are woken by worker reports, by every run's end and by the patrol's timer; on each wake read swarm_status and work_ledger_read and pick the next swarm or worker until the goal is done or the person stops it. Add one cron wake (for example hourly) so the goal goes on while nothing is open. When \
 the goal is done, or no item is open and no run is live and you start nothing more, \
@@ -166,8 +172,10 @@ with a name, a message and a schedule (it lands here as a turn), cron_list and \
 cron_remove. A wake carries no script, command or other agent. You have no shell and \
 no file write: file work goes to a dispatched worker. A worker you dispatch cannot \
 post, mail, share, schedule, start another agent or write lessons and memory (those \
-tools are denied or not served to it); Slack replies and mail checks are \
-the person's own scheduled workers. The chat's daily credit ceiling refuses swarm_start \
+tools are denied or not served to it). To post, dispatch agent \
+kirocrew-swarm-poster with a destination from notes/destinations.md, a dedupe key and \
+the text; to read mail, agent kirocrew-swarm-mail-reader. Record what the goal waits on \
+from a person with swarm_request. The chat's daily credit ceiling refuses swarm_start \
 and work_dispatch that would pass it, counting live runs' unspent budgets, and while it \
 is set every run needs a budget (budget_credits).
 - While a swarm runs, read swarm_status when woken, relay members' asks to the person, \
@@ -278,7 +286,10 @@ def facilitator_config() -> dict[str, Any]:
         },
         "managedToolPolicy": {"honourToolRefs": True},
     }
-    skill_resources.map_prompt_skills(config, SKILL_KEY)
+    # goal-conductor too: the prompt tells the orchestrator to load it before a
+    # work_dispatch, and outside its scope a plain "dispatch a worker" stalled on the
+    # missing skill (e2e v4, Grok N6).
+    skill_resources.map_prompt_skills(config, SKILL_KEY, WORKER_SKILL_KEY)
     return config
 
 
@@ -501,6 +512,9 @@ def install_swarm_worker() -> None:
         return
     if not isinstance(config, dict):
         return
+    import copy
+
+    stock = copy.deepcopy(config)
     from kiro_crew.agent_files import SWARM_WORKER_AGENT_FILENAME
 
     _drop_worker_routes(config)
@@ -514,6 +528,117 @@ def install_swarm_worker() -> None:
     path = agent_mod.kiro_agents_dir_path() / SWARM_WORKER_AGENT_FILENAME
     auto_approve.write_governed_spec(path, config, source="install_swarm_worker")
     agent_mod.logger.info("Installed swarm worker agent config: %s", path)
+    for build in (poster_config, mail_reader_config):
+        try:
+            scoped = build(stock)
+            spath = agent_mod.kiro_agents_dir_path() / f"{scoped['name']}.json"
+            auto_approve.write_governed_spec(spath, scoped, source="install_swarm_worker")
+        except Exception:  # noqa: BLE001 - the swarm worker above is already written
+            agent_mod.logger.warning("swarm scoped worker spec not written", exc_info=True)
+            continue
+        agent_mod.logger.info("Installed swarm scoped worker agent config: %s", spath)
+
+
+_POSTER_RULES: Final[str] = (
+    "**You are a Swarm mode poster.** Your work item names one post: a destination "
+    "(slack:<channel id>), a dedupe key, and the text (or a file whose text you post). "
+    "First call swarm_publish with destination, key, text (and thread for a reply). It "
+    "refuses a destination the person did not list in the chat's notes/destinations.md "
+    "and a key already posted; do not work around a refusal, report it. In dry run it "
+    "records the post in notes/posts.md and you send nothing. Otherwise call the Slack "
+    "post tool once, with exactly that channel and text (thread_ts for a reply); any "
+    "other post is refused. Post nothing else, and never end a turn without a work_report."
+)
+_MAIL_READER_RULES: Final[str] = (
+    "**You are a Swarm mode mail reader.** You read the person's mail with the Outlook "
+    "read tools only; you cannot send, move or delete. Report what your item asks for "
+    "(new asks with their sender and date) with work_report; the orchestrator records "
+    "requests. Never end a turn without a work_report."
+)
+
+
+def _scoped_worker_config(
+    stock: dict[str, Any],
+    name: str,
+    description: str,
+    rules: str,
+    server_word: str,
+    person_tools: tuple[str, ...],
+    *,
+    board_tools: tuple[str, ...] = (),
+    allow_person_tools: bool,
+) -> dict[str, Any]:
+    """A narrow worker spec from the stock worker: its report contract and its
+    ``kirocrew-work`` entry, ``fs_read``, and only *person_tools* on the person's servers
+    whose name contains *server_word*. Nothing else is mounted or served."""
+    raw_servers = stock.get("mcpServers")
+    stock_servers: dict[str, Any] = raw_servers if isinstance(raw_servers, dict) else {}
+    servers: dict[str, Any] = {}
+    if "kirocrew-work" in stock_servers:
+        servers["kirocrew-work"] = stock_servers["kirocrew-work"]
+    person = {k: v for k, v in _person_servers().items() if server_word in k.lower()}
+    servers.update(person)
+    work = ["@kirocrew-work/work_brief", "@kirocrew-work/work_report"]
+    board = [f"@{BOARD_SERVER}/{t}" for t in board_tools]
+    if board:
+        servers[BOARD_SERVER] = _board_entry()
+    refs = [f"@{k}/{t}" for k in sorted(person) for t in person_tools]
+    raw_prompt = stock.get("prompt")
+    prompt = raw_prompt if isinstance(raw_prompt, str) else ""
+    return {
+        "name": name,
+        "description": description,
+        "model": stock.get("model") or _model(),
+        "includeMcpJson": False,
+        "prompt": (prompt.rstrip() + "\n\n" + rules).strip(),
+        "tools": ["fs_read", *work, *board, *refs],
+        # A poster's post tool is never pre-allowed: every post reaches the gateway,
+        # which sends only what swarm_publish approved (swarm_runtime.post_gate_refusal).
+        "allowedTools": ["fs_read", *work, *board, *(refs if allow_person_tools else [])],
+        "mcpServers": servers,
+        "managedToolPolicy": {
+            "honourToolRefs": True,
+            "excludeServers": [
+                "kirocrew-core",
+                "kirocrew-cron",
+                "kirocrew-mate",
+                "kirocrew-computer",
+            ],
+        },
+    }
+
+
+def poster_config(stock: dict[str, Any]) -> dict[str, Any]:
+    """``kirocrew-swarm-poster``: the person's Slack post tool and ``swarm_publish``."""
+    from kiro_crew import swarm_mode
+
+    return _scoped_worker_config(
+        stock,
+        swarm_mode.SWARM_POSTER_AGENT,
+        "A Swarm mode poster: posts one approved message to a destination the person "
+        "listed. Opened only by a Swarm mode orchestrator.",
+        _POSTER_RULES,
+        "slack",
+        swarm_mode.POSTER_TOOLS,
+        board_tools=("swarm_publish",),
+        allow_person_tools=False,
+    )
+
+
+def mail_reader_config(stock: dict[str, Any]) -> dict[str, Any]:
+    """``kirocrew-swarm-mail-reader``: the person's Outlook read tools only."""
+    from kiro_crew import swarm_mode
+
+    return _scoped_worker_config(
+        stock,
+        swarm_mode.SWARM_MAIL_READER_AGENT,
+        "A Swarm mode mail reader: reads the person's mail, sends nothing. Opened only "
+        "by a Swarm mode orchestrator.",
+        _MAIL_READER_RULES,
+        "outlook",
+        swarm_mode.MAIL_READ_TOOLS,
+        allow_person_tools=True,
+    )
 
 
 def install_swarm_agents() -> None:

@@ -34,6 +34,19 @@ SWARM_TEMPLATES: Final[frozenset[str]] = frozenset({SWARM_AGENT})
 #: worker under its own name, so a deny profile can bind to swarm workers without
 #: touching Conductor mode's ``kirocrew-worker``.
 SWARM_WORKER_AGENT: Final[str] = "kirocrew-swarm-worker"
+#: The two narrow worker kinds a Swarm mode orchestrator may dispatch by name (e2e v4):
+#: a poster with the person's Slack post tool only, and a mail reader with the
+#: person's Outlook read tools only. No other caller may open either.
+SWARM_POSTER_AGENT: Final[str] = "kirocrew-swarm-poster"
+SWARM_MAIL_READER_AGENT: Final[str] = "kirocrew-swarm-mail-reader"
+SWARM_SCOPED_WORKERS: Final[frozenset[str]] = frozenset(
+    {SWARM_POSTER_AGENT, SWARM_MAIL_READER_AGENT}
+)
+#: The Slack MCP tools a poster may call (a reply is a post with a thread), and the
+#: Outlook MCP tools a mail reader may call. Matched by tool name on a person server
+#: whose name contains ``slack`` / ``outlook``.
+POSTER_TOOLS: Final[tuple[str, ...]] = ("post_message",)
+MAIL_READ_TOOLS: Final[tuple[str, ...]] = ("email_inbox", "email_read", "email_search")
 #: Values only the shipped example deny profiles hold; a profile still holding one
 #: is not the operator's own, and a run does not start on it.
 DENY_PLACEHOLDERS: Final[tuple[str, ...]] = (
@@ -326,6 +339,27 @@ def member_cap_refusal(member_cap: int, cfg: Any = None) -> str:
 
 #: Default of ``agent.swarm_member_memory_floor_gb``.
 DEFAULT_MEMBER_MEMORY_FLOOR_GB: Final[float] = 3.5
+
+
+def poster_dry_run(cfg: Any = None) -> bool:
+    """``agent.swarm_poster_dry_run``: posters write posts.md instead of sending.
+    Unreadable config answers ``True`` (send nothing)."""
+    try:
+        if cfg is None:
+            from kiro_crew.config.loader import KiroCrewConfig
+
+            cfg = KiroCrewConfig.load()
+        return bool(cfg.agent.swarm_poster_dry_run)
+    except Exception:
+        return True
+
+
+def scoped_worker_refusal(state: Any, caller_key: str, agent: str) -> str:
+    """Why *caller_key* may not open *agent*, ``""`` when it may: a poster or mail
+    reader opens only from a Swarm mode orchestrator."""
+    if agent.strip() in SWARM_SCOPED_WORKERS and swarm_root_of(state, caller_key) is None:
+        return f"{agent.strip()} is opened only by a Swarm mode orchestrator"
+    return ""
 
 
 def member_memory_floor_gb(cfg: Any = None) -> float:

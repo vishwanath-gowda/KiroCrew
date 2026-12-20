@@ -83,6 +83,7 @@ def test_facilitator_spec_is_the_exact_allowlist() -> None:
         "@kirocrew-swarm-board/swarm_start",
         "@kirocrew-swarm-board/swarm_status",
         "@kirocrew-swarm-board/swarm_stop",
+        "@kirocrew-swarm-board/swarm_request",
         # The worker half: Conductor mode's ledger and dispatch verbs, named one by one.
         "@kirocrew-work/work_ledger_read",
         "@kirocrew-work/work_ledger_record",
@@ -274,7 +275,12 @@ def test_managed_servers_serve_exactly_the_allowlists() -> None:
 
     fac = include(swarm_agents.facilitator_config())
     assert fac["kirocrew-core"] == ["autonudge_stop", "skill_fetch", "skill_search"]
-    assert fac["kirocrew-swarm-board"] == ["swarm_start", "swarm_status", "swarm_stop"]
+    assert fac["kirocrew-swarm-board"] == [
+        "swarm_request",
+        "swarm_start",
+        "swarm_status",
+        "swarm_stop",
+    ]
     assert fac["kirocrew-cron"] == ["cron_add", "cron_list", "cron_remove"]
     for opened in (False, True):
         mem = include(swarm_agents.member_config(opened))

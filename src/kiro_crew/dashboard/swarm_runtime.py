@@ -134,6 +134,16 @@ def model_rate(model: str) -> float:
     return credits / secs if secs > 0 else _table_rate(model)
 
 
+def model_turn_secs(model: str) -> float:
+    """The length of one member turn on *model*: the weighted mean of its recent settled
+    member turns (as :func:`model_rate`), else :data:`START_TURN_SECS`."""
+    recent = sorted((_MODEL_TURNS.get(model) or {}).values())[-RATE_RECENT_TURNS:]
+    if not recent:
+        return START_TURN_SECS
+    weights = sum(range(1, len(recent) + 1))
+    return sum((i + 1) * d for i, (_, _c, d) in enumerate(recent)) / weights
+
+
 def model_rate_prior(model: str, now: float) -> float:
     """:func:`model_rate` for a brief's *model* (``""`` or ``auto``: the gateway
     default). Blocking (resolving the default reads the config). *now* is unused and
@@ -143,6 +153,9 @@ def model_rate_prior(model: str, now: float) -> float:
 
 
 WAKE_MIN_GAP_SECS: Final[float] = 60.0
+#: How long the orchestrator must be idle after a run ended before Kiro Crew writes
+#: the chat's final goal total: its last turn's usage row lands at the turn's end.
+GOAL_CLOSE_SETTLE_SECS: Final[float] = 30.0
 WAKE_MAX_PER_HOUR: Final[int] = 12
 DISPATCH_RETRY_SECS: Final[float] = 10.0
 CANCEL_GRACE_SECS: Final[float] = 10.0
@@ -430,6 +443,10 @@ class SwarmRuntime:
         self._host_read_at = 0.0
         #: Ended runs whose facilitator wake waits for the final settle.
         self._end_wake_pending: set[str] = set()
+        #: Chats whose run ended, watched until the orchestrator's next turn settles:
+        #: ``{chat: when it was first seen idle}`` (0 while it runs). Then the gateway
+        #: writes the reconciled final goal total (e2e v4, GPT M1).
+        self._goal_watch: dict[str, float] = {}
         #: ``session -> (pending approval ids, first seen)``: a member waiting on a
         #: person's approval card, shown on the panel (e2e v1).
         self._approval_waits: dict[str, tuple[frozenset[str], float]] = {}
@@ -639,6 +656,33 @@ class SwarmRuntime:
                 await self._orphans(root, corrupt=True)
             except Exception:
                 logger.warning("swarm tick failed for %s", root, exc_info=True)
+        try:
+            await self._goal_close_tick()
+        except Exception:
+            logger.warning("swarm: the final goal total pass failed", exc_info=True)
+
+    async def _goal_close_tick(self) -> None:
+        """Write a chat's reconciled final goal total once its orchestrator has been
+        idle :data:`GOAL_CLOSE_SETTLE_SECS` after a run ended (its last turn's usage
+        row has landed). Kiro Crew writes it, not the model, from ``chat_spend.total``;
+        a chat whose goal still has a live or proposed run or an open item gets none."""
+        now = self.clock()
+        for chat in list(self._goal_watch):
+            slot = self.state.get_slot(chat)
+            if slot is None:
+                self._goal_watch.pop(chat, None)
+                continue
+            if getattr(slot, "running", False) or any(sb.chat_of(r) == chat for r in self._roots):
+                self._goal_watch[chat] = 0.0
+                continue
+            since = self._goal_watch[chat] or now
+            self._goal_watch[chat] = since
+            if now - since < GOAL_CLOSE_SETTLE_SECS:
+                continue
+            self._goal_watch.pop(chat, None)
+            from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+            await swarm_routes.note_final_goal_total(self.state, self, chat)
 
     async def tick_root(self, root: str) -> None:
         events = await self.events(root)
@@ -2325,6 +2369,7 @@ class SwarmRuntime:
         if root not in self._end_wake_pending:
             return
         self._end_wake_pending.discard(root)
+        self._goal_watch[sb.chat_of(root)] = 0.0
         await self.wake_facilitator(root, f"the swarm run ended: {kind}", urgent=True)
         try:
             from kiro_crew.dashboard.handlers import swarm as swarm_routes
@@ -2661,6 +2706,82 @@ def member_write_in_scope(slot: Any, tool: str, paths: list[str]) -> bool:
         if not any(target == r or target.startswith(r + os.sep) for r in real):
             return False
     return True
+
+
+#: Posts ``swarm_publish`` approved and not yet sent: ``{poster session: intent}``.
+#: One at a time per poster; the gate consumes it on the matching Slack call.
+POST_INTENTS: dict[str, dict[str, str]] = {}
+#: The Swarm mode agents whose sessions may not write the person's destinations.md
+#: and may not post except through a poster's approved intent.
+_SWARM_SESSION_AGENTS: Final[frozenset[str]] = frozenset(
+    {
+        swarm_mode.SWARM_AGENT,
+        swarm_mode.SWARM_WORKER_AGENT,
+        swarm_mode.SWARM_POSTER_AGENT,
+        swarm_mode.SWARM_MAIL_READER_AGENT,
+    }
+)
+
+
+def _is_swarm_session(slot: Any) -> bool:
+    agent = str(getattr(slot, "agent", "") or "")
+    return (
+        agent in _SWARM_SESSION_AGENTS
+        or swarm_mode.is_member_agent(agent)
+        or agent.startswith(swarm_mode.RUN_MEMBER_PREFIX)
+    )
+
+
+def post_gate_refusal(
+    slot: Any, server: str, tool: str, args: dict[str, Any], paths: list[str]
+) -> str:
+    """The Swarm mode posting and destinations rule for one tool call: the refusal, or
+    ``""`` to let the call take the ordinary approval path (e2e v4).
+
+    * A Swarm mode session (orchestrator, member, worker, poster, mail reader) never
+      writes the chat's ``notes/destinations.md``: only the person does.
+    * A post tool (:data:`swarm_mode.POSTER_TOOLS`) from any Swarm mode session but a
+      poster is refused: members and workers do not post.
+    * A poster's post is refused in dry run, and otherwise unless it is exactly the
+      post ``swarm_publish`` approved (channel and text); a match is logged as sent.
+    Every other session and call answers ``""`` with no other work.
+    """
+    if not _is_swarm_session(slot):
+        return ""
+    from kiro_crew import swarm_files
+
+    if any(isinstance(p, str) and swarm_files.is_person_only(p) for p in paths):
+        return "notes/destinations.md is the person's own: Swarm mode sessions do not write it"
+    if tool not in swarm_mode.POSTER_TOOLS or not server or server.startswith("kirocrew-"):
+        return ""
+    agent = str(getattr(slot, "agent", "") or "")
+    if agent != swarm_mode.SWARM_POSTER_AGENT:
+        return (
+            "Swarm mode members and workers do not post: the orchestrator dispatches a "
+            "poster worker for a listed destination"
+        )
+    key = str(getattr(slot, "key", "") or "")
+    if swarm_mode.poster_dry_run():
+        POST_INTENTS.pop(key, None)
+        return (
+            "dry run (agent.swarm_poster_dry_run): the post is in notes/posts.md; nothing is sent"
+        )
+    intent = POST_INTENTS.get(key)
+    channel = str(args.get("channel") or args.get("channel_id") or args.get("channelId") or "")
+    text = str(args.get("text") or args.get("message") or args.get("markdown_text") or "")
+    if intent is None or channel != intent["destination"] or text.strip() != intent["text"].strip():
+        return (
+            "a poster sends only the post swarm_publish approved, to the same channel with "
+            "the same text: call swarm_publish first"
+        )
+    POST_INTENTS.pop(key, None)
+    try:
+        swarm_files.append_post(
+            intent["files"], key=intent["key"], destination=channel, mode="sent", text=text
+        )
+    except OSError:
+        return "the post could not be logged to notes/posts.md, so it is not sent"
+    return ""
 
 
 def admit_turn(slot: Any) -> str:

@@ -32,7 +32,7 @@ export interface SwarmFinding { finding: string; versions: SwarmFindingVersion[]
 export interface SwarmProposal {
   proposal: string; by: string; text: string; cites: Record<string, number>; status: string
   endorsed_by: string[]; open_challenges: { by: string; reason: string }[]; live_voters: string[]
-  need_majority: number; need_quiet: number; quiet_deadline: number; stale_cites: string[]; verdict: string
+  need_majority: number; need_quiet: number; quiet_deadline: number; stale_cites: string[]; verdict: string; follows?: Record<string, number>; counted_endorsers?: string[]; lapsed_challenges?: { by: string; reason: string }[]
   /** True on the proposal whose acceptance ended the run (listed first). */
   ended_run?: boolean
 }
@@ -102,6 +102,13 @@ export interface SwarmBoard {
   downtime_secs?: number
   /** The person servers the run's open members carry (by name). */
   servers?: string[]
+  /** What the server list means: all configured, named in the brief, or none. */
+  servers_scope?: string
+  /** Open requests the orchestrator recorded for a person (swarm_request). */
+  requests?: { id: string; what: string; owner: string; due: string; unblocks: string; state: string }[]
+  /** Slack channel ids the person listed in notes/destinations.md. */
+  destinations?: string[]
+  poster_dry_run?: boolean
   /** The largest member cap a brief may set (`agent.swarm_max_member_cap`). */
   max_member_cap?: number
   /** Members waiting on a person's approval card, oldest first. */

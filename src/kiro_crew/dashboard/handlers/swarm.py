@@ -33,9 +33,10 @@ import contextvars
 import json
 import functools
 import logging
+import re
 import weakref
 from collections.abc import AsyncIterator, Awaitable
-from typing import Any
+from typing import Any, Final
 
 from aiohttp import web
 
@@ -951,6 +952,7 @@ def _view(
             },
         }
     view["budget_changes"] = _budget_changes(events)
+    _notes_view(view, getattr(rt, "state", None), key)
     view["start_enabled"] = swarm_runtime.START_ENABLED and view["state"] == sb.STATE_PROPOSED
     rec = swarm_runtime.swarm_hold.record(key)
     view["hold"] = {
@@ -1014,13 +1016,15 @@ def _finish_turn(
     ledger: Any,
 ) -> float | None:
     """The raise that releases the hold and pays one more turn of each live member:
-    ``needed`` plus one :data:`swarm_runtime.START_TURN_SECS` turn per bound member at
-    the run's rate, the same term the start floor uses."""
+    ``needed`` plus one turn per bound member at the run's rate, the turn as long as
+    the run model's learned member turn (:func:`swarm_runtime.model_turn_secs`; 60 s
+    before any settles; e2e v4, Opus N14)."""
     needed = rt.budget_needed(key, events)
     if needed is None:
         return None
     members = len(sb.member_sessions(events))
-    extra = members * ledger.spend_rate() * swarm_runtime.START_TURN_SECS
+    turn = swarm_runtime.model_turn_secs(ledger.model)
+    extra = members * ledger.spend_rate() * turn
     return _raise_to(needed + extra, sb.budget_of(events))
 
 
@@ -1216,11 +1220,18 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             ]
             # The one booking rule (e2e v3): a run's spend is its members'; the
             # orchestrator is booked to the chat. A goal's total is this chat total.
-            chat_spend = _view(rt, root, events).get("chat_spend") or {}
+            full = _view(rt, root, events)
+            chat_spend = full.get("chat_spend") or {}
             view["chat_spend"] = chat_spend
+            # The person's raises, so the orchestrator reports them (e2e v4, Opus N15),
+            # and what the goal still waits on from a person.
+            view["budget_changes"] = full.get("budget_changes") or []
+            view["requests"] = full.get("requests") or []
             if decision:
                 await _note_decision(state, chat, f"{decision} [{_chat_total_text(chat_spend)}]")
             return _json(view)
+        if op == "request":
+            return await _facilitator_request(state, rt, root, body)
         if op == "stop":
             root = _live_run(root, body.get("run"), "stop")
             reason = str(body.get("reason") or "stopped by the facilitator")[:480]
@@ -1246,6 +1257,8 @@ async def api_swarm_member(request: web.Request) -> web.Response:
     state = request.app["state"]
     rt = _runtime(request)
     slot = state.get_slot(key)
+    if getattr(slot, "agent", "") == swarm_mode.SWARM_POSTER_AGENT:
+        return await _poster_call(request, state, slot)
     skey = getattr(slot, "key", key)
     root = rt.root_of_member(skey) or rt.root_of_member(key)
     if not root:
@@ -1496,10 +1509,12 @@ def _member_spec_for(brief: sb.Brief) -> tuple[dict[str, Any], str]:
     from kiro_crew.agent_materialization import swarm_agents
 
     if brief.tools != sb.TOOLS_OPEN:
-        return {"servers": []}, ""
+        return {"servers": [], "servers_scope": "none (read-only run)"}, ""
     have = swarm_agents.person_server_names()
     if not brief.servers:
-        return {"servers": have}, ""
+        # An empty list means every configured server: say so where it is recorded,
+        # so it is not read as "none" (e2e v4, GPT m1).
+        return {"servers": have, "servers_scope": f"all configured servers ({len(have)})"}, ""
     unknown = [s for s in brief.servers if s not in have]
     if unknown:
         return {}, (
@@ -1513,7 +1528,11 @@ def _member_spec_for(brief: sb.Brief) -> tuple[dict[str, Any], str]:
     why = deny_profile_refusal_for([agent])
     if why:
         return {}, why
-    return {"servers": list(brief.servers), "member_agent": agent}, ""
+    return {
+        "servers": list(brief.servers),
+        "servers_scope": f"named in the brief ({len(brief.servers)})",
+        "member_agent": agent,
+    }, ""
 
 
 async def _start_run(
@@ -1753,6 +1772,230 @@ def _chat_total_text(chat_spend: dict[str, Any]) -> str:
         f"orchestrator {float(chat_spend.get('facilitator') or 0):g}, run members "
         f"{float(chat_spend.get('members') or 0):g}, workers "
         f"{float(chat_spend.get('workers') or 0):g}"
+    )
+
+
+FINAL_GOAL_TOTAL_PREFIX: Final[str] = "final goal total"
+
+
+async def note_final_goal_total(state: Any, rt: swarm_runtime.SwarmRuntime, chat: str) -> str:
+    """Append the chat's reconciled final goal total to ``notes/decisions.md``; the line,
+    or ``""`` when none is due.
+
+    Called by the runtime once the orchestrator's turn after a run end has settled.
+    None is due while a run is live or proposed or the goal's ledger has an open item,
+    or when the last such line already carries the same total. The figure is the
+    route's ``chat_spend`` (orchestrator, run members, workers), so the durable record
+    equals what the panel shows after the settle (e2e v4, GPT M1).
+    """
+    from kiro_crew import swarm_files
+    from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
+
+    states = await asyncio.to_thread(sb.run_states, chat)
+    if not states or any(st in sb.LIVE_STATES or st == sb.STATE_PROPOSED for st in states.values()):
+        return ""
+    if await asyncio.to_thread(ledger_routes.has_own_ledger, chat):
+        if await asyncio.to_thread(lambda: ledger_routes.list_own_items(chat, open_only=True)):
+            return ""
+    key = sb.board_key(chat, max(states))
+    events = await rt.events(key)
+    chat_spend = _view(rt, key, events).get("chat_spend") or {}
+    line = (
+        f"{FINAL_GOAL_TOTAL_PREFIX} {float(chat_spend.get('total') or 0):g} credits "
+        f"(chat_spend.total, written by Kiro Crew after the orchestrator's last turn "
+        f"settled): orchestrator {float(chat_spend.get('facilitator') or 0):g}, run members "
+        f"{float(chat_spend.get('members') or 0):g}, workers "
+        f"{float(chat_spend.get('workers') or 0):g}"
+    )
+    files = await asyncio.to_thread(_run_files_root, state, key)
+    if not files:
+        return ""
+    path = swarm_files.notes_dir(files) / "decisions.md"
+    try:
+        prior = [
+            ln
+            for ln in path.read_text(encoding="utf-8").splitlines()
+            if FINAL_GOAL_TOTAL_PREFIX in ln
+        ]
+    except OSError:
+        prior = []
+    if prior and prior[-1].endswith(line):
+        return ""
+    await _note_decision(state, key, line)
+    return line
+
+
+def _notes_view(view: dict[str, Any], state: Any, key: str) -> None:
+    """Open requests and the person's post destinations, for Status (e2e v4)."""
+    from kiro_crew import swarm_files
+
+    try:
+        files = _run_files_root(state, key) if state is not None else ""
+    except Exception:
+        files = ""
+    if not files:
+        view["requests"] = []
+        view["destinations"] = []
+        return
+    view["requests"] = [r for r in swarm_files.read_requests(files) if r.get("state") == "open"]
+    view["destinations"] = sorted(swarm_files.read_destinations(files))
+    view["poster_dry_run"] = swarm_mode.poster_dry_run()
+
+
+async def _facilitator_request(
+    state: Any, rt: swarm_runtime.SwarmRuntime, chat: str, body: dict[str, Any]
+) -> web.Response:
+    """``swarm_request``: open a request for a person, or close one they answered."""
+    from kiro_crew import swarm_files
+
+    files = await asyncio.to_thread(_run_files_root, state, chat)
+    if not files:
+        return _refuse("no_workspace", "this chat has no workspace for its notes folder", 409)
+    action = body.get("action")
+    if action == "open":
+        what = str(body.get("what") or "").strip()
+        owner = str(body.get("owner") or "").strip()
+        unblocks = str(body.get("unblocks") or "").strip()
+        if not what or not owner or not unblocks:
+            return _refuse("invalid_value", "action=open needs what, owner and unblocks")
+        row = await asyncio.to_thread(
+            lambda: swarm_files.open_request(
+                files,
+                what=what[:1000],
+                owner=owner[:120],
+                due=str(body.get("due") or "").strip()[:60],
+                unblocks=unblocks[:600],
+                now=rt.clock(),
+            )
+        )
+        audit(chat, "request_opened", "ok", str(row["id"]))
+        return _json({"ok": True, "request": row})
+    if action == "answer":
+        rid = str(body.get("id") or "").strip()
+        answer = str(body.get("answer") or "").strip()
+        if not rid or not answer:
+            return _refuse("invalid_value", "action=answer needs id and answer")
+        closed = await asyncio.to_thread(
+            lambda: swarm_files.close_request(
+                files, rid, answer=answer[:2000], by="the person (in the chat)", now=rt.clock()
+            )
+        )
+        if closed is None:
+            return _refuse("not_open", f"no open request {rid}", 409)
+        audit(chat, "request_answered", "ok", rid)
+        return _json({"ok": True, "request": closed})
+    return _refuse("invalid_value", "action must be open or answer")
+
+
+async def api_chat_swarm_answer(request: web.Request) -> web.Response:
+    """POST .../swarm/answer -- the person answers an open request on the panel.
+
+    Closes it in notes/requests.md and wakes the orchestrator with the answer.
+    """
+    from kiro_crew import swarm_files
+
+    root, refused = await _panel_gate(request, "swarm.answer")
+    if refused is not None:
+        return refused
+    body = await _body(request)
+    if isinstance(body, web.Response):
+        return body
+    rid = str(body.get("id") or "").strip()
+    answer = str(body.get("answer") or "").strip()
+    if not rid or not answer:
+        return _refuse("invalid_value", "id and answer are needed")
+    state = request.app["state"]
+    rt = _runtime(request)
+    files = await asyncio.to_thread(_run_files_root, state, root)
+    if not files:
+        return _refuse("no_workspace", "this chat has no workspace for its notes folder", 409)
+    row = await asyncio.to_thread(
+        lambda: swarm_files.close_request(
+            files, rid, answer=answer[:2000], by="the person", now=rt.clock()
+        )
+    )
+    if row is None:
+        return _refuse("not_open", f"no open request {rid}", 409)
+    audit(root, "request_answered", "ok", rid)
+    await rt.wake_facilitator(
+        sb.board_key(root, max(sb.run_states(root) or {1: ""})),
+        f"the person answered request {rid} ({row.get('what')}): {answer[:500]}",
+        urgent=True,
+    )
+    return _json({"ok": True, "request": row})
+
+
+_POST_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$")
+
+
+async def _poster_call(request: web.Request, state: Any, slot: Any) -> web.Response:
+    """A poster worker's ``swarm_publish`` (e2e v4): one post, to a destination the
+    person listed, once per dedupe key; written to posts.md in dry run."""
+    from kiro_crew import swarm_files
+
+    body = await _body(request)
+    if isinstance(body, web.Response):
+        return body
+    if body.get("op") != "publish":
+        return _refuse("invalid_value", "a poster may call only swarm_publish", 403)
+    chat = str(getattr(slot, "_created_by", "") or "")
+    if not swarm_mode.slot_is_swarm_root(state.get_slot(chat)):
+        audit(slot.key, "poster_publish", "denied", "not_swarm_dispatched")
+        return _refuse(CODE_NOT_A_SWARM, "this poster was not opened by a Swarm mode chat", 403)
+    files = await asyncio.to_thread(_run_files_root, state, chat)
+    if not files:
+        return _refuse("no_workspace", "the chat has no workspace for its notes folder", 409)
+    destination = str(body.get("destination") or "").strip().removeprefix("slack:")
+    key = str(body.get("key") or "").strip()
+    text = str(body.get("text") or "").strip()
+    if not _POST_KEY_RE.match(key) or not text or len(text) > 4000:
+        return _refuse("invalid_value", "key (letters, digits, . _ : -) and text are needed")
+    listed = await asyncio.to_thread(swarm_files.read_destinations, files)
+    if destination not in listed:
+        audit(slot.key, "poster_publish", "denied", "destination_not_listed")
+        return _refuse(
+            "destination_not_listed",
+            f"slack:{destination} is not in the chat's notes/destinations.md (only the "
+            "person edits that file)",
+            403,
+        )
+    pending = {i["key"] for k, i in swarm_runtime.POST_INTENTS.items() if k != slot.key}
+    posted = await asyncio.to_thread(swarm_files.posted_keys, files)
+    if key in posted or key in pending:
+        audit(slot.key, "poster_publish", "denied", "duplicate_key")
+        return _refuse("duplicate_key", f"key {key} was already posted (notes/posts.md)", 409)
+    if swarm_mode.poster_dry_run():
+        await asyncio.to_thread(
+            lambda: swarm_files.append_post(
+                files, key=key, destination=destination, mode="dry-run", text=text
+            )
+        )
+        audit(slot.key, "poster_publish", "ok", f"dry-run {key}")
+        return _json(
+            {
+                "ok": True,
+                "dry_run": True,
+                "next": "Dry run: the post is in notes/posts.md and nothing is sent. Do not "
+                "call the Slack tool; report done with work_report.",
+            }
+        )
+    swarm_runtime.POST_INTENTS[slot.key] = {
+        "key": key,
+        "destination": destination,
+        "text": text,
+        "thread": str(body.get("thread") or ""),
+        "files": files,
+    }
+    audit(slot.key, "poster_publish", "ok", f"approved {key}")
+    return _json(
+        {
+            "ok": True,
+            "dry_run": False,
+            "next": f"Approved: call the Slack post tool once with channel {destination} and "
+            "exactly this text"
+            + (f" (thread_ts {body.get('thread')})" if body.get("thread") else "")
+            + ", then report done.",
+        }
     )
 
 

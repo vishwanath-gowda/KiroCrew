@@ -518,6 +518,16 @@ async def create_session(
         agent, agent_kind = swarm_mode.worker_agent_for(
             state, caller_session_key, agent, agent_kind
         )
+    else:
+        # Swarm mode's poster and mail reader open only from a Swarm mode orchestrator;
+        # every other agent name answers "" and is unchanged.
+        from kiro_crew import swarm_mode
+
+        _scoped = swarm_mode.scoped_worker_refusal(state, caller_session_key, agent)
+        if _scoped:
+            raise SessionControlError(_scoped, code="swarm_only_worker")
+        if agent.strip() in swarm_mode.SWARM_SCOPED_WORKERS and not agent_kind:
+            agent_kind = "template"
 
     log = state.conversation_log
     if log is None:

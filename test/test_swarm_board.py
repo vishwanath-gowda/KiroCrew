@@ -229,7 +229,8 @@ def test_answer_endorsed_by_challenger_lapses_challenge(tmp_path: Path) -> None:
     assert rows[p1]["open_challenges"] == []
 
 
-def test_stale_when_cited_finding_changes(tmp_path: Path) -> None:
+def test_a_proposal_follows_a_cited_finding_to_its_newer_version(tmp_path: Path) -> None:
+    # e2e v4 (Opus N13): a newer version no longer makes the proposal stale.
     _running(tmp_path, 3)
     _finding(tmp_path)
     pid = _propose(tmp_path)
@@ -237,7 +238,7 @@ def test_stale_when_cited_finding_changes(tmp_path: Path) -> None:
     for m in ("m2", "m3"):
         sb.post(ROOT, m, "endorse", {"proposal": pid}, home=tmp_path)
     rows = sb.evaluate_proposals(_events(tmp_path), T0 + 40)
-    assert rows[pid]["status"] == "stale"
+    assert rows[pid]["status"] == "accepted" and rows[pid]["follows"] == {"f1": 2}
 
 
 def test_failed_voter_leaves_denominator_and_challenge_lapses(tmp_path: Path) -> None:

@@ -23,6 +23,7 @@ from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.mcp_swarm_board_tool_list import (  # noqa: F401 - served as this module's own
     FACILITATOR_TOOLS,
     MEMBER_TOOLS,
+    POSTER_TOOLS,
     SERVER,
     SERVER_NAME,
     SERVER_VERSION,
@@ -55,7 +56,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     if not key:
         return err
     body = {"op": name.removeprefix("swarm_"), **args}
-    path = MEMBER_PATH if name in MEMBER_TOOLS else FACILITATOR_PATH
+    path = MEMBER_PATH if name in MEMBER_TOOLS or name in POSTER_TOOLS else FACILITATOR_PATH
     resp = _post(path, body, session_key=key, timeout=_TIMEOUT_S)
     if resp.get("error"):
         code = resp.get("code") or ""

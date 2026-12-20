@@ -17,9 +17,16 @@ from kiro_crew.mcp_shared_listing import StdioServer
 SERVER_NAME = "kirocrew-swarm-board"
 SERVER_VERSION = "1.0.0"
 
-FACILITATOR_TOOLS: tuple[str, ...] = ("swarm_start", "swarm_status", "swarm_stop")
+FACILITATOR_TOOLS: tuple[str, ...] = (
+    "swarm_start",
+    "swarm_status",
+    "swarm_stop",
+    "swarm_request",
+)
 MEMBER_TOOLS: tuple[str, ...] = ("swarm_read", "swarm_post")
-SWARM_TOOLS: tuple[str, ...] = FACILITATOR_TOOLS + MEMBER_TOOLS
+#: A Swarm mode poster worker's one board tool (served only on its spec).
+POSTER_TOOLS: tuple[str, ...] = ("swarm_publish",)
+SWARM_TOOLS: tuple[str, ...] = FACILITATOR_TOOLS + MEMBER_TOOLS + POSTER_TOOLS
 
 
 def _id(what: str) -> dict[str, Any]:
@@ -186,6 +193,59 @@ _TOOLS: list[dict[str, Any]] = [
                 "run": _RUN_NUMBER,
                 "reason": {"type": "string", "maxLength": 480, "description": "Why the run stops."},
             },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "swarm_request",
+        "description": (
+            "Record what the goal waits on from a person, or close it. action=open with "
+            "what, owner, due and unblocks (the answer that unblocks it) writes a request "
+            "(id R-NNN) to notes/requests.md and lists it on the Swarm panel's Status; the "
+            "person answers there, which closes it and wakes you. action=answer with id and "
+            "answer closes one the person answered in this chat, in their words."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["open", "answer"]},
+                "what": {"type": "string", "maxLength": 1000, "description": "What is asked."},
+                "owner": {"type": "string", "maxLength": 120, "description": "Who answers it."},
+                "due": {"type": "string", "maxLength": 60, "description": "When it is due."},
+                "unblocks": {
+                    "type": "string",
+                    "maxLength": 600,
+                    "description": "The answer that unblocks the goal.",
+                },
+                "id": {"type": "string", "maxLength": 12, "description": "R-NNN (action=answer)."},
+                "answer": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "description": "The person's answer, in their words (action=answer).",
+                },
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "swarm_publish",
+        "description": (
+            "A Swarm mode poster's one post: destination (slack:<channel id> the person "
+            "listed in notes/destinations.md), key (a dedupe key; one post per key), text, "
+            "and thread for a reply. Refused for a destination not listed or a key already "
+            "posted. In dry run the post is written to notes/posts.md and nothing is sent; "
+            "otherwise the Slack post tool may then send exactly this post once."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "destination": {"type": "string", "maxLength": 60},
+                "key": {"type": "string", "maxLength": 80},
+                "text": {"type": "string", "maxLength": 4000},
+                "thread": {"type": "string", "maxLength": 40},
+            },
+            "required": ["destination", "key", "text"],
             "additionalProperties": False,
         },
     },

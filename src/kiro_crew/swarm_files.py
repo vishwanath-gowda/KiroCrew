@@ -67,7 +67,65 @@ NOTE_FILES: Final[dict[str, str]] = {
         "# Permissions\n\nOne entry per access gap, deduplicated by account, resource and "
         "action: what it blocks, who can grant it, status.\n"
     ),
+    "posts.md": (
+        "# Posts\n\nOne line per post a poster worker made or would make (dry run): UTC "
+        "date, mode, dedupe key, destination, text. Kiro Crew writes it.\n"
+    ),
 }
+
+
+#: The person's posting allowlist and the posters' log (e2e v4). destinations.md is
+#: the person's own: Kiro Crew creates it once and never rewrites it, and the gateway
+#: refuses a Swarm mode session's write to it.
+DESTINATIONS_FILE_NAME: Final[str] = "destinations.md"
+POSTS_FILE_NAME: Final[str] = "posts.md"
+REQUESTS_STATE_FILE_NAME: Final[str] = "requests.json"
+DESTINATIONS_TEMPLATE: Final[str] = (
+    "# Destinations\n\nWhere this chat's poster workers may post: one per line as "
+    "`- slack:<channel id>` (a reply goes to a thread in a listed channel). Only you edit "
+    "this file; the orchestrator, its workers and swarm members cannot. Nothing listed "
+    "means nothing is posted.\n"
+)
+_DEST_RE = re.compile(r"^\s*[-*]\s*slack:\s*`?([A-Za-z0-9_-]{1,40})`?")
+
+
+def read_destinations(run_root: Path | str) -> set[str]:
+    """The Slack channel ids the person listed in the chat's destinations.md."""
+    path = notes_dir(run_root) / DESTINATIONS_FILE_NAME
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return {m.group(1) for line in text.splitlines() if (m := _DEST_RE.match(line))}
+
+
+def posted_keys(run_root: Path | str) -> set[str]:
+    """Every dedupe key in the chat's posts.md (sent, approved or dry run)."""
+    path = notes_dir(run_root) / POSTS_FILE_NAME
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return {m.group(1) for m in re.finditer(r"key=`([^`]{1,80})`", text)}
+
+
+def append_post(run_root: Path | str, *, key: str, destination: str, mode: str, text: str) -> Path:
+    """Log one post (``mode``: dry-run, approved, sent) to posts.md; its path."""
+    import time
+
+    folder = ensure_notes(run_root)
+    path = folder / POSTS_FILE_NAME
+    stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+    body = " ".join(str(text).split())[:4000]
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(f"- {stamp} {mode} key=`{key}` to slack:{destination}: {body}\n")
+    return path
+
+
+def is_person_only(path: str) -> bool:
+    """Whether *path* is a notes file only the person writes (destinations.md)."""
+    p = Path(path)
+    return p.name == DESTINATIONS_FILE_NAME and p.parent.name == NOTES_DIR_NAME
 
 
 def notes_dir(run_root: Path | str) -> Path:
@@ -79,7 +137,7 @@ def ensure_notes(run_root: Path | str) -> Path:
     """Create the chat's notes folder and any note file it lacks; never overwrites."""
     folder = notes_dir(run_root)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for name, text in NOTE_FILES.items():
+    for name, text in {**NOTE_FILES, DESTINATIONS_FILE_NAME: DESTINATIONS_TEMPLATE}.items():
         path = folder / name
         if not path.exists():
             try:
@@ -339,3 +397,78 @@ def read_whole(root: Path | str, rel: str) -> tuple[Path, int]:
     if not target.is_file():
         raise PathRefused("not_a_file", "no such file in the run's folders")
     return target, target.stat().st_size
+
+
+# ── requests: what the goal waits on from a person (e2e v4) ─────────────
+
+
+def read_requests(run_root: Path | str) -> list[dict[str, object]]:
+    """Every request the orchestrator recorded for this chat, oldest first."""
+    import json
+
+    path = notes_dir(run_root) / REQUESTS_STATE_FILE_NAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+
+
+def _write_requests(run_root: Path | str, rows: list[dict[str, object]]) -> None:
+    import json
+    import os
+
+    folder = ensure_notes(run_root)
+    path = folder / REQUESTS_STATE_FILE_NAME
+    tmp = folder / f".{REQUESTS_STATE_FILE_NAME}.tmp"
+    tmp.write_text(json.dumps(rows, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _requests_line(run_root: Path | str, text: str) -> None:
+    import time
+
+    folder = ensure_notes(run_root)
+    stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+    with open(folder / "requests.md", "a", encoding="utf-8") as fh:
+        fh.write(f"- {stamp} {' '.join(text.split())[:2000]}\n")
+
+
+def open_request(
+    run_root: Path | str, *, what: str, owner: str, due: str, unblocks: str, now: float
+) -> dict[str, object]:
+    """Record a request (id ``R-NNN``) in requests.json and a line in requests.md."""
+    rows = read_requests(run_root)
+    row: dict[str, object] = {
+        "id": f"R-{len(rows) + 1:03d}",
+        "what": what,
+        "owner": owner,
+        "due": due,
+        "unblocks": unblocks,
+        "state": "open",
+        "opened_at": now,
+        "answer": "",
+        "closed_at": None,
+    }
+    rows.append(row)
+    _write_requests(run_root, rows)
+    _requests_line(
+        run_root,
+        f"{row['id']} open: {what} (owner {owner}, due {due or 'none'}; unblocked by: "
+        f"{unblocks})",
+    )
+    return row
+
+
+def close_request(
+    run_root: Path | str, request_id: str, *, answer: str, by: str, now: float
+) -> dict[str, object] | None:
+    """Close open request *request_id* with *answer*; the row, or ``None`` if not open."""
+    rows = read_requests(run_root)
+    for row in rows:
+        if row.get("id") == request_id and row.get("state") == "open":
+            row.update(state="answered", answer=answer, closed_at=now, closed_by=by)
+            _write_requests(run_root, rows)
+            _requests_line(run_root, f"{request_id} answered by {by}: {answer}")
+            return row
+    return None

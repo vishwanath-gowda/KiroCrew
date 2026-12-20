@@ -416,7 +416,10 @@ def test_a_server_allowlist_gets_its_own_spec_and_deny_profile(
     gp.poll_profiles_fresh()
     assert gp.resolve_task_bound_profile(name) is not None
     whole, bad = routes._member_spec_for(_brief(tools="open"))
-    assert bad == "" and whole == {"servers": ["cc_a", "cc_b", "slack"]}
+    assert bad == "" and whole == {
+        "servers": ["cc_a", "cc_b", "slack"],
+        "servers_scope": "all configured servers (3)",
+    }
 
 
 def test_purge_needs_confirm_and_removes_only_ended_runs(
