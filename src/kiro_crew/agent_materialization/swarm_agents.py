@@ -290,6 +290,7 @@ def facilitator_config() -> dict[str, Any]:
     # work_dispatch, and outside its scope a plain "dispatch a worker" stalled on the
     # missing skill (e2e v4, Grok N6).
     skill_resources.map_prompt_skills(config, SKILL_KEY, WORKER_SKILL_KEY)
+    swarm_mail_and_post_scope(config)
     return config
 
 
@@ -313,7 +314,7 @@ def member_config(open_tools: bool, servers_only: tuple[str, ...] | None = None)
             person = {k: v for k, v in person.items() if k in servers_only}
         servers.update(person)
         tools += [f"@{k}" for k in sorted(person)]
-    return {
+    config: dict[str, Any] = {
         "name": name.removesuffix(".json"),
         "description": (
             "Swarm member ("
@@ -339,6 +340,8 @@ def member_config(open_tools: bool, servers_only: tuple[str, ...] | None = None)
             "excludeServers": ["kirocrew-core", "kirocrew-cron"],
         },
     }
+    swarm_mail_and_post_scope(config)
+    return config
 
 
 #: A run's own open member spec, when its brief names a server allowlist.
@@ -346,8 +349,8 @@ RUN_MEMBER_PREFIX: Final[str] = "kirocrew-swarm-member-open-r"  # swarm_mode's, 
 
 
 def person_server_names() -> list[str]:
-    """The person servers an open member would mount whole, by name."""
-    return sorted(_person_servers())
+    """The person servers an open member would mount, by name (mail servers never)."""
+    return sorted(k for k in _person_servers() if not is_mail_server(k))
 
 
 def run_member_agent(servers: tuple[str, ...]) -> str:
@@ -440,6 +443,90 @@ def _ref_server(ref: str) -> str:
     return ref[1:].split("/", 1)[0]
 
 
+#: A person server is a mail server when its name holds one of these: Swarm mode
+#: mounts it only on the mail reader, filtered to the read tools (internal build on
+#: d7e841e: turning Outlook on mounted it whole on open members and plain workers).
+MAIL_SERVER_WORDS: Final[tuple[str, ...]] = ("outlook", "mail", "imap", "exchange")
+#: Slack tools that post, edit or reach people: disabled on every Swarm mode copy of
+#: a Slack server; only the poster keeps ``post_message``, and only through
+#: ``swarm_publish``'s approved post.
+SLACK_WRITE_TOOLS: Final[tuple[str, ...]] = (
+    "post_message",
+    "edit_message",
+    "forward_message",
+    "reaction_tool",
+    "upload_file",
+    "create_channel",
+    "add_channel_members",
+    "create_draft",
+    "self_dm",
+    "open_conversation",
+    "batch_set_last_read",
+    "delete_message",
+    "schedule_message",
+)
+
+
+def is_mail_server(name: str) -> bool:
+    low = name.lower()
+    return any(word in low for word in MAIL_SERVER_WORDS)
+
+
+def _is_slack_server(name: str) -> bool:
+    return "slack" in name.lower()
+
+
+def _slack_without_writes(entry: Any, keep: tuple[str, ...] = ()) -> Any:
+    """A Slack server *entry* with every write tool but *keep* disabled."""
+    if not isinstance(entry, dict):
+        return entry
+    out = dict(entry)
+    disabled = [t for t in out.get("disabledTools") or [] if isinstance(t, str)]
+    for tool in SLACK_WRITE_TOOLS:
+        if tool not in disabled:
+            disabled.append(tool)
+    out["disabledTools"] = [t for t in disabled if t not in keep]
+    return out
+
+
+def swarm_mail_and_post_scope(config: dict[str, Any]) -> None:
+    """Hold a Swarm mode spec (orchestrator, member, plain worker) to the mail and post
+    rule, in place: every mail server leaves ``mcpServers``, ``tools`` and
+    ``allowedTools``, and every Slack server's write tools are disabled. Only the
+    mail reader (Outlook read tools) and the poster (``post_message``) are built
+    without this. Conductor mode's specs never pass through it."""
+    servers = config.get("mcpServers")
+    dropped: set[str] = set()
+    if isinstance(servers, dict):
+        for name in list(servers):
+            if not isinstance(name, str):
+                continue
+            if is_mail_server(name):
+                del servers[name]
+                dropped.add(name)
+            elif _is_slack_server(name):
+                servers[name] = _slack_without_writes(servers[name])
+    for field_name in ("tools", "allowedTools"):
+        refs = config.get(field_name)
+        if not isinstance(refs, list):
+            continue
+        config[field_name] = [
+            r
+            for r in refs
+            if not (
+                isinstance(r, str)
+                and (
+                    _ref_server(r) in dropped
+                    or (_ref_server(r) and is_mail_server(_ref_server(r)))
+                    or (
+                        _is_slack_server(_ref_server(r))
+                        and r.rsplit("/", 1)[-1] in SLACK_WRITE_TOOLS
+                    )
+                )
+            )
+        ]
+
+
 def _drop_worker_routes(config: dict[str, Any]) -> None:
     """Take :data:`SWARM_WORKER_DROPPED_SERVERS` off a worker spec, in place.
 
@@ -518,6 +605,7 @@ def install_swarm_worker() -> None:
     from kiro_crew.agent_files import SWARM_WORKER_AGENT_FILENAME
 
     _drop_worker_routes(config)
+    swarm_mail_and_post_scope(config)
     if isinstance(config.get("prompt"), str):
         config["prompt"] = config["prompt"].rstrip() + "\n\n" + SWARM_WORKER_REPORT_RULE
     config["name"] = SWARM_WORKER_AGENT_FILENAME.removesuffix(".json")
@@ -577,7 +665,11 @@ def _scoped_worker_config(
     if "kirocrew-work" in stock_servers:
         servers["kirocrew-work"] = stock_servers["kirocrew-work"]
     person = {
-        k: _read_only_entry(v, person_tools)
+        k: (
+            _slack_without_writes(v, keep=person_tools)
+            if _is_slack_server(k)
+            else _read_only_entry(v, person_tools)
+        )
         for k, v in _person_servers().items()
         if server_word in k.lower() and not _entry_off(v)
     }

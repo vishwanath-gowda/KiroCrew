@@ -169,6 +169,15 @@ _TOOLS: list[dict[str, Any]] = [
                     "maxLength": 4000,
                     "description": "The person's words to post as a note every member reads.",
                 },
+                "close_goal": {
+                    "type": "string",
+                    "maxLength": 480,
+                    "description": (
+                        "Close the goal, with the reason (the person's words): every open "
+                        "worker item is closed abandoned and every open person request "
+                        "closed, then Kiro Crew writes the final goal total."
+                    ),
+                },
                 "orchestrator_model": {
                     "type": "string",
                     "maxLength": 120,

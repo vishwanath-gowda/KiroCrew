@@ -1193,6 +1193,11 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             note = body.get("note")
             decision = str(body.get("decision") or "").strip()
             chat = root
+            closing = str(body.get("close_goal") or "").strip()
+            if closing:
+                closed = await close_goal(state, rt, chat, closing[:480])
+                if closed.get("refused"):
+                    return _refuse("goal_close_incomplete", str(closed["refused"]), 409)
             wanted = str(body.get("orchestrator_model") or "").strip()
             if wanted:
                 refused = await _set_orchestrator_model(state, chat, wanted)
@@ -2012,6 +2017,83 @@ async def _poster_call(request: web.Request, state: Any, slot: Any) -> web.Respo
             + ", then report done.",
         }
     )
+
+
+async def close_goal(
+    state: Any, rt: swarm_runtime.SwarmRuntime, chat: str, reason: str
+) -> dict[str, Any]:
+    """Close the chat's goal (``swarm_status close_goal=<reason>``): every still-open
+    worker item is closed ``abandoned`` with the reason, every open person request is
+    closed, and the final goal total is written now and again once the orchestrator's
+    turn settles (internal build on d7e841e: a blocked item left open kept the total
+    stale). Runs are not touched. ``{"items", "requests", "refused"}``."""
+    from kiro_crew import session_ledger, swarm_files
+    from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
+
+    key = session_ledger.ledger_key(chat)
+    items: list[str] = []
+    refused = ""
+    open_items = await asyncio.to_thread(
+        lambda: (
+            ledger_routes.list_own_items(key, open_only=True)
+            if ledger_routes.has_own_ledger(key)
+            else []
+        )
+    )
+    for item in open_items or []:
+        item_id = str(getattr(item, "item_id", "") or "")
+        if not item_id:
+            continue
+        unit, refusal = ledger_routes._acting_unit(state, key, "swarm_goal_close", item_id)
+        if refusal is not None or unit is None:
+            refused = f"item {item_id} could not be closed (the work log is not writable)"
+            continue
+        cleaned = crew_log_emit.safe_work_fields(
+            {
+                "action": "close",
+                "item_id": item_id,
+                "state": "abandoned",
+                "decision": f"The goal was closed: {reason}",
+            }
+        )
+        resp = await ledger_routes._record_conductor_write(
+            state, key, unit, "close", cleaned, operation="swarm_goal_close"
+        )
+        if resp.status == 200:
+            items.append(item_id)
+        else:
+            refused = f"item {item_id} could not be closed ({resp.status})"
+    requests: list[str] = []
+    files = await asyncio.to_thread(_run_files_root, state, chat)
+    if files:
+        for row in await asyncio.to_thread(swarm_files.read_requests, files):
+            if row.get("state") != "open":
+                continue
+            done = await asyncio.to_thread(
+                functools.partial(
+                    swarm_files.close_request,
+                    files,
+                    str(row.get("id")),
+                    answer=f"closed with the goal: {reason}",
+                    by="the goal close",
+                    now=rt.clock(),
+                    state="closed",
+                )
+            )
+            if done is not None:
+                requests.append(str(row.get("id")))
+    await _note_decision(
+        state,
+        chat,
+        f"goal closed: {reason}; worker items abandoned: {', '.join(items) or 'none'}; "
+        f"person requests closed: {', '.join(requests) or 'none'}",
+    )
+    audit(chat, "goal_closed", "ok" if not refused else "partial", f"{len(items)} items")
+    await note_final_goal_total(state, rt, chat)
+    # Rewritten again once this turn's own usage lands.
+    rt._goal_watch[sb.chat_of(chat)] = 0.0
+    return {"items": items, "requests": requests, "refused": refused}
 
 
 async def _set_orchestrator_model(state: Any, chat: str, model: str) -> web.Response | None:

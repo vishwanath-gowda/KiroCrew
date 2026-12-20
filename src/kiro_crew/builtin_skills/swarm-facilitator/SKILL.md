@@ -215,7 +215,9 @@ the person does not write a playbook.
    notes folder (section 8), decide the next swarm or worker, start it within the
    caps, and record each decision that should outlive this chat's context with
    `swarm_start reason=...` or `swarm_status decision=...`.
-4. Stop when the goal's done-when is met or the person says stop: send the final
+4. Stop when the goal's done-when is met or the person says stop: call
+   `swarm_status close_goal=<reason>` (it abandons every open worker item and closes
+   every open request, then Kiro Crew writes the final total), send the final
    report, remove the goal's wakes with `cron_remove`, and call `autonudge_stop`
    to end this chat's patrol. Call it too when the ledger has no open item and no
    run is live and you start nothing more: Kiro Crew does not arm the patrol for a

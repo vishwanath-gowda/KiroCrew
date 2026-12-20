@@ -480,14 +480,21 @@ def open_request(
 
 
 def close_request(
-    run_root: Path | str, request_id: str, *, answer: str, by: str, now: float
+    run_root: Path | str,
+    request_id: str,
+    *,
+    answer: str,
+    by: str,
+    now: float,
+    state: str = "answered",
 ) -> dict[str, object] | None:
-    """Close open request *request_id* with *answer*; the row, or ``None`` if not open."""
+    """Close open request *request_id* with *answer* (*state* ``answered``, or
+    ``closed`` when the goal closed under it); the row, or ``None`` if not open."""
     rows = read_requests(run_root)
     for row in rows:
         if row.get("id") == request_id and row.get("state") == "open":
-            row.update(state="answered", answer=answer, closed_at=now, closed_by=by)
+            row.update(state=state, answer=answer, closed_at=now, closed_by=by)
             _write_requests(run_root, rows)
-            _requests_line(run_root, f"{request_id} answered by {by}: {answer}")
+            _requests_line(run_root, f"{request_id} {state} by {by}: {answer}")
             return row
     return None
