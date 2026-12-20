@@ -465,6 +465,20 @@ def _estimated_fields(
     }
 
 
+def author_can_fix(row: dict[str, Any]) -> bool:
+    """Whether a proposal's missing evidence is its author's to fix: a citation with no
+    line range, or no citation at all; never another member's read (Opus N31)."""
+    return any(
+        "has no line range" in g or "cites no source lines" in g
+        for g in row.get("evidence_missing") or []
+    )
+
+
+def others_must_read(row: dict[str, Any]) -> bool:
+    """Whether a proposal waits on a non-author's ``cite_read``."""
+    return any("was not read by" in g for g in row.get("evidence_missing") or [])
+
+
 def proposal_state_text(events: list[dict[str, Any]], now: float) -> str:
     """Each proposal's state in one line, for an end report: status, endorsements of
     voters, open challenges and missing evidence."""
@@ -487,6 +501,9 @@ def proposal_state_text(events: list[dict[str, Any]], now: float) -> str:
         parts.append(part + ")")
     return "proposals: " + "; ".join(parts)
 
+
+#: The start of a hold release's member wake; a raise drops one still pending (N33).
+_RELEASE_TEXT: Final[str] = "the budget hold is released"
 
 #: Who a pre-approved raise is logged as: the person, through the brief they approved.
 PRE_APPROVED_WHO: Final[str] = "person (pre-approved in the brief)"
@@ -2143,7 +2160,23 @@ class SwarmRuntime:
     ) -> None:
         """Queue the wakes one board write causes; wake the facilitator on an ask."""
         slots = sb.slots_of(events)
+        idle_authors: set[str] = set()
+        if written.get("kind") in ("cite_read", "endorse"):
+            # A read or an endorsement of an author's own proposal, or a post about it,
+            # gives that author nothing to do (e2e v9, Opus N31).
+            idle_authors = self.authors_without_work(events, self.clock())
+        own = (
+            {
+                str(r["by"])
+                for pid, r in sb.evaluate_proposals(events, self.clock()).items()
+                if pid == written.get("proposal")
+            }
+            if idle_authors
+            else set()
+        )
         for sid, (why, exempt) in sb.wake_targets(events, written).items():
+            if sid in idle_authors and sid in own and written.get("who") != sid:
+                continue
             key = slots.get(sid, {}).get("session")
             if key:
                 self._queue_wake(key, why, exempt)
@@ -2303,6 +2336,7 @@ class SwarmRuntime:
             last_report_at=str(getattr(item, "last_report_at", "") or ""),
             summary=str(getattr(item, "summary", "") or ""),
             worker_session_key=str(getattr(item, "worker_session_key", "") or worker),
+            artifacts=dict(getattr(item, "artifacts", None) or {}),
         )
         task = asyncio.get_running_loop().create_task(self._report_seen(chat, seen))
         self._report_tasks.add(task)
@@ -2313,6 +2347,17 @@ class SwarmRuntime:
         if mark not in self._ledger_seen:
             # A report is always news: an item not polled yet is compared to nothing.
             self._ledger_seen[mark] = (it.state, "", "")
+        if it.status == "done":
+            # The worker's done report as a file in the notes folder, so its item can
+            # carry a machine-checkable bar (internal e2e v9, GPT M5).
+            try:
+                from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+                notes = await asyncio.to_thread(swarm_routes._plan_notes, self.state, chat)
+                if notes is not None:
+                    await asyncio.to_thread(swarm_routes.write_worker_output, notes, it.title, it)
+            except Exception:
+                logger.warning("swarm: report of %s not written", it.item_id, exc_info=True)
         try:
             await self._ledger_item_seen(chat, it)
         except Exception:
@@ -3083,8 +3128,7 @@ class SwarmRuntime:
         for key in sorted(self.work_left(events, now)):
             self._queue_wake(
                 key,
-                f"the budget hold is released: settled {ledger.settled:g} of {budget:g}; "
-                "keep working",
+                f"{_RELEASE_TEXT}: settled {ledger.settled:g} of {budget:g}; keep working",
                 True,
             )
         await self._flush_wakes(root)
@@ -3168,6 +3212,16 @@ class SwarmRuntime:
             when=lambda ev: sb.run_state(ev) in sb.LIVE_STATES,
         )
         self._hold_clear(root)
+        # A release wake still pending is stale once the budget is raised: each member
+        # hears of the raise and its new budget instead (e2e v9, Opus N33).
+        rec = swarm_hold.record(root) or {}
+        for member in list((rec.get("pending") or {}).keys()):
+            reasons = await asyncio.to_thread(swarm_hold.take_pending, root, member)
+            kept = [r for r in reasons if not r.startswith(_RELEASE_TEXT)]
+            if len(kept) < len(reasons):
+                kept.append(f"the budget was raised from {current:g} to {to:g}; keep working")
+            for r in kept:
+                await asyncio.to_thread(swarm_hold.add_pending, root, member, r)
         await self._lift(root, swarm_hold.REASON_BUDGET)
         if root in self.budgets:
             self.budgets[root].over = 0.0
@@ -3248,9 +3302,11 @@ class SwarmRuntime:
 
     def work_left(self, events: list[dict[str, Any]], now: float) -> set[str]:
         """The member sessions with work left after a budget hold (e2e v8, Opus N27): a
-        voter who has not endorsed or challenged an open proposal, and the author of one
-        that is challenged or misses its evidence. With no open proposal every member
-        still works."""
+        voter who has not endorsed or challenged an open proposal, a non-author who can
+        post a cite_read its evidence still lacks, and the author of one that is
+        challenged or whose citation lacks a path or range it can fix. An author whose
+        proposal only waits on other members' reads or endorsements has none (e2e v9,
+        Opus N31). With no open proposal every member still works."""
         sessions = {
             sid: r["session"]
             for sid, r in sb.slots_of(events).items()
@@ -3267,15 +3323,25 @@ class SwarmRuntime:
         for row in live:
             for sid in sessions:
                 if sid == row["by"]:
-                    if row["open_challenges"] or row.get("evidence_missing"):
+                    if row["open_challenges"] or author_can_fix(row):
                         work.add(sid)
                 elif (
                     sid in row["live_voters"]
                     and sid not in row["counted_endorsers"]
                     and sid not in row["challenges"]
-                ):
+                ) or (sid in row["live_voters"] and others_must_read(row)):
                     work.add(sid)
         return {sessions[s] for s in work}
+
+    def authors_without_work(self, events: list[dict[str, Any]], now: float) -> set[str]:
+        """Slots whose only live proposal waits on other members alone (N31)."""
+        out: set[str] = set()
+        for row in sb.evaluate_proposals(events, now).values():
+            if row["status"] not in ("open", "evidence_missing"):
+                continue
+            if not row["open_challenges"] and not author_can_fix(row):
+                out.add(str(row["by"]))
+        return out
 
     async def _retry_debts(self, root: str, *, only: set[str] | None = None) -> None:
         """Hand owed members back with Resume all's ``_hand_back``; then pending wakes.
@@ -3287,7 +3353,14 @@ class SwarmRuntime:
         from kiro_crew.dashboard.handlers.crew_pause import _HANDED_BACK, _hand_back
 
         continued: set[str] = set()
-        for owed in list(rec.get("owed") or []):
+        owed_rows = list(rec.get("owed") or [])
+        if only is not None:
+            # Members owing a read or an endorsement go first (Opus N31).
+            events = await self.events(root)
+            by = {str(r["by"]) for r in sb.evaluate_proposals(events, self.clock()).values()}
+            authors = {str(row["session"]) for sid, row in sb.slots_of(events).items() if sid in by}
+            owed_rows.sort(key=lambda o: str(o.get("member") or "") in authors)
+        for owed in owed_rows:
             member = str(owed.get("member") or "")
             if only is not None and member not in only:
                 await asyncio.to_thread(swarm_hold.paid, root, member)

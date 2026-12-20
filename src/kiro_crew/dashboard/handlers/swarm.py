@@ -2103,9 +2103,38 @@ async def _facilitator_request(
         answer = str(body.get("answer") or "").strip()
         if not rid or not answer:
             return _refuse("invalid_value", "action=answer needs id and answer")
+        rows = await asyncio.to_thread(swarm_files.read_requests, files)
+        this = next((r for r in rows if r.get("id") == rid), {})
+        dup = str(body.get("duplicate_of") or "").strip()
+        if not dup:
+            # The same question already answered: this one closes as its duplicate,
+            # not as a second answer from the chat (internal e2e v9, Grok nit).
+            want = " ".join(str(this.get("what") or "").lower().split())
+            dup = next(
+                (
+                    str(r.get("id"))
+                    for r in rows
+                    if r.get("id") != rid
+                    and r.get("state") == "answered"
+                    and want
+                    and " ".join(str(r.get("what") or "").lower().split()) == want
+                ),
+                "",
+            )
+        source = str(body.get("source") or "chat").strip()
+        by = (
+            f"duplicate of {dup}"
+            if dup
+            else "the person (on Status)" if source == "status" else "the person (in the chat)"
+        )
         closed = await asyncio.to_thread(
             lambda: swarm_files.close_request(
-                files, rid, answer=answer[:2000], by="the person (in the chat)", now=rt.clock()
+                files,
+                rid,
+                answer=answer[:2000],
+                by=by,
+                now=rt.clock(),
+                state="duplicate" if dup else "answered",
             )
         )
         if closed is None:
@@ -2282,6 +2311,38 @@ def _notes_of(files: str) -> Path:
     return swarm_files.notes_dir(files)
 
 
+def worker_output_path(notes: Path, title: str) -> Path:
+    """Where Kiro Crew writes a Swarm worker's done report: ``notes/workers/<slug of
+    its item title>.md``, a file a machine-checkable bar can name before the dispatch
+    (internal e2e v9, GPT M5)."""
+    slug = re.sub(r"[^a-z0-9]+", "-", str(title or "").lower()).strip("-")[:60] or "worker"
+    return notes / "workers" / f"{slug}.md"
+
+
+def write_worker_output(notes: Path, title: str, item: Any) -> Path:
+    """Write a worker's done report (title, status, summary, artifacts) to its
+    :func:`worker_output_path`, atomically. The worker's own words, as data."""
+    import os
+
+    path = worker_output_path(notes, title)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    artifacts = getattr(item, "artifacts", None) or {}
+    body = [
+        f"# {' '.join(str(title).split())}",
+        "",
+        f"status: {getattr(item, 'status', '')}",
+        f"reported: {getattr(item, 'last_report_at', '')}",
+        "",
+        str(getattr(item, "summary", "") or ""),
+    ]
+    if isinstance(artifacts, dict) and artifacts:
+        body += ["", "artifacts:"] + [f"- {k}: {v}" for k, v in sorted(artifacts.items())]
+    tmp = path.with_suffix(".md.tmp")
+    tmp.write_text("\n".join(body) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
 def _plan_notes(state: Any, chat: str) -> Path | None:
     """The chat's notes folder, ``None`` when it has no workspace. Blocking."""
     from kiro_crew import swarm_files
@@ -2374,7 +2435,9 @@ async def _goal_closed(state: Any, chat: str) -> bool:
     return goal.get("state") == "closed"
 
 
-async def dispatch_plan_refusal(state: Any, caller_key: str, title: str) -> web.Response | None:
+async def dispatch_plan_refusal(
+    state: Any, caller_key: str, title: str, *, acceptance: Any = None
+) -> web.Response | None:
     """A Swarm mode orchestrator's ``work_dispatch`` for a plan step whose dependency is
     open, or that names no step of a planned goal (e2e v7, GPT M2). ``None`` admits;
     every other caller, and a chat with no plan steps, is admitted at once."""
@@ -2384,9 +2447,30 @@ async def dispatch_plan_refusal(state: Any, caller_key: str, title: str) -> web.
     chat = str(getattr(root, "key", "") or "")
     notes = await asyncio.to_thread(_plan_notes, state, chat)
     plan = await asyncio.to_thread(swarm_plan.read, notes) if notes is not None else {}
+    step = swarm_plan.step_of_title(plan, title) if plan else None
+    if isinstance(acceptance, dict) and acceptance.get("kind") == "human_approval":
+        # A person gate on a worker's result is a person ask the goal did not plan
+        # unless its step says so (internal e2e v9, GPT M5).
+        if step is None or not step.get("person"):
+            audit(chat, "work_dispatch", "denied", "unplanned_person_gate")
+            path = worker_output_path(notes, title) if notes is not None else None
+            return _refuse(
+                "unplanned_person_gate",
+                "a human_approval acceptance asks the person to approve this worker's "
+                "result, which this goal did not plan (no plan step marked person: true "
+                "names it). Use a machine-checkable bar instead"
+                + (
+                    f': {{"kind": "file", "path": "{path}"}}; Kiro Crew writes the '
+                    "worker's done report there"
+                    if path is not None
+                    else ", such as a file the worker's report produces"
+                )
+                + ". Ask the person through a planned person step (swarm_request) only.",
+                409,
+            )
     if not plan:
         return None
-    why = await _plan_gate(state, chat, swarm_plan.step_of_title(plan, title), plan)
+    why = await _plan_gate(state, chat, step, plan)
     if not why:
         return None
     audit(chat, "work_dispatch", "denied", "plan_step")

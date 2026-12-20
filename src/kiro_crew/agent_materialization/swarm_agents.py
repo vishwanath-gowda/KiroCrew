@@ -644,7 +644,9 @@ _MAIL_READER_RULES: Final[str] = (
     "requests. Never end a turn without a work_report. Search and inbox results carry "
     "message metadata only (ids, subject, date, senders): Kiro Crew strips previews and "
     "bodies. To count or list messages by subject, use email_subject_search: it reads "
-    "every page, keeps only subject matches and deduplicates, so its count is exact."
+    "every page, keeps only subject matches and deduplicates, so its count is exact. "
+    "Kiro Crew writes your done report to the notes folder for its check: put the "
+    "result in the report itself."
 )
 
 

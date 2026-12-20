@@ -228,6 +228,10 @@ _TOOLS: list[dict[str, Any]] = [
                                 "maxLength": 600,
                                 "description": "The goal's answer when its worker asks.",
                             },
+                            "person": {
+                                "type": "boolean",
+                                "description": "The goal has the person approve this step's result (human_approval allowed).",
+                            },
                         },
                         "required": ["id", "title"],
                     },
@@ -335,6 +339,16 @@ _TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "maxLength": 2000,
                     "description": "The person's answer, in their words (action=answer).",
+                },
+                "source": {
+                    "type": "string",
+                    "enum": ["chat", "status"],
+                    "description": "Where the person answered (action=answer; default chat).",
+                },
+                "duplicate_of": {
+                    "type": "string",
+                    "maxLength": 12,
+                    "description": "R-NNN this request repeats; it closes as its duplicate (action=answer).",
                 },
             },
             "required": ["action"],

@@ -137,14 +137,14 @@ def test_a_plan_restored_after_an_early_close_keeps_the_step_fallback(
 def test_after_a_hold_only_members_with_work_left_go_on(
     env: dict[str, Any], monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    from kiro_crew.dashboard.handlers import crew_pause
-
     _usage(monkeypatch)
     rt = _two_joined(env)
     k1, k2 = _members(env)
     _post("m1", "finding", finding="rate", text="x")
     p1 = _post("m1", "propose", text="done", cites={"rate": 1})
     assert rt.work_left(_events(), env["clock"][0]) == {k2}  # m2 owes the endorsement
+    from kiro_crew.dashboard.handlers import crew_pause
+
     handed: list[str] = []
 
     async def hand_back(state: Any, member: str, **k: Any) -> str:

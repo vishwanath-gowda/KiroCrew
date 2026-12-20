@@ -84,6 +84,9 @@ def parse_steps(raw: Any) -> list[dict[str, Any]]:
                 "title": title,
                 "after": after,
                 "fallback": _text(entry.get("fallback"), 600),
+                # A step whose result the person approves (human_approval): only such
+                # a step may gate on the person (internal e2e v9, GPT M5).
+                "person": entry.get("person") is True,
                 "state": WAITING,
                 "item": "",
                 "run": None,

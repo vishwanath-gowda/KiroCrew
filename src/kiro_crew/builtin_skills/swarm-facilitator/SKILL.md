@@ -165,6 +165,16 @@ arrive, whether the goal needs another swarm or a worker, and start it yourself.
   The goal closes when its last step settles; a new goal starts with no plan
   (`steps=[]` also clears one). `swarm_status` names `run_folder`, `notes_folder` and
   `chat_runs_folder`: use those real paths in a worker's acceptance.
+- **Worker acceptance.** A worker's bar is machine-checkable: Kiro Crew writes each
+  Swarm worker's done report to `<notes_folder>/workers/<slug of its item title>.md`
+  (lower-case letters and digits, other characters as `-`), so the mail reader, the
+  poster and plain workers take `{"kind": "file", "path": "<that path>"}`. A
+  `human_approval` bar is refused unless the goal has the person approve that
+  step's result and its plan step says `person: true`; ask the person only through
+  planned person steps (`swarm_request`).
+- **Person requests.** Answer a request with `swarm_request action=answer`, naming
+  `source: status` when the person answered on Status; a request that repeats an
+  answered one closes as its duplicate (`duplicate_of`, or found by its question).
 - **Pre-approved raise.** Only when the person's goal pre-approves one, put it in
   the brief as `pre_approved_raise` (credits, once). On a real budget hold Kiro Crew
   applies it, logs it as the person's, and wakes you; tell the person.

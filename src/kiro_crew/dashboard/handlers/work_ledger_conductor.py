@@ -604,7 +604,10 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.handlers import swarm as swarm_routes
 
         prefusal = await swarm_routes.dispatch_plan_refusal(
-            request.app["state"], key, str(cleaned.get("title") or "")
+            request.app["state"],
+            key,
+            str(cleaned.get("title") or ""),
+            acceptance=cleaned.get("acceptance"),
         )
         if prefusal is not None:
             return prefusal

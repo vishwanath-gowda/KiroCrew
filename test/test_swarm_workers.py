@@ -22,7 +22,9 @@ from kiro_crew.dashboard.handlers import swarm as swarm_routes
 from kiro_crew.dashboard.handlers import work_ledger as routes
 
 ROOT = "chat-9-swarmroot"
-_ACCEPT = {"kind": "human_approval"}
+#: A machine-checkable bar: a Swarm mode chat refuses an unplanned human_approval
+#: one (e2e v9, GPT M5).
+_ACCEPT = {"kind": "file", "path": "/tmp/swarm-worker-report.md"}
 
 
 class _Slot:

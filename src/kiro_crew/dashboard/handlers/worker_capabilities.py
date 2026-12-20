@@ -259,9 +259,31 @@ def _answer(
     if spec is None:
         return None
     answer: dict[str, Any] = {"agent": name, **catalog_mod.lookup(spec, query)}
+    answer.update(scoped_tools_answer(name, spec, query))
     if skills is not None and query.strip():
         answer.update(_skill_answer(skills, _Worker(name, member, project, runtime, spec), query))
     return answer
+
+
+def scoped_tools_answer(agent: str, spec: dict[str, Any], query: str) -> dict[str, Any]:
+    """For a Swarm mode scoped worker (the mail reader, the poster): the tools its own
+    spec mounts, which Kiro Crew writes ref by ref, so a tool its relay serves
+    (``email_subject_search``) is reported as there; ``{}`` for every other agent,
+    whose answer is the catalog's, unchanged (internal e2e v9, GPT N1)."""
+    from kiro_crew import swarm_mode
+
+    if agent not in swarm_mode.SWARM_SCOPED_WORKERS:
+        return {}
+    refs = sorted(
+        str(t)[1:] for t in spec.get("tools") or [] if isinstance(t, str) and t.startswith("@")
+    )
+    out: dict[str, Any] = {"tools": refs}
+    needle = query.strip().lower()
+    if needle:
+        matches = [r for r in refs if needle in r.lower()]
+        out["worker_has"] = bool(matches)
+        out["matches"] = matches
+    return out
 
 
 @_counted("other")
