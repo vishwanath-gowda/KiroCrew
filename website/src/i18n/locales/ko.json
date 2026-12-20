@@ -8533,6 +8533,7 @@
       "in_flight_note": "턴이 끝날 때만 청구하는 백엔드에서는 {{rate}}/초로 추정",
       "needed": "다음보다 높게 증액",
       "needed_detail": "{{n}} 크레딧이면 실행이 계속됩니다",
+      "spend_estimated": "{{n}} 추정",
       "goal_state": "목표",
       "goal_open": "진행 중",
       "goal_closed": "종료: {{reason}}",

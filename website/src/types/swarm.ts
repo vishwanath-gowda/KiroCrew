@@ -81,7 +81,7 @@ export interface SwarmBoard {
   budget?: number | null
   allowance?: number | null
   /** `by`: each agent's settled share (`facilitator`, `m1`, ...); `final` once the ended run settled. */
-  spend?: { settled?: number; in_flight?: number; reserve?: number; margin?: number; rate?: number; over?: number; running?: string[]; by?: Record<string, number>; final?: boolean; spend_rate?: number; needed?: number | null; finish_turn?: number | null; self_release?: { needed: number; budget: number } | null }
+  spend?: { settled?: number; in_flight?: number; reserve?: number; margin?: number; rate?: number; over?: number; running?: string[]; by?: Record<string, number>; final?: boolean; estimated?: number; estimated_by?: Record<string, number>; spend_rate?: number; needed?: number | null; finish_turn?: number | null; self_release?: { needed: number; budget: number } | null }
   /** Each raise of the run's budget, oldest first. */
   budget_changes?: { from: number | null; to: number; who: string; at?: number }[]
   outcome?: { kind: string; reason: string; proposal?: string | null }
@@ -131,7 +131,7 @@ export interface SwarmBoard {
   /** The orchestrator's workers, outside every swarm's budget. */
   workers?: SwarmWorker[]
   /** The chat's total: every run's members, the facilitator once, every worker. */
-  chat_spend?: { members: number; facilitator: number; workers: number; total: number }
+  chat_spend?: { members: number; facilitator: number; workers: number; total: number; estimated?: number }
 }
 /** One entry of a run's folders (the Files tab, `GET .../swarm/files`). */
 export interface SwarmFileEntry {

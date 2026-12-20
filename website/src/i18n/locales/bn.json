@@ -8694,6 +8694,7 @@
       "in_flight_note": "যেখানে ব্যাকএন্ড টার্ন শেষে বিল করে, সেখানে {{rate}}/সে. হারে অনুমান",
       "needed": "এর ওপরে বাড়ান",
       "needed_detail": "{{n}} ক্রেডিটে রান চলবে",
+      "spend_estimated": "{{n}} আনুমানিক",
       "goal_state": "লক্ষ্য",
       "goal_open": "খোলা",
       "goal_closed": "বন্ধ: {{reason}}",

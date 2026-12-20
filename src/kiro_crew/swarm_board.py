@@ -876,6 +876,7 @@ def manifest(root_key: str, events: list[dict[str, Any]]) -> dict[str, Any]:
             "settled": (spend or {}).get("settled"),
             "by": (spend or {}).get("by"),
             "final": bool((spend or {}).get("final")),
+            "estimated": (spend or {}).get("estimated") or 0.0,
         },
         "members": [
             {k: r.get(k) for k in ("slot", "name", "role", "state", "model", "session")}
@@ -1595,6 +1596,8 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
                     "over",
                     "by",
                     "final",
+                    "estimated",
+                    "estimated_by",
                 )
                 if k in ev
             }

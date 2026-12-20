@@ -8533,6 +8533,7 @@
       "in_flight_note": "ターン終了時にのみ課金するバックエンドでは {{rate}}/秒 で見積もり",
       "needed": "次より上に増額",
       "needed_detail": "{{n}} クレジットで実行が続きます",
+      "spend_estimated": "{{n}} は推定",
       "goal_state": "目標",
       "goal_open": "進行中",
       "goal_closed": "終了: {{reason}}",

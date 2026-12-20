@@ -395,6 +395,26 @@ def smallest_budget(brief: sb.Brief, allowance: float, rate: float | None = None
     return round(line + (rate or 0.0) * START_TURN_SECS, 2)
 
 
+def _estimated_fields(
+    unbilled: list[dict[str, Any]], names: dict[str, str], by: dict[str, float]
+) -> dict[str, Any]:
+    """The final ``spend`` event's estimated part for *unbilled* turns, added into *by*
+    (each slot's share); ``{}`` when every turn is billed by a usage row (F1)."""
+    if not unbilled:
+        return {}
+    est_by: dict[str, float] = {}
+    for u in unbilled:
+        name = names.get(str(u["session"]), str(u["session"]))
+        est_by[name] = round(est_by.get(name, 0.0) + float(u["credits"]), 4)
+    for name, v in est_by.items():
+        by[name] = round(by.get(name, 0.0) + v, 4)
+    return {
+        "estimated": round(sum(est_by.values()), 4),
+        "estimated_by": est_by,
+        "estimated_turns": unbilled,
+    }
+
+
 class _Budget:
     """In-memory budget ledger for one run (5.4); the board records state changes only."""
 
@@ -422,6 +442,12 @@ class _Budget:
         self.model = ""
         #: The settled figure the last live ``spend`` event carried.
         self.last_spend_event = 0.0
+        #: Each member turn seen, oldest first: ``[start, last live figure]``. A turn
+        #: cut at the run end may report no credits and write no usage row; the final
+        #: spend books this figure for it, flagged estimated (F1).
+        self.turns: dict[str, list[list[float]]] = {}
+        #: The usage-row times the last settle read, per session.
+        self.stamps: dict[str, list[float]] = {}
 
     def reserve(self) -> float:
         return sb.Reserve(margin=self.margin, rate=self.rate, turn_grace=CANCEL_GRACE_SECS).value
@@ -452,6 +478,8 @@ class _Budget:
         teaches the reserve's margin and rate: a whole turn's bill arriving at once is
         not a per-call step.
         """
+        if key not in self.turn_start:
+            self.turns.setdefault(key, []).append([now, 0.0])
         self.turn_start.setdefault(key, now)
         if stats_id is not None and stats_id == self.ended_stats.get(key):
             credits = 0.0
@@ -470,6 +498,23 @@ class _Budget:
             paused = self.waited.get(key, 0.0) + (now - self.wait_since.get(key, now))
             credits = max(0.0, now - self.turn_start[key] - paused) * self.spend_rate()
         self.in_flight[key] = credits
+        if key in self.turns:
+            self.turns[key][-1][1] = credits
+
+    def unbilled(self) -> list[dict[str, Any]]:
+        """The member turns no usage row bills, each with its last live figure: a row
+        stamped in ``[start, next turn's start)`` bills a turn. shortcut: two turns
+        that start and end between samples read as one; per-turn ids would split them."""
+        out: list[dict[str, Any]] = []
+        for key, turns in self.turns.items():
+            stamps = self.stamps.get(key, [])
+            for i, (start, credits) in enumerate(turns):
+                nxt = turns[i + 1][0] if i + 1 < len(turns) else None
+                if credits > 0 and not any(start <= t and (nxt is None or t < nxt) for t in stamps):
+                    out.append(
+                        {"session": key, "start": start, "next": nxt, "credits": round(credits, 4)}
+                    )
+        return out
 
     def end_turn(
         self,
@@ -2308,6 +2353,7 @@ class SwarmRuntime:
         # Members only: the orchestrator is booked to the chat (``chat_spend``).
         keys = [r["session"] for r in sb.slots_of(events).values() if r["session"]]
         landed: dict[str, float] = {}
+        stamps: dict[str, list[float]] = {}
 
         run_model = ledger.model
 
@@ -2316,6 +2362,7 @@ class SwarmRuntime:
 
             days = max(1.0, (now - started_at) / 86400 + 1)
             out: dict[str, float] = {}
+            stamps.clear()
             for key in keys:
                 total = 0.0
                 for row in slot_turn_usage(key, days):
@@ -2331,6 +2378,7 @@ class SwarmRuntime:
                     if t >= started_at and isinstance(row.get("credits"), (int, float)):
                         total += float(row["credits"])
                         landed[key] = max(landed.get(key, 0.0), t)
+                        stamps.setdefault(key, []).append(t)
                         d = row.get("duration_ms")
                         if key != sb.chat_of(root) and isinstance(d, (int, float)):
                             # A member turn teaches the run model's rate; the
@@ -2355,6 +2403,7 @@ class SwarmRuntime:
             return
         changed = by != ledger.settled_by
         ledger.settled_by = by
+        ledger.stamps = stamps
         ledger.settled = sum(by.values())
         for key in list(ledger.in_flight):
             # A turn whose bill just landed leaves in-flight in this same pass, so it
@@ -2843,14 +2892,19 @@ class SwarmRuntime:
             (sb.FACILITATOR if key == sb.chat_of(root) else names.get(key, key)): round(v, 4)
             for key, v in ledger.settled_by.items()
         }
+        # A member turn cut at the end with no usage row is booked at its last live
+        # figure, flagged estimated: never 0 for a turn that ran (F1).
+        unbilled = ledger.unbilled()
+        estimated = _estimated_fields(unbilled, names, by)
         await self.call(
             root,
             sb.system,
             "spend",
-            settled=round(ledger.settled, 4),
+            settled=round(ledger.settled + estimated.get("estimated", 0.0), 4),
             in_flight=0.0,
             by=by,
             final=True,
+            **estimated,
             when=lambda ev: sb.run_state(ev) in sb.TERMINAL_STATES
             and not any(e.get("kind") == "spend" and e.get("final") for e in ev),
         )
@@ -2881,20 +2935,33 @@ class SwarmRuntime:
                     ledger = self.budgets[root]
                 finally:
                     self.budgets.pop(root, None)
-                if round(ledger.settled, 4) <= float(last.get("settled") or 0.0) + 1e-6:
-                    continue
+                # An estimated turn whose own row landed since is billed by that row.
+                unbilled = [
+                    u
+                    for u in last.get("estimated_turns") or []
+                    if not any(
+                        float(u["start"]) <= t and (u.get("next") is None or t < float(u["next"]))
+                        for t in ledger.stamps.get(str(u.get("session")), [])
+                    )
+                ]
                 names = {
                     r["session"]: r["slot"] for r in sb.slots_of(events).values() if r["session"]
                 }
+                by = {names.get(k, k): round(v, 4) for k, v in ledger.settled_by.items()}
+                estimated = _estimated_fields(unbilled, names, by)
+                total = round(ledger.settled + estimated.get("estimated", 0.0), 4)
+                if abs(total - float(last.get("settled") or 0.0)) <= 1e-6:
+                    continue
                 await self.call(
                     root,
                     sb.system,
                     "spend",
-                    settled=round(ledger.settled, 4),
+                    settled=total,
                     in_flight=0.0,
-                    by={names.get(k, k): round(v, 4) for k, v in ledger.settled_by.items()},
+                    by=by,
                     final=True,
                     late=True,
+                    **estimated,
                 )
                 swarm_mode.invalidate_daily(root)
                 await self._write_manifest(root)

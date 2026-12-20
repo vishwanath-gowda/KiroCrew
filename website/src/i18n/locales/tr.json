@@ -8674,6 +8674,7 @@
       "in_flight_note": "arka uç bir turu yalnızca bitince faturalıyorsa {{rate}}/sn ile tahmin edilir",
       "needed": "Şunun üstüne çıkar",
       "needed_detail": "{{n}} kredi çalıştırmanın sürmesini sağlar",
+      "spend_estimated": "{{n}} tahmini",
       "goal_state": "Hedef",
       "goal_open": "açık",
       "goal_closed": "kapandı: {{reason}}",

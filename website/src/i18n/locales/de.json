@@ -8694,6 +8694,7 @@
       "in_flight_note": "geschätzt mit {{rate}}/s, wo das Backend einen Zug erst am Ende abrechnet",
       "needed": "Erhöhen über",
       "needed_detail": "{{n}} Credits lassen den Lauf weitergehen",
+      "spend_estimated": "{{n}} geschätzt",
       "goal_state": "Ziel",
       "goal_open": "offen",
       "goal_closed": "geschlossen: {{reason}}",

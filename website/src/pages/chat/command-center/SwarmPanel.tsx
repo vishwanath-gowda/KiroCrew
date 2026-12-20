@@ -215,6 +215,7 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld, onOpen, confirm }:
             <dd data-testid="swarm-spend">
               {n((b.spend?.settled ?? 0) + (b.spend?.in_flight ?? 0))} / {b.budget === null || b.budget === undefined ? i18nT('components.swarmMode.no_budget') : n(b.budget)}
               {b.spend?.final && <span className="ml-1 text-muted" data-testid="swarm-spend-final">({i18nT('components.swarmMode.spend_final')})</span>}
+              {!!b.spend?.estimated && <span className="ml-1 text-muted" data-testid="swarm-spend-estimated">({i18nT('components.swarmMode.spend_estimated', { n: n(b.spend.estimated) })})</span>}
             </dd>
             {live && <><dt className="text-muted">{i18nT('components.swarmMode.reserve')}</dt><dd>{n(b.spend?.reserve)} <span className="text-[11px] text-muted">({i18nT('components.swarmMode.reserve_detail', { margin: n(b.spend?.margin), rate: n(b.spend?.rate) })})</span></dd></>}
             {live && !!b.spend?.in_flight && <><dt className="text-muted">{i18nT('components.swarmMode.in_flight')}</dt><dd data-testid="swarm-in-flight">{n(b.spend.in_flight)} <span className="text-[11px] text-muted">{i18nT('components.swarmMode.in_flight_note', { rate: n(b.spend.spend_rate, 3) })}</span></dd></>}

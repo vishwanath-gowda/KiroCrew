@@ -8855,6 +8855,7 @@
       "in_flight_note": "estimado a {{rate}}/s donde el backend cobra un turno solo al terminar",
       "needed": "Subir por encima de",
       "needed_detail": "{{n}} créditos permiten que la ejecución siga",
+      "spend_estimated": "{{n}} estimado",
       "goal_state": "Objetivo",
       "goal_open": "abierto",
       "goal_closed": "cerrado: {{reason}}",

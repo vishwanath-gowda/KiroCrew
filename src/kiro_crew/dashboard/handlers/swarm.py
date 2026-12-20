@@ -1006,6 +1006,7 @@ def _view(
     # The chat total: every run's members once, the facilitator once over the whole
     # chat, every worker. Workers are outside every swarm's budget.
     member_total = 0.0
+    estimated = 0.0
     for r in runs:
         by = None
         led = rt.budgets.get(sb.board_key(root, r["run"]))
@@ -1014,10 +1015,14 @@ def _view(
             member_total += sum(by.values()) + sum(v for k, v in led.in_flight.items() if k != root)
         else:
             final = (view if r["run"] == view["run"] else None) or {}
-            spend_by = ((final.get("spend") or {}).get("by")) if final else None
-            if spend_by is None:
-                spend_by = _final_by(sb.board_key(root, r["run"]))
-            member_total += sum(v for k, v in (spend_by or {}).items() if k != sb.FACILITATOR)
+            spend = (final.get("spend") or {}) if final else None
+            if spend is None or spend.get("by") is None:
+                spend = _final_spend_event(sb.board_key(root, r["run"]))
+            member_total += sum(
+                float(v) for k, v in (spend.get("by") or {}).items() if k != sb.FACILITATOR
+            )
+            # Turns cut at a run end with no usage row, booked at their estimate (F1).
+            estimated += float(spend.get("estimated") or 0.0)
     try:
         fac_total = _usage_total(root)
     except Exception:
@@ -1029,6 +1034,8 @@ def _view(
         "workers": round(worker_total, 4),
         "total": round(member_total + fac_total + worker_total, 4),
     }
+    if estimated:
+        view["chat_spend"]["estimated"] = round(estimated, 4)
     return view
 
 
@@ -1070,16 +1077,21 @@ def _budget_changes(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def _final_by(key: str) -> dict[str, float]:
-    """An ended run's final per-agent spend from its board, ``{}`` when none."""
+def _final_spend_event(key: str) -> dict[str, Any]:
+    """An ended run's last final ``spend`` event from its board, ``{}`` when none."""
     try:
         events = sb.read_events(key)
     except sb.SwarmError:
         return {}
     for ev in reversed(events):
         if ev.get("kind") == "spend" and ev.get("final"):
-            return {k: float(v) for k, v in (ev.get("by") or {}).items()}
+            return ev
     return {}
+
+
+def _final_by(key: str) -> dict[str, float]:
+    """An ended run's final per-agent spend from its board, ``{}`` when none."""
+    return {k: float(v) for k, v in (_final_spend_event(key).get("by") or {}).items()}
 
 
 # ── MCP routes ────────────────────────────────────────────────────────────
@@ -1805,6 +1817,15 @@ async def api_chat_swarm_budget(request: web.Request) -> web.Response:
     return _json(out, 200 if out.get("ok") else 409)
 
 
+def _estimated_note(chat_spend: dict[str, Any]) -> str:
+    """What of the run members' spend is estimated (turns cut at a run end with no
+    usage row, F1), for a decision line; ``""`` when none."""
+    est = float(chat_spend.get("estimated") or 0)
+    if not est:
+        return ""
+    return f" (run members include {est:g} estimated: turns cut at a run end reported no credits)"
+
+
 def _chat_total_text(chat_spend: dict[str, Any]) -> str:
     """The chat total for a decision line, labelled: the goal's whole spend."""
     return (
@@ -1812,7 +1833,7 @@ def _chat_total_text(chat_spend: dict[str, Any]) -> str:
         f"orchestrator {float(chat_spend.get('facilitator') or 0):g}, run members "
         f"{float(chat_spend.get('members') or 0):g}, workers "
         f"{float(chat_spend.get('workers') or 0):g}"
-    )
+    ) + _estimated_note(chat_spend)
 
 
 FINAL_GOAL_TOTAL_PREFIX: Final[str] = "final goal total"
@@ -1849,7 +1870,7 @@ async def note_final_goal_total(state: Any, rt: swarm_runtime.SwarmRuntime, chat
         f"settled): orchestrator {float(chat_spend.get('facilitator') or 0):g}, run members "
         f"{float(chat_spend.get('members') or 0):g}, workers "
         f"{float(chat_spend.get('workers') or 0):g}"
-    )
+    ) + _estimated_note(chat_spend)
     files = await asyncio.to_thread(_run_files_root, state, key)
     if not files:
         return ""

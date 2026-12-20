@@ -116,12 +116,22 @@ describe('SwarmPanel', () => {
     })
     expect(await screen.findByTestId('swarm-spend')).toHaveTextContent('3 / 40')
     expect(screen.getByTestId('swarm-spend-final')).toBeTruthy()
+    expect(screen.queryByTestId('swarm-spend-estimated')).toBeNull()
     fireEvent.click(screen.getByTestId('swarm-tab-agents'))
     expect(screen.getByTestId('swarm-agent-spend-m1')).toHaveTextContent('2.5')
     expect(screen.getByTestId('swarm-agent-spend-facilitator')).toHaveTextContent('0.5')
     expect(screen.getByTestId('swarm-agent-last-m1')).toHaveTextContent('endorse')
     expect(screen.queryByTestId('swarm-open-m1')).toBeNull()
     expect(screen.getByTestId('swarm-reopen-m1')).toBeTruthy()
+  })
+
+  it('marks the part of a final spend booked at the live estimate (F1)', async () => {
+    renderPanel({
+      exists: true, state: 'expired', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, budget: 40,
+      spend: { settled: 0.0588, in_flight: 0, by: { m1: 0.0294, m2: 0.0294 }, final: true, estimated: 0.0588 },
+      slots: [], members: [], threads: [], findings: [], proposals: [],
+    })
+    expect(await screen.findByTestId('swarm-spend-estimated')).toHaveTextContent('estimated')
   })
 
   it('shows the proposal that ended the run on Status and first on Board', async () => {
