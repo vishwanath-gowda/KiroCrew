@@ -2496,14 +2496,23 @@ class SwarmRuntime:
                 await asyncio.to_thread(sp.write, notes, plan)
         if closing:
             states = ", ".join(f"{x['id']} {x['state']}" for x in plan["steps"])
-            await swarm_routes.close_goal(
+            closed = await swarm_routes.close_goal(
                 self.state, self, chat, f"every plan step settled ({states})"
+            )
+            # Say a total was written only when it was (internal ffac02c, F1).
+            line = str((closed or {}).get("total_line") or "")
+            total = (
+                f"wrote the goal's total so far to decisions.md ({line.split(' credits')[0]} "
+                "credits), and rewrites it once your last turn settles"
+                if line
+                else "writes the goal's final total to decisions.md once the last turns " "settle"
             )
             await self.wake_orchestrator(
                 chat,
                 (why + "; " if why else "")
                 + f"every plan step settled ({states}), so Kiro Crew closed the goal and "
-                "wrote its final total: report the outcome to the person",
+                + total
+                + ": report the outcome to the person; do not write a total of your own",
                 urgent=True,
             )
         elif why:
@@ -3871,6 +3880,20 @@ def post_gate_refusal(
     except OSError:
         return "the post could not be logged to notes/posts.md, so it is not sent"
     return ""
+
+
+def wakes_on_reports(conductor_key: str) -> bool:
+    """Whether the Swarm runtime itself wakes *conductor_key* on its workers' reports
+    (a watched Swarm mode chat): its work-ledger loop then skips the same push, so a
+    report wakes the orchestrator once (internal ffac02c). ``False`` for every other
+    board, Conductor mode's included."""
+    rt = _RUNTIME
+    if rt is None or not conductor_key:
+        return False
+    from kiro_crew import session_ledger
+
+    want = session_ledger.ledger_key(conductor_key)
+    return any(session_ledger.ledger_key(c) == want for c in rt._ledger_watch)
 
 
 def plan_lock_key(chat: str) -> str:

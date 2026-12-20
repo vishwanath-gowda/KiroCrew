@@ -297,9 +297,15 @@ unblocks it). Status lists it with an Answer box; the person's answer there clos
 and wakes you. If the person answers in the chat instead, close it with
 `swarm_request action=answer id=R-NNN answer=<their words>`.
 
-**Final goal total.** After a run ends and your next turn settles, Kiro Crew writes a
-`final goal total` line (the chat total) to `decisions.md` itself. Do not write your
-own pre-close figure as final.
+**Final goal total.** When a goal closes (with or without a swarm run) and your next
+turn settles, Kiro Crew writes that goal's `final goal total` line to `decisions.md`
+itself: the goal's own spend since it opened (orchestrator, run members, workers),
+with the whole chat's total beside it. Quote that line; do not write your own
+pre-close figure as final.
+
+**Reading evidence.** `swarm_status` lists each proposal's `evidence_missing` reasons
+and every recorded read of cited lines in `cite_reads` (who, proposal, path, lines).
+Report from those fields, not from memory.
 
 **Posting and mail.** Swarm members and ordinary workers never post. To post, dispatch
 a poster: `work_dispatch` with `agent: "kirocrew-swarm-poster"`, and an item naming

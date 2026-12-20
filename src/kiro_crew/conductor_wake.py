@@ -454,6 +454,11 @@ async def _observe_board(
             remote_dispatch = await asyncio.to_thread(work_preview.remote_dispatch)
         if status.strip() not in wake_statuses(bool(remote_dispatch)):
             continue
+        if _swarm_wakes_it(board):
+            # A Swarm mode orchestrator is woken on this report by the Swarm runtime,
+            # with its plan; a second push here was a duplicate turn (internal
+            # ffac02c). Every other board, and an undelivered report, as ever.
+            continue
         await _fire(svc, board, item_id)
 
 
@@ -938,6 +943,20 @@ def work_ledger_loop_id(svc: Any, conductor_slot_key: str) -> str:
         )
         return ""
     return str(getattr(loop, "id", "") or "")
+
+
+def _swarm_wakes_it(conductor_slot_key: str) -> bool:
+    """Whether the Swarm runtime wakes this board's conductor itself; ``False`` when no
+    Swarm runtime is loaded (Conductor mode reads one dict lookup)."""
+    import sys
+
+    mod = sys.modules.get("kiro_crew.dashboard.swarm_runtime")
+    if mod is None:
+        return False
+    try:
+        return bool(mod.wakes_on_reports(conductor_slot_key))
+    except Exception:  # noqa: BLE001 - the push goes ahead as it always has
+        return False
 
 
 async def _fire(svc: Any, conductor_slot_key: str, item_id: str = "") -> str:

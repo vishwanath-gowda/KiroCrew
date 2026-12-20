@@ -1708,6 +1708,20 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
         "threads": list(threads.values()),
         "findings": list(findings.values()),
         "proposals": proposals,
+        # Each recorded read of a proposal's cited lines, so the orchestrator and the
+        # members see who read what (internal ffac02c); a proposal's missing evidence
+        # is on its row (evidence_missing).
+        "cite_reads": [
+            {
+                "who": _display(names, e.get("who")),
+                "proposal": e.get("proposal"),
+                "path": e.get("path"),
+                "lines": e.get("lines"),
+                "at": e.get("at"),
+            }
+            for e in events
+            if e.get("kind") == "cite_read"
+        ],
         "names": names,
         "files": files,
         "shared_folder": f"{files}/shared" if files else "",

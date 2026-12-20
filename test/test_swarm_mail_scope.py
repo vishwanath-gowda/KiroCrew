@@ -171,7 +171,9 @@ def test_closing_the_goal_abandons_open_items_closes_requests_and_writes_the_tot
     # While the item is open no final total is due.
     assert _run(routes.note_final_goal_total(env["state"], rt, ROOT)) == ""
     out = _run(routes.close_goal(env["state"], rt, ROOT, "the person said the goal is done"))
+    line = out.pop("total_line")
     assert out == {"items": ["it_112746b5"], "requests": ["R-001"], "refused": "", "stopped": []}
+    assert line.startswith("final goal total")
     assert closes == [
         {
             "action": "close",

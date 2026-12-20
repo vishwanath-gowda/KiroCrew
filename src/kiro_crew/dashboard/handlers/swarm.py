@@ -1923,57 +1923,128 @@ def _chat_total_text(chat_spend: dict[str, Any]) -> str:
 FINAL_GOAL_TOTAL_PREFIX: Final[str] = "final goal total"
 #: What only Kiro Crew's own final-total line holds (an orchestrator line that says
 #: "final goal total" is never replaced).
-FINAL_GOAL_TOTAL_MARK: Final[str] = "(chat_spend.total, written by Kiro Crew"
+FINAL_GOAL_TOTAL_MARK: Final[str] = "(the goal's spend, written by Kiro Crew"
 
 
 async def note_final_goal_total(state: Any, rt: swarm_runtime.SwarmRuntime, chat: str) -> str:
-    """Append the chat's reconciled final goal total to ``notes/decisions.md``; the line,
-    or ``""`` when none is due.
+    """Write the goal's reconciled final total to ``notes/decisions.md``; the line, or
+    ``""`` when none is due.
 
-    Called by the runtime once the orchestrator's turn after a run end has settled.
+    Called once the orchestrator's turn after a run end or a goal close has settled.
     None is due while a run is live or proposed or the goal's ledger has an open item,
-    or when the last such line already carries the same total. The figure is the
-    route's ``chat_spend`` (orchestrator, run members, workers), so the durable record
-    equals what the panel shows after the settle (e2e v4, GPT M1).
+    or when this goal's line already carries the same figures. Every goal gets one,
+    with a swarm run or not (internal ffac02c, F1). The figure is the goal's own spend
+    since it opened (orchestrator, run members, workers), with the whole chat's total
+    beside it; one line per goal, a later one for the same goal replaces it.
     """
     from kiro_crew import swarm_files
     from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
 
     states = await asyncio.to_thread(sb.run_states, chat)
-    if not states or any(st in sb.LIVE_STATES or st == sb.STATE_PROPOSED for st in states.values()):
+    if any(st in sb.LIVE_STATES or st == sb.STATE_PROPOSED for st in states.values()):
         return ""
     if await asyncio.to_thread(ledger_routes.has_own_ledger, chat):
         if await asyncio.to_thread(lambda: ledger_routes.list_own_items(chat, open_only=True)):
             return ""
-    key = sb.board_key(chat, max(states))
-    events = await rt.events(key)
-    chat_spend = _view(rt, key, events).get("chat_spend") or {}
-    line = (
-        f"{FINAL_GOAL_TOTAL_PREFIX} {float(chat_spend.get('total') or 0):g} credits "
-        f"{FINAL_GOAL_TOTAL_MARK} after the orchestrator's last turn "
-        f"settled): orchestrator {float(chat_spend.get('facilitator') or 0):g}, run members "
-        f"{float(chat_spend.get('members') or 0):g}, workers "
-        f"{float(chat_spend.get('workers') or 0):g}"
-    ) + _estimated_note(chat_spend)
+    key = sb.board_key(chat, max(states) if states else 1)
     files = await asyncio.to_thread(_run_files_root, state, key)
     if not files:
         return ""
+    since = await asyncio.to_thread(goal_opened_at, files)
+    events = await rt.events(key) if states else []
+    chat_spend = (await asyncio.to_thread(_view, rt, key, events)).get("chat_spend") or {}
+    # The chat's first goal runs from the chat's start: its figure is the chat's own.
+    goal = (
+        {
+            k: round(float(chat_spend.get(k) or 0.0), 4)
+            for k in ("facilitator", "members", "workers", "total", "estimated")
+            if k != "estimated" or chat_spend.get("estimated")
+        }
+        if since is None
+        else await goal_spend(rt, chat, since)
+    )
+    tag = (
+        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))
+        if since is not None
+        else "the chat's start"
+    )
+    marker = f"{FINAL_GOAL_TOTAL_MARK} for the goal since {tag},"
+    line = (
+        f"{FINAL_GOAL_TOTAL_PREFIX} {goal['total']:g} credits {marker} after the "
+        f"orchestrator's last turn settled): orchestrator {goal['facilitator']:g}, run "
+        f"members {goal['members']:g}, workers {goal['workers']:g}; whole chat "
+        f"{float(chat_spend.get('total') or 0):g}"
+    ) + _estimated_note(goal)
     path = swarm_files.notes_dir(files) / "decisions.md"
     try:
-        prior = [
-            ln
-            for ln in path.read_text(encoding="utf-8").splitlines()
-            if FINAL_GOAL_TOTAL_MARK in ln
-        ]
+        prior = [ln for ln in path.read_text(encoding="utf-8").splitlines() if marker in ln]
     except OSError:
         prior = []
     if len(prior) == 1 and prior[0].endswith(line):
         return ""
-    # One line per chat: an earlier total (written before the goal went on) is
-    # replaced, so the file's final total is the one after the goal closed.
-    await asyncio.to_thread(swarm_files.drop_lines, files, "decisions.md", FINAL_GOAL_TOTAL_MARK)
+    # One line per goal: an earlier total of this goal (written before it went on)
+    # is replaced; another goal's line stays.
+    await asyncio.to_thread(swarm_files.drop_lines, files, "decisions.md", marker)
     await _note_decision(state, key, line)
     return line
+
+
+def goal_opened_at(files: str) -> float | None:
+    """When the chat's current (or just closed) goal opened; ``None`` for the chat's
+    first goal, which runs from the chat's start. Blocking."""
+    from kiro_crew import swarm_files
+
+    goal = swarm_files.read_goal(files)
+    at = goal.get("at") if goal.get("state") == "open" else goal.get("opened")
+    return float(at) if isinstance(at, (int, float)) else None
+
+
+async def goal_spend(
+    rt: swarm_runtime.SwarmRuntime, chat: str, since: float | None
+) -> dict[str, float]:
+    """The goal's own spend since *since* (``None``: the whole chat): the orchestrator's
+    usage rows, the members of the runs it started and its workers' usage rows."""
+    from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
+
+    def _rows() -> tuple[float, float]:
+        fac = _usage_total(chat, since=since)
+        workers = 0.0
+        if ledger_routes.has_own_ledger(chat):
+            for it in ledger_routes.list_own_items(chat):
+                key = str(getattr(it, "worker_session_key", "") or "")
+                if key:
+                    workers += _usage_total(key, since=since)
+        return fac, workers
+
+    try:
+        fac, workers = await asyncio.to_thread(_rows)
+    except Exception:
+        logger.debug("swarm: goal spend rows not read for %s", chat, exc_info=True)
+        fac, workers = 0.0, 0.0
+    members = 0.0
+    estimated = 0.0
+    for run in await asyncio.to_thread(sb.run_numbers, chat):
+        key = sb.board_key(chat, run)
+        events = await rt.events(key)
+        start = sb.start_event(events) or {}
+        if since is not None and float(start.get("at") or 0.0) < since:
+            continue
+        led = rt.budgets.get(key)
+        if led is not None:
+            members += sum(v for k, v in led.settled_by.items() if k != chat)
+            continue
+        spend = await asyncio.to_thread(_final_spend_event, key)
+        members += sum(float(v) for k, v in (spend.get("by") or {}).items() if k != sb.FACILITATOR)
+        estimated += float(spend.get("estimated") or 0.0)
+    out = {
+        "facilitator": round(fac, 4),
+        "members": round(members, 4),
+        "workers": round(workers, 4),
+        "total": round(fac + members + workers, 4),
+    }
+    if estimated:
+        out["estimated"] = round(estimated, 4)
+    return out
 
 
 def _notes_view(view: dict[str, Any], state: Any, key: str) -> None:
@@ -2276,7 +2347,9 @@ async def _keep_steps(
                 or "cleared (no plan steps)"
             ),
         )
-    await rt.plan_changed(chat, "the plan changed")
+    # The orchestrator made this change itself: no wake about it (internal ffac02c),
+    # only the close of a goal whose last step it settled.
+    await rt.plan_changed(chat)
     return ""
 
 
@@ -2458,7 +2531,15 @@ async def close_goal(
     # rewritten (internal build on b9a7ee4: a worker's turn settled 7 min later).
     if files:
         await asyncio.to_thread(
-            functools.partial(swarm_files.write_goal, files, "closed", rt.clock(), reason=reason)
+            functools.partial(
+                swarm_files.write_goal,
+                files,
+                "closed",
+                rt.clock(),
+                reason=reason,
+                # Kept so the goal's own total reads from when it opened (ffac02c F1).
+                opened=goal_opened_at(files),
+            )
         )
     stopped = await rt.stop_goal_turns(sb.chat_of(chat), workers)
     # Every worker session of the goal is closed once its turn ends, not only the
@@ -2475,8 +2556,14 @@ async def close_goal(
         )
     )
     rt.close_goal_workers(sb.chat_of(chat), sorted({*workers, *every}))
-    await note_final_goal_total(state, rt, chat)
-    return {"items": items, "requests": requests, "refused": refused, "stopped": stopped}
+    total = await note_final_goal_total(state, rt, chat)
+    return {
+        "items": items,
+        "requests": requests,
+        "refused": refused,
+        "stopped": stopped,
+        "total_line": total,
+    }
 
 
 async def _set_orchestrator_model(state: Any, chat: str, model: str) -> web.Response | None:
