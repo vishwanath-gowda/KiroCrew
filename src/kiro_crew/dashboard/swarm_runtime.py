@@ -453,6 +453,9 @@ class SwarmRuntime:
         #: was settled). Each settled idle spell with nothing open writes or rewrites the
         #: chat's one final goal total line (e2e v4, GPT M1; smoke on b055d84).
         self._goal_watch: dict[str, float] = {}
+        #: The worker and member sessions a goal's close stopped, per chat: the final
+        #: total waits until none of them runs (``_goal_close_tick``).
+        self._goal_close_keys: dict[str, set[str]] = {}
         #: Ended runs owed one more settle: ``{root: when}`` (``_late_settle_tick``).
         self._late_settle: dict[str, float] = {}
         #: Runs whose idle members already woke the orchestrator once (``_idle_wake``).
@@ -686,7 +689,14 @@ class SwarmRuntime:
             if slot is None:
                 self._goal_watch.pop(chat, None)
                 continue
-            if getattr(slot, "running", False) or any(sb.chat_of(r) == chat for r in self._roots):
+            closing = self._goal_close_keys.get(chat, set())
+            if (
+                getattr(slot, "running", False)
+                or any(sb.chat_of(r) == chat for r in self._roots)
+                or any(getattr(self.state.get_slot(k), "running", False) for k in closing)
+            ):
+                # Still busy: the orchestrator, a live run, or a turn the goal's close
+                # stopped that has not ended yet (its bill lands when it ends).
                 self._goal_watch[chat] = 0.0
                 continue
             if self._goal_watch[chat] < 0:
@@ -701,6 +711,30 @@ class SwarmRuntime:
             from kiro_crew.dashboard.handlers import swarm as swarm_routes
 
             await swarm_routes.note_final_goal_total(self.state, self, chat)
+
+    async def stop_goal_turns(self, chat: str, worker_keys: list[str]) -> list[str]:
+        """Stop the running turns a goal's close leaves behind: each abandoned worker's
+        and every member's of the chat's live runs. The chat stays watched until each
+        has ended, so the final total includes what they billed. The stopped keys."""
+        from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+
+        keys = set(worker_keys)
+        for root in list(self._roots):
+            if sb.chat_of(root) == chat:
+                keys.update(sb.member_sessions(await self.events(root)))
+        stopped: list[str] = []
+        for key in sorted(keys):
+            slot = self.state.get_slot(key)
+            if slot is None or not getattr(slot, "running", False):
+                continue
+            try:
+                await stop_slot_turn(self.state, slot, source="swarm:goal_close", escalate=True)
+                stopped.append(key)
+            except Exception:
+                logger.warning("swarm: goal close could not stop %s", key, exc_info=True)
+        self._goal_close_keys.setdefault(chat, set()).update(keys)
+        self._goal_watch[chat] = 0.0
+        return stopped
 
     async def tick_root(self, root: str) -> None:
         events = await self.events(root)

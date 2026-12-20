@@ -171,7 +171,7 @@ def test_closing_the_goal_abandons_open_items_closes_requests_and_writes_the_tot
     # While the item is open no final total is due.
     assert _run(routes.note_final_goal_total(env["state"], rt, ROOT)) == ""
     out = _run(routes.close_goal(env["state"], rt, ROOT, "the person said the goal is done"))
-    assert out == {"items": ["it_112746b5"], "requests": ["R-001"], "refused": ""}
+    assert out == {"items": ["it_112746b5"], "requests": ["R-001"], "refused": "", "stopped": []}
     assert closes == [
         {
             "action": "close",
@@ -188,3 +188,70 @@ def test_closing_the_goal_abandons_open_items_closes_requests_and_writes_the_tot
     assert route["total"] == pytest.approx(0.5075)
     assert "goal closed: the person said the goal is done" in decisions
     assert rt._goal_watch[ROOT] == 0.0  # rewritten again after this turn settles
+
+
+def test_closing_the_goal_stops_the_abandoned_workers_turn_and_waits_for_its_bill(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path  # noqa: F811
+) -> None:
+    # Build on b9a7ee4: the abandoned worker's turn ran on and billed 7 minutes
+    # later; decisions.md stayed at 0.3961 while chat_spend.total became 0.505.
+    from kiro_crew.dashboard import chat_handlers
+    from kiro_crew.dashboard.handlers import swarm as routes
+    from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
+
+    rows = _usage(monkeypatch)
+    run_root = tmp_path / "ws" / "swarm-runs" / ROOT / "run-1"
+    monkeypatch.setattr(routes, "_run_files_root", lambda state, key: str(run_root))
+    monkeypatch.setattr(routes, "_usage_total", lambda root: 0.3)
+    worker_spend = {"v": 0.0222}
+    monkeypatch.setattr(routes, "_workers", lambda root: [{"spend": worker_spend["v"]}])
+    _start(env, members_at_start=2, budget_credits=20)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    k1, _ = _members(env)
+    rows[k1] = [(env["clock"][0] + 1, 0.0739, 30.0)]
+    _run(rt.finish(ROOT, sb.STATE_STOPPED, "person", who=sb.PERSON))
+    env["clock"][0] += srt.FINAL_SETTLE_DELAY_SECS + 1
+    _run(rt.tick_root(ROOT))
+    worker = SimpleNamespace(key="dashboard_worker_9", running=True)
+    env["state"].slots[worker.key] = worker
+    open_items = [SimpleNamespace(item_id="it_9", state="open", worker_session_key=worker.key)]
+    monkeypatch.setattr(ledger_routes, "has_own_ledger", lambda key: True)
+    monkeypatch.setattr(ledger_routes, "list_own_items", lambda key, **kw: list(open_items))
+    monkeypatch.setattr(ledger_routes, "_acting_unit", lambda *a, **k: ("unit-1", None))
+
+    async def record(
+        state: Any, key: str, unit: str, action: str, cleaned: dict[str, Any], **kw: Any
+    ) -> web.Response:
+        open_items.clear()
+        return web.json_response({"ok": True})
+
+    monkeypatch.setattr(ledger_routes, "_record_conductor_write", record)
+    stops: list[str] = []
+
+    async def stop_slot_turn(state: Any, slot: Any, **kw: Any) -> None:
+        stops.append(slot.key)  # the stop is asked for; the turn ends a while later
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", stop_slot_turn)
+    out = _run(routes.close_goal(env["state"], rt, ROOT, "done"))
+    assert out["stopped"] == [worker.key] and stops == [worker.key]
+    decisions = run_root.parent / "notes" / "decisions.md"
+
+    def final() -> list[str]:
+        return [ln for ln in decisions.read_text().splitlines() if "final goal total" in ln]
+
+    assert len(final()) == 1 and "final goal total 0.3961 credits" in final()[0]
+    # The worker's turn is still running: the total is not settled yet.
+    for _ in range(3):
+        env["clock"][0] += srt.GOAL_CLOSE_SETTLE_SECS + 1
+        _run(rt._goal_close_tick())
+    assert "final goal total 0.3961 credits" in final()[0]
+    # Its turn ends and its bill lands; after the settle the one line is rewritten.
+    worker.running = False
+    worker_spend["v"] = 0.1311
+    _run(rt._goal_close_tick())
+    env["clock"][0] += srt.GOAL_CLOSE_SETTLE_SECS + 1
+    _run(rt._goal_close_tick())
+    route = routes._view(rt, ROOT, sb.read_events(ROOT))["chat_spend"]
+    assert route["total"] == pytest.approx(0.505)
+    assert len(final()) == 1 and "final goal total 0.505 credits" in final()[0]

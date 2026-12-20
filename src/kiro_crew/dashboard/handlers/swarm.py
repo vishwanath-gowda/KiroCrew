@@ -2033,6 +2033,7 @@ async def close_goal(
 
     key = session_ledger.ledger_key(chat)
     items: list[str] = []
+    workers: list[str] = []
     refused = ""
     open_items = await asyncio.to_thread(
         lambda: (
@@ -2062,6 +2063,8 @@ async def close_goal(
         )
         if resp.status == 200:
             items.append(item_id)
+            if getattr(item, "worker_session_key", ""):
+                workers.append(str(item.worker_session_key))
         else:
             refused = f"item {item_id} could not be closed ({resp.status})"
     requests: list[str] = []
@@ -2090,10 +2093,12 @@ async def close_goal(
         f"person requests closed: {', '.join(requests) or 'none'}",
     )
     audit(chat, "goal_closed", "ok" if not refused else "partial", f"{len(items)} items")
+    # Each abandoned worker's running turn, and every member turn of the goal's runs,
+    # is stopped; the chat stays watched until they have all ended, then the line is
+    # rewritten (internal build on b9a7ee4: a worker's turn settled 7 min later).
+    stopped = await rt.stop_goal_turns(sb.chat_of(chat), workers)
     await note_final_goal_total(state, rt, chat)
-    # Rewritten again once this turn's own usage lands.
-    rt._goal_watch[sb.chat_of(chat)] = 0.0
-    return {"items": items, "requests": requests, "refused": refused}
+    return {"items": items, "requests": requests, "refused": refused, "stopped": stopped}
 
 
 async def _set_orchestrator_model(state: Any, chat: str, model: str) -> web.Response | None:
