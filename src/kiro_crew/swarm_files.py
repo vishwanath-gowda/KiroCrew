@@ -498,3 +498,59 @@ def close_request(
             _requests_line(run_root, f"{request_id} {state} by {by}: {answer}")
             return row
     return None
+
+
+# ── the goal's state and its remaining plan (e2e v6, GPT M2) ────────────
+
+GOAL_FILE_NAME: Final[str] = "goal.json"
+PLAN_FILE_NAME: Final[str] = "plan.md"
+
+
+def read_goal(run_root: Path | str) -> dict[str, object]:
+    """The chat's goal state: ``{"state": "open"|"closed", "at", "reason"?}``, ``{}``."""
+    import json
+
+    try:
+        data = json.loads((notes_dir(run_root) / GOAL_FILE_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_goal(run_root: Path | str, state: str, at: float, **extra: object) -> None:
+    """Record the goal's state (atomic)."""
+    import json
+    import os
+
+    folder = ensure_notes(run_root)
+    tmp = folder / f".{GOAL_FILE_NAME}.tmp"
+    tmp.write_text(json.dumps({"state": state, "at": at, **extra}) + "\n", encoding="utf-8")
+    os.replace(tmp, folder / GOAL_FILE_NAME)
+
+
+def reopen_goal_after_close(run_root: Path | str, at: float) -> bool:
+    """Mark a closed goal open again (the person's next ask is a new goal); whether it was."""
+    goal = read_goal(run_root)
+    if goal.get("state") != "closed":
+        return False
+    write_goal(run_root, "open", at, after_close=goal.get("at"))
+    return True
+
+
+def read_plan(run_root: Path | str) -> str:
+    try:
+        return (notes_dir(run_root) / PLAN_FILE_NAME).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def write_plan(run_root: Path | str, text: str) -> Path:
+    """Replace the chat's ``notes/plan.md``: the remaining steps the orchestrator keeps."""
+    import os
+
+    folder = ensure_notes(run_root)
+    path = folder / PLAN_FILE_NAME
+    tmp = folder / f".{PLAN_FILE_NAME}.tmp"
+    tmp.write_text(text.strip()[:8000] + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return path

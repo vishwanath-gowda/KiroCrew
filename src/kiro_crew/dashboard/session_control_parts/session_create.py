@@ -498,6 +498,12 @@ async def create_session(
         agent, agent_kind = swarm_mode.worker_agent_for(
             state, caller_session_key, agent, agent_kind
         )
+        _swarm_root = swarm_mode.swarm_chat_of_caller(state, caller_session_key)
+        if _swarm_root is not None:
+            # Its workers' reports and closes wake the orchestrator (e2e v6, GPT M2).
+            from kiro_crew.dashboard import swarm_runtime
+
+            swarm_runtime.watch_ledger_of(str(getattr(_swarm_root, "key", "") or ""))
     agent_name = sanitize_outbound(agent.strip() or (getattr(caller_slot, "agent", "") or ""))
     # The selection namespace, validated HERE and not left to the HTTP route or
     # the MCP schema: `create_session` is also reached in-process, and a kind

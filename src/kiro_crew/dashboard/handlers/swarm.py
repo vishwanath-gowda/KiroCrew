@@ -680,6 +680,7 @@ async def arm_goal_patrol(state: Any, root: str, source: str) -> str:
     from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
 
     chat = sb.chat_of(root)
+    swarm_runtime.watch_ledger_of(chat)
     try:
         has = await asyncio.to_thread(ledger_routes.has_own_ledger, chat)
         if not has:
@@ -1156,6 +1157,7 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             key = str(written["board"])
             rt.track(key)
             audit(key, "brief", "ok", f"style={brief.style}")
+            await reopen_goal(state, rt, root)
             await _note_decision(
                 state,
                 key,
@@ -1211,6 +1213,9 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             note = body.get("note")
             decision = str(body.get("decision") or "").strip()
             chat = root
+            plan = str(body.get("plan") or "").strip()
+            if plan:
+                await _keep_plan(state, rt, chat, plan)
             closing = str(body.get("close_goal") or "").strip()
             if closing:
                 closed = await close_goal(state, rt, chat, closing[:480])
@@ -1877,8 +1882,12 @@ def _notes_view(view: dict[str, Any], state: Any, key: str) -> None:
     if not files:
         view["requests"] = []
         view["destinations"] = []
+        view["goal"] = {}
+        view["plan"] = ""
         return
     view["requests"] = [r for r in swarm_files.read_requests(files) if r.get("state") == "open"]
+    view["goal"] = swarm_files.read_goal(files)
+    view["plan"] = swarm_files.read_plan(files)[:4000]
     view["destinations"] = sorted(swarm_files.read_destinations(files))
     view["poster_dry_run"] = swarm_mode.poster_dry_run()
 
@@ -2040,6 +2049,52 @@ async def _poster_call(request: web.Request, state: Any, slot: Any) -> web.Respo
     )
 
 
+def worker_bound_to_open_item(chat: str, worker: str) -> bool:
+    """Whether session *worker* is bound to an open item on *chat*'s own ledger.
+    Blocking (reads the ledger); a failed read answers ``False``."""
+    from kiro_crew import session_ledger
+    from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
+
+    try:
+        key = session_ledger.ledger_key(chat)
+        mine = session_ledger.ledger_key(worker)
+        if not ledger_routes.has_own_ledger(key):
+            return False
+        return any(
+            str(getattr(it, "worker_session_key", "") or "") in (mine, worker)
+            for it in ledger_routes.list_own_items(key, open_only=True)
+        )
+    except Exception:  # noqa: BLE001 - an unreadable ledger keeps the card
+        logger.debug("swarm: binding of %s not read", worker, exc_info=True)
+        return False
+
+
+async def _keep_plan(state: Any, rt: swarm_runtime.SwarmRuntime, chat: str, plan: str) -> None:
+    """``swarm_status plan=...``: the remaining steps of a multi-step plan in
+    notes/plan.md, read back on every wake (e2e v6, GPT M2); a plan after a closed
+    goal opens a new one."""
+    from kiro_crew import swarm_files
+
+    files = await asyncio.to_thread(_run_files_root, state, chat)
+    if not files:
+        return
+    await asyncio.to_thread(swarm_files.write_plan, files, plan)
+    await reopen_goal(state, rt, chat)
+
+
+async def reopen_goal(state: Any, rt: swarm_runtime.SwarmRuntime, chat: str) -> None:
+    """After a closed goal, the orchestrator's next start, dispatch or plan is a new
+    goal: Status shows it open again and decisions.md says so."""
+    from kiro_crew import swarm_files
+
+    files = await asyncio.to_thread(_run_files_root, state, chat)
+    if not files:
+        return
+    reopened = await asyncio.to_thread(swarm_files.reopen_goal_after_close, files, rt.clock())
+    if reopened:
+        await _note_decision(state, chat, "a new goal starts after the closed one")
+
+
 async def close_goal(
     state: Any, rt: swarm_runtime.SwarmRuntime, chat: str, reason: str
 ) -> dict[str, Any]:
@@ -2117,6 +2172,10 @@ async def close_goal(
     # Each abandoned worker's running turn, and every member turn of the goal's runs,
     # is stopped; the chat stays watched until they have all ended, then the line is
     # rewritten (internal build on b9a7ee4: a worker's turn settled 7 min later).
+    if files:
+        await asyncio.to_thread(
+            functools.partial(swarm_files.write_goal, files, "closed", rt.clock(), reason=reason)
+        )
     stopped = await rt.stop_goal_turns(sb.chat_of(chat), workers)
     await note_final_goal_total(state, rt, chat)
     return {"items": items, "requests": requests, "refused": refused, "stopped": stopped}
@@ -2170,6 +2229,9 @@ async def side_worker_model(state: Any, caller_key: str, agent: str) -> str:
     if root is None:
         return ""
     chat = str(getattr(root, "key", "") or "")
+    rt = swarm_runtime._RUNTIME
+    if rt is not None:
+        await reopen_goal(state, rt, chat)
     model = chat_model(state, chat)
     if model:
         await _note_decision(state, chat, f"{agent} opens on {model}, the chat's model")

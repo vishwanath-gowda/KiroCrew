@@ -251,9 +251,21 @@ def wake_text(reasons: list[str]) -> str:
     return f"{WAKE_PREFIX} {body}. Call swarm_read for the board and what changed for you."
 
 
+#: What a facilitator wake keeps of its reasons; anything else becomes a space.
+_WAKE_UNSAFE_RE: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9 :;,.@()#_/'?=+%-]")
+#: The longest facilitator wake text Kiro Crew writes.
+FAC_WAKE_MAX_CHARS: Final[int] = 900
+
+
 def facilitator_wake_text(reason: str) -> str:
-    """A wake for the facilitator, from Kiro Crew's own words."""
-    safe = reason if _SAFE_REASON_RE.match(reason or "") else "the swarm board changed"
+    """A wake for the facilitator, from Kiro Crew's own words.
+
+    Characters outside a plain set become spaces and the text is cut at
+    :data:`FAC_WAKE_MAX_CHARS`; a reason is never swapped for a generic line, which
+    hid what a wake was for (a person's answer, a file path in a card, a worker's
+    report: e2e v5 N20, v6 M2)."""
+    safe = " ".join(_WAKE_UNSAFE_RE.sub(" ", reason or "").split())[:FAC_WAKE_MAX_CHARS]
+    safe = safe or "the swarm board changed"
     return f"{WAKE_PREFIX} {safe}. Call swarm_status and tell the person what they need to know."
 
 
@@ -521,6 +533,11 @@ class SwarmRuntime:
         self._card_waits: dict[str, dict[str, dict[str, Any]]] = {}
         self._end_waits: dict[str, list[dict[str, Any]]] = {}
         self._card_woken: set[tuple[str, str]] = set()
+        #: Swarm mode chats whose work ledger is watched, each item's last seen
+        #: ``(state, status, last report)``, and when the ledgers were last read.
+        self._ledger_watch: set[str] = set()
+        self._ledger_seen: dict[tuple[str, str], tuple[str, str, str]] = {}
+        self._ledger_read_at = 0.0
         #: Held runs whose stopped turns have all ended: when that was seen.
         self._hold_quiet: dict[str, float] = {}
         #: Runs whose idle members already woke the orchestrator once (``_idle_wake``).
@@ -734,6 +751,10 @@ class SwarmRuntime:
                 await self._orphans(root, corrupt=True)
             except Exception:
                 logger.warning("swarm tick failed for %s", root, exc_info=True)
+        try:
+            await self._ledger_tick()
+        except Exception:
+            logger.warning("swarm: the worker ledger pass failed", exc_info=True)
         try:
             await self._late_settle_tick()
         except Exception:
@@ -2008,6 +2029,74 @@ class SwarmRuntime:
             return
         await self._flush_facilitator(chat)
 
+    async def wake_orchestrator(self, chat: str, reason: str, *, urgent: bool = False) -> None:
+        """Wake Swarm mode chat *chat*'s orchestrator about the chat itself (its workers,
+        its goal), not one run: coalesced with run wakes like :meth:`wake_facilitator`."""
+        pending = self._fac_pending.setdefault(chat, [])
+        if reason not in pending:
+            pending.append(reason)
+        if not urgent and self.clock() - self._fac_wake_at.get(chat, 0.0) < WAKE_MIN_GAP_SECS:
+            return
+        await self._flush_facilitator(chat)
+
+    def watch_ledger(self, chat: str) -> None:
+        """Watch Swarm mode chat *chat*'s work ledger: every worker report of done,
+        question or blocked, and every item closed, wakes its orchestrator
+        (``_ledger_tick``; e2e v6, GPT M2)."""
+        self._ledger_watch.add(chat)
+
+    async def _ledger_tick(self) -> None:
+        if self.clock() - self._ledger_read_at < SETTLE_EVERY_SECS:
+            return
+        self._ledger_read_at = self.clock()
+        from kiro_crew import session_ledger
+        from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
+
+        for chat in sorted(self._ledger_watch):
+            key = session_ledger.ledger_key(chat)
+            try:
+                items = await asyncio.to_thread(
+                    lambda: (
+                        list(ledger_routes.list_own_items(key))
+                        if ledger_routes.has_own_ledger(key)
+                        else []
+                    )
+                )
+            except Exception:
+                logger.debug("swarm: ledger of %s not read", chat, exc_info=True)
+                continue
+            for it in items:
+                await self._ledger_item_seen(chat, it)
+
+    async def _ledger_item_seen(self, chat: str, it: Any) -> None:
+        item_id = str(getattr(it, "item_id", "") or "")
+        if not item_id:
+            return
+        state = str(getattr(it, "state", "") or "")
+        status = str(getattr(it, "status", "") or "")
+        reported = str(getattr(it, "last_report_at", "") or "")
+        sig = (state, status, reported)
+        mark = (chat, item_id)
+        before = self._ledger_seen.get(mark)
+        self._ledger_seen[mark] = sig
+        if before is None or before == sig:
+            return
+        title = " ".join(str(getattr(it, "title", "") or "").split())[:120]
+        if state != before[0] and state in ("accepted", "rejected", "abandoned"):
+            await self.wake_orchestrator(
+                chat,
+                f"worker item {item_id} ({title}) is {state}: continue with the next step "
+                "of your plan (swarm_status shows it)",
+                urgent=True,
+            )
+        elif status in ("done", "question", "blocked") and (status, reported) != before[1:]:
+            summary = " ".join(str(getattr(it, "summary", "") or "").split())[:200]
+            await self.wake_orchestrator(
+                chat,
+                f"worker item {item_id} ({title}) reported {status}: {summary}",
+                urgent=True,
+            )
+
     async def _flush_facilitator(self, chat: str) -> None:
         pending = self._fac_pending.pop(chat, [])
         if not pending:
@@ -3109,6 +3198,12 @@ def post_gate_refusal(
     except OSError:
         return "the post could not be logged to notes/posts.md, so it is not sent"
     return ""
+
+
+def watch_ledger_of(chat: str) -> None:
+    """Have the gateway's runtime watch *chat*'s work ledger (a no-op before it runs)."""
+    if _RUNTIME is not None:
+        _RUNTIME.watch_ledger(chat)
 
 
 def admit_turn(slot: Any) -> str:

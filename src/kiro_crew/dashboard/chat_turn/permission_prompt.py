@@ -104,6 +104,31 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _fire
 
 
+async def _swarm_dispatch_not_done(slot: object, event: object, outcome: str) -> None:
+    """A Swarm mode orchestrator's ``work_dispatch`` whose card was rejected or not
+    answered wakes it with "dispatch not done", so it retries or tells the person
+    instead of the step disappearing (e2e v6, GPT M2). Every other call: nothing."""
+    try:
+        if getattr(event, "mcp_server_name", "") != "kirocrew-dashboard":
+            return
+        if getattr(event, "tool_name", "") != "work_dispatch":
+            return
+        from kiro_crew import swarm_mode
+        from kiro_crew.dashboard import swarm_runtime
+
+        rt = swarm_runtime._RUNTIME
+        if rt is None or not swarm_mode.slot_is_swarm_root(slot):
+            return
+        why = "was not answered in time" if "time" in outcome else "was rejected"
+        await rt.wake_orchestrator(
+            str(getattr(slot, "key", "") or ""),
+            f"dispatch not done: its approval card {why}; retry the dispatch or tell the "
+            "person what waits on it",
+        )
+    except Exception:  # noqa: BLE001 - the card's own answer already stands
+        pass
+
+
 async def _on_permission_prompt(
     turn: _ChatTurn, event
 ) -> Literal[_Flow.BREAK, _Flow.CONTINUE] | None:
@@ -732,6 +757,7 @@ async def _on_permission_prompt(
     # rejection the transcript shows as approved. The
     # delivery-failure arms above guard their own auto-reject the
     # same way (``if not fut.done()``).
+    _card_timed_out = False
     outcome = "rejected"
     # Per-SLOT, not the global config: `approval_timeout_for` is what
     # gives an app-owned worker with no human responder the background
@@ -847,6 +873,7 @@ async def _on_permission_prompt(
             outcome = await asyncio.wait_for(fut, timeout=_approval_window)
     except asyncio.TimeoutError:
         outcome = "rejected"
+        _card_timed_out = True
         # Name the real cause: an unanswered prompt is otherwise
         # indistinguishable from a generic turn timeout whenever the
         # window outlives the turn ceiling and the turn dies first
@@ -1011,6 +1038,10 @@ async def _on_permission_prompt(
             by=("host" if (_host_deny_cause or _host_cancelled or _host_stopped) else ""),
             cause=_host_deny_cause,
         )
+        if _crew_log_decision != "approved":
+            await _swarm_dispatch_not_done(
+                slot, event, "timeout" if _card_timed_out else str(outcome)
+            )
         trace_steps.approval_closed(
             _trace_approval,
             approved=_crew_log_decision == "approved",

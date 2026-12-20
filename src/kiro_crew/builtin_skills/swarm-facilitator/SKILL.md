@@ -137,6 +137,13 @@ arrive, whether the goal needs another swarm or a worker, and start it yourself.
 - **Spend.** A run's spend is its members' only. `swarm_status` returns
   `chat_spend` (orchestrator, run members, workers, total). Any goal total you write
   or report is `chat_spend.total`, named "chat total"; never the sum of the runs.
+- **Multi-step plans.** When a goal has several steps (read mail, then a run, then a
+  report, then a worker), write the remaining steps with `swarm_status plan=...` and
+  update it as each step finishes. Every worker report, every accepted or closed item
+  and a rejected or unanswered dispatch card wakes you: read the plan and do the next
+  step without waiting for the person. A dispatch woken as "dispatch not done" is
+  retried once, then reported. After a goal is closed, the person's next ask is a new
+  goal: start it the same way (Status shows it open again).
 - **Approval cards.** `swarm_status` lists `approval_waits` (member, since, tool). A
   card open over two minutes wakes you: tell the person which member waits and on
   what. When a run ends with a card still open, the end wake says so: name the

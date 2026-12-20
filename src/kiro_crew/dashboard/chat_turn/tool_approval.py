@@ -540,6 +540,23 @@ _SWARM_ORCHESTRATOR_SKILLS: Final[frozenset[str]] = frozenset(
 )
 
 
+def _swarm_own_worker_send(state: Any, slot: Any, event: Any) -> bool:
+    """A Swarm mode orchestrator's own ``session_send`` (plain or steer) to a worker it
+    created that is bound to an open item on its own ledger (e2e v6, GPT M1). The
+    identity, the target and the vouched creator are checked as Conductor mode's
+    own-child send is; any other target, a closed item, or an operator confirm
+    pattern keeps the card."""
+    if not _targets_own_child(state, slot, event, frozenset({"session_send"})):
+        return False
+    if _operator_confirms_call(state, event):
+        return False
+    from kiro_crew.agent_sdk import mcp_call_arguments
+    from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+    target = mcp_call_arguments(event, event.mcp_server_name, event.tool_name).get("target")
+    return isinstance(target, str) and swarm_routes.worker_bound_to_open_item(slot.key, target)
+
+
 def _native_skill_load(pair: tuple[str, str], event: Any) -> bool:
     """Whether *event* is a backend's own load of one of the orchestrator's skills."""
     if pair[0] or pair[1] not in _NATIVE_SKILL_TOOLS:
@@ -568,6 +585,10 @@ def _swarm_orchestrator_cleanup(state: Any, slot: Any, event: Any) -> bool:
             str(getattr(event, "mcp_server_name", "") or ""),
             str(getattr(event, "tool_name", "") or ""),
         )
+        if pair == ("kirocrew-dashboard", "session_send"):
+            return swarm_mode.slot_is_swarm_root(slot) and _swarm_own_worker_send(
+                state, slot, event
+            )
         if pair not in _SWARM_ORCHESTRATOR_CLEANUP and not _native_skill_load(pair, event):
             return False
         if not swarm_mode.slot_is_swarm_root(slot):

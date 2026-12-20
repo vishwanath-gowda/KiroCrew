@@ -169,6 +169,14 @@ _TOOLS: list[dict[str, Any]] = [
                     "maxLength": 4000,
                     "description": "The person's words to post as a note every member reads.",
                 },
+                "plan": {
+                    "type": "string",
+                    "maxLength": 8000,
+                    "description": (
+                        "The remaining steps of your plan, replacing notes/plan.md: Status "
+                        "shows it, and every wake should continue from it."
+                    ),
+                },
                 "close_goal": {
                     "type": "string",
                     "maxLength": 480,

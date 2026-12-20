@@ -111,6 +111,9 @@ export interface SwarmBoard {
   poster_dry_run?: boolean
   /** The orchestrator's own model (the chat's pick), "" for the gateway default. */
   orchestrator_model?: string
+  /** The goal's state (notes/goal.json) and the orchestrator's remaining plan. */
+  goal?: { state?: string; at?: number; reason?: string; after_close?: number }
+  plan?: string
   /** The largest member cap a brief may set (`agent.swarm_max_member_cap`). */
   max_member_cap?: number
   /** Members waiting on a person's approval card, oldest first. */
