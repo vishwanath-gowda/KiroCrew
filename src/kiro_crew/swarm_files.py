@@ -166,6 +166,25 @@ def append_decision(run_root: Path | str, line: str) -> Path:
     return path
 
 
+def drop_lines(run_root: Path | str, name: str, marker: str) -> int:
+    """Remove the lines holding *marker* from the notes file *name*, atomically; how
+    many. For a line Kiro Crew owns (the final goal total), never a person's text."""
+    import os
+
+    path = notes_dir(run_root) / name
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    except OSError:
+        return 0
+    kept = [ln for ln in lines if marker not in ln]
+    if len(kept) == len(lines):
+        return 0
+    tmp = path.with_name(f".{name}.tmp")
+    tmp.write_text("".join(kept), encoding="utf-8")
+    os.replace(tmp, path)
+    return len(lines) - len(kept)
+
+
 def write_run_index(run_root: Path | str, rows: list[dict[str, object]]) -> Path:
     """Write the chat's run index (``notes/runs.json``) atomically; its path."""
     import json

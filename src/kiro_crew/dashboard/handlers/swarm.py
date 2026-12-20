@@ -1776,6 +1776,9 @@ def _chat_total_text(chat_spend: dict[str, Any]) -> str:
 
 
 FINAL_GOAL_TOTAL_PREFIX: Final[str] = "final goal total"
+#: What only Kiro Crew's own final-total line holds (an orchestrator line that says
+#: "final goal total" is never replaced).
+FINAL_GOAL_TOTAL_MARK: Final[str] = "(chat_spend.total, written by Kiro Crew"
 
 
 async def note_final_goal_total(state: Any, rt: swarm_runtime.SwarmRuntime, chat: str) -> str:
@@ -1802,7 +1805,7 @@ async def note_final_goal_total(state: Any, rt: swarm_runtime.SwarmRuntime, chat
     chat_spend = _view(rt, key, events).get("chat_spend") or {}
     line = (
         f"{FINAL_GOAL_TOTAL_PREFIX} {float(chat_spend.get('total') or 0):g} credits "
-        f"(chat_spend.total, written by Kiro Crew after the orchestrator's last turn "
+        f"{FINAL_GOAL_TOTAL_MARK} after the orchestrator's last turn "
         f"settled): orchestrator {float(chat_spend.get('facilitator') or 0):g}, run members "
         f"{float(chat_spend.get('members') or 0):g}, workers "
         f"{float(chat_spend.get('workers') or 0):g}"
@@ -1815,12 +1818,15 @@ async def note_final_goal_total(state: Any, rt: swarm_runtime.SwarmRuntime, chat
         prior = [
             ln
             for ln in path.read_text(encoding="utf-8").splitlines()
-            if FINAL_GOAL_TOTAL_PREFIX in ln
+            if FINAL_GOAL_TOTAL_MARK in ln
         ]
     except OSError:
         prior = []
-    if prior and prior[-1].endswith(line):
+    if len(prior) == 1 and prior[0].endswith(line):
         return ""
+    # One line per chat: an earlier total (written before the goal went on) is
+    # replaced, so the file's final total is the one after the goal closed.
+    await asyncio.to_thread(swarm_files.drop_lines, files, "decisions.md", FINAL_GOAL_TOTAL_MARK)
     await _note_decision(state, key, line)
     return line
 

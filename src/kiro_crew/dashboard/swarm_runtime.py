@@ -443,9 +443,10 @@ class SwarmRuntime:
         self._host_read_at = 0.0
         #: Ended runs whose facilitator wake waits for the final settle.
         self._end_wake_pending: set[str] = set()
-        #: Chats whose run ended, watched until the orchestrator's next turn settles:
-        #: ``{chat: when it was first seen idle}`` (0 while it runs). Then the gateway
-        #: writes the reconciled final goal total (e2e v4, GPT M1).
+        #: Chats that had a run, watched for the rest of the process: ``{chat: when the
+        #: orchestrator was first seen idle}`` (0 while it runs, -1 once this idle spell
+        #: was settled). Each settled idle spell with nothing open writes or rewrites the
+        #: chat's one final goal total line (e2e v4, GPT M1; smoke on b055d84).
         self._goal_watch: dict[str, float] = {}
         #: ``session -> (pending approval ids, first seen)``: a member waiting on a
         #: person's approval card, shown on the panel (e2e v1).
@@ -675,11 +676,15 @@ class SwarmRuntime:
             if getattr(slot, "running", False) or any(sb.chat_of(r) == chat for r in self._roots):
                 self._goal_watch[chat] = 0.0
                 continue
+            if self._goal_watch[chat] < 0:
+                continue  # this idle spell is already settled
             since = self._goal_watch[chat] or now
             self._goal_watch[chat] = since
             if now - since < GOAL_CLOSE_SETTLE_SECS:
                 continue
-            self._goal_watch.pop(chat, None)
+            # Kept watched: a later worker report or the goal's close runs the
+            # orchestrator again, and its next settled idle spell rewrites the line.
+            self._goal_watch[chat] = -1.0
             from kiro_crew.dashboard.handlers import swarm as swarm_routes
 
             await swarm_routes.note_final_goal_total(self.state, self, chat)
@@ -2708,6 +2713,10 @@ def member_write_in_scope(slot: Any, tool: str, paths: list[str]) -> bool:
     return True
 
 
+#: Shell tools: a call that may write any path it names.
+_SHELL_TOOLS: Final[frozenset[str]] = frozenset(
+    {"execute_bash", "shell", "bash", "Bash", "execute", "terminal", "run_command", "execute_cmd"}
+)
 #: Posts ``swarm_publish`` approved and not yet sent: ``{poster session: intent}``.
 #: One at a time per poster; the gate consumes it on the matching Slack call.
 POST_INTENTS: dict[str, dict[str, str]] = {}
@@ -2750,7 +2759,10 @@ def post_gate_refusal(
         return ""
     from kiro_crew import swarm_files
 
-    if any(isinstance(p, str) and swarm_files.is_person_only(p) for p in paths):
+    writes = tool in MEMBER_WRITE_TOOLS or tool in _SHELL_TOOLS
+    if writes and any(isinstance(p, str) and swarm_files.is_person_only(p) for p in paths):
+        # A read (fs_read, grep) of the file is allowed: the orchestrator reads which
+        # destinations the person listed. A shell call may write, so it is refused.
         return "notes/destinations.md is the person's own: Swarm mode sessions do not write it"
     if tool not in swarm_mode.POSTER_TOOLS or not server or server.startswith("kirocrew-"):
         return ""

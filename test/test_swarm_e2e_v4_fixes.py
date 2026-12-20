@@ -421,3 +421,64 @@ def test_the_posts_log_template_and_destinations_template_exist(tmp_path: Path) 
     assert (
         json.dumps(sorted(swarm_files.posted_keys(tmp_path / "swarm-runs" / "c" / "run-1"))) == "[]"
     )
+
+
+# ── smoke on b055d84: the total at goal close, and reading destinations.md ─
+
+
+def test_the_final_total_is_rewritten_when_the_goal_closes_after_more_work(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path  # noqa: F811
+) -> None:
+    # Smoke: one line at 8.6304 after the run ended; the goal went on (workers,
+    # requests) and closed at 23.3562, but no second line was written.
+    from kiro_crew.dashboard.handlers import swarm as routes
+
+    rows = _usage(monkeypatch)
+    run_root = tmp_path / "ws" / "swarm-runs" / ROOT / "run-1"
+    monkeypatch.setattr(routes, "_run_files_root", lambda state, key: str(run_root))
+    spend = {"fac": 2.213, "workers": 0.0}
+    monkeypatch.setattr(routes, "_usage_total", lambda root: spend["fac"])
+    monkeypatch.setattr(
+        routes, "_workers", lambda root: [{"spend": spend["workers"]}] if spend["workers"] else []
+    )
+    _start(env, members_at_start=2, budget_credits=40)
+    rt = env["rt"]
+    _run(_settle_dispatch(rt))
+    k1, _ = _members(env)
+    rows[k1] = [(env["clock"][0] + 1, 6.4174, 60.0)]
+    _run(rt.finish(ROOT, sb.STATE_STOPPED, "person", who=sb.PERSON))
+    env["clock"][0] += srt.FINAL_SETTLE_DELAY_SECS + 1
+    _run(rt.tick_root(ROOT))
+    _run(rt._goal_close_tick())
+    env["clock"][0] += srt.GOAL_CLOSE_SETTLE_SECS + 1
+    _run(rt._goal_close_tick())
+    decisions = run_root.parent / "notes" / "decisions.md"
+    assert "final goal total 8.6304 credits" in decisions.read_text()
+    # The goal goes on: workers report and the orchestrator works, then closes it.
+    env["state"].slots[ROOT].running = True
+    _run(rt._goal_close_tick())
+    spend.update(fac=13.5909, workers=3.3479)
+    env["state"].slots[ROOT].running = False
+    _run(rt._goal_close_tick())
+    env["clock"][0] += srt.GOAL_CLOSE_SETTLE_SECS + 1
+    _run(rt._goal_close_tick())
+    finals = [ln for ln in decisions.read_text().splitlines() if "final goal total" in ln]
+    route = routes._view(rt, ROOT, _events())["chat_spend"]
+    assert route["total"] == pytest.approx(23.3562)
+    assert len(finals) == 1 and "final goal total 23.3562 credits" in finals[0]
+    # Idempotent: more idle ticks write nothing new.
+    before = decisions.read_text()
+    env["clock"][0] += srt.GOAL_CLOSE_SETTLE_SECS + 1
+    _run(rt._goal_close_tick())
+    assert decisions.read_text() == before
+
+
+def test_a_swarm_session_reads_destinations_but_never_writes_it() -> None:
+    path = "/ws/swarm-runs/chat-1/notes/destinations.md"
+    orchestrator = SimpleNamespace(key="o", agent=swarm_mode.SWARM_AGENT)
+    member = SimpleNamespace(key="m", agent=swarm_mode.SWARM_MEMBER_OPEN_AGENT)
+    for slot in (orchestrator, member):
+        assert srt.post_gate_refusal(slot, "", "fs_read", {}, [path]) == ""
+        assert srt.post_gate_refusal(slot, "", "grep", {}, [path]) == ""
+        for writer in ("fs_write", "str_replace", "execute_bash"):
+            assert "person's own" in srt.post_gate_refusal(slot, "", writer, {}, [path])
