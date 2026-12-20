@@ -8674,6 +8674,7 @@
       "in_flight_note": "arka uç bir turu yalnızca bitince faturalıyorsa {{rate}}/sn ile tahmin edilir",
       "needed": "Şunun üstüne çıkar",
       "needed_detail": "{{n}} kredi çalıştırmanın sürmesini sağlar",
+      "self_release_detail": "artırma gerekmez: durdurulan turlar hesaplanıyor, bekletme kendiliğinden kalkar ({{budget}} içinden yaklaşık {{n}} kullanıldı)",
       "orchestrator_model": "Orkestratör modeli",
       "requests": "Bir kişiyi bekliyor",
       "request_item": "{{id}}: {{what}} (sorumlu {{owner}}, son tarih {{due}})",

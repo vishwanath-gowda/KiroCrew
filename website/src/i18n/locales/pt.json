@@ -8855,6 +8855,7 @@
       "in_flight_note": "estimado em {{rate}}/s quando o backend cobra um turno só no fim",
       "needed": "Aumentar acima de",
       "needed_detail": "{{n}} créditos deixam a execução seguir",
+      "self_release_detail": "não é preciso aumentar: os turnos parados estão sendo liquidados e a retenção se libera sozinha (cerca de {{n}} de {{budget}} usados)",
       "orchestrator_model": "Modelo do orquestrador",
       "requests": "Aguardando uma pessoa",
       "request_item": "{{id}}: {{what}} (responsável {{owner}}, prazo {{due}})",

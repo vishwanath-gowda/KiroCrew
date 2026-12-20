@@ -530,7 +530,11 @@ _SWARM_ORCHESTRATOR_CLEANUP: Final[frozenset[tuple[str, str]]] = frozenset(
 )
 #: A backend's own skill-load tool (titled "Load skill: <name>"), answered only for
 #: the orchestrator's two mapped skills.
-_NATIVE_SKILL_TOOLS: Final[frozenset[str]] = frozenset({"skill", "use_skill", "load_skill"})
+_NATIVE_SKILL_TOOLS: Final[frozenset[str]] = frozenset(
+    # disclose_context is the 6790 backend's ("Load skill: swarm-facilitator", e2e v6
+    # Opus N21); its ``id`` reads ``skill::<name>``.
+    {"skill", "use_skill", "load_skill", "disclose_context"}
+)
 _SWARM_ORCHESTRATOR_SKILLS: Final[frozenset[str]] = frozenset(
     {"swarm-facilitator", "goal-conductor"}
 )
@@ -543,7 +547,12 @@ def _native_skill_load(pair: tuple[str, str], event: Any) -> bool:
     raw = getattr(event, "raw_tool_params", None)
     if not isinstance(raw, dict):
         return False
-    name = str(raw.get("name") or raw.get("skill") or raw.get("skill_name") or "")
+    name = str(raw.get("name") or raw.get("skill") or raw.get("skill_name") or raw.get("id") or "")
+    if pair[1] == "disclose_context":
+        # Only a skill disclosure: any other context id takes the normal approval.
+        if not name.startswith("skill::"):
+            return False
+        name = name.removeprefix("skill::")
     return name.rsplit("/", 1)[-1] in _SWARM_ORCHESTRATOR_SKILLS
 
 

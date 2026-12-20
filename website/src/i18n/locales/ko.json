@@ -8533,6 +8533,7 @@
       "in_flight_note": "턴이 끝날 때만 청구하는 백엔드에서는 {{rate}}/초로 추정",
       "needed": "다음보다 높게 증액",
       "needed_detail": "{{n}} 크레딧이면 실행이 계속됩니다",
+      "self_release_detail": "증액 필요 없음: 멈춘 턴이 정산되면 보류가 자동으로 풀립니다 ({{budget}} 중 약 {{n}} 사용)",
       "orchestrator_model": "오케스트레이터 모델",
       "requests": "사람의 응답 대기",
       "request_item": "{{id}}: {{what}} (담당 {{owner}}, 기한 {{due}})",

@@ -892,6 +892,21 @@ async def _note_decision(state: Any, key: str, line: str) -> None:
         logger.debug("swarm: decision not noted for %s", key, exc_info=True)
 
 
+def _shown_needed(needed: float | None, budget: float | None) -> float | None:
+    """The raise figure for Status: ``None`` when the stop line is already below the
+    budget (that hold lifts by itself, :func:`_self_release`)."""
+    if needed is not None and budget is not None and needed < budget:
+        return None
+    return _raise_to(needed, budget)
+
+
+def _self_release(needed: float | None, budget: float | None) -> dict[str, float] | None:
+    """``{"needed", "budget"}`` when the hold needs no raise, else ``None``."""
+    if needed is None or budget is None or needed >= budget:
+        return None
+    return {"needed": round(needed, 2), "budget": budget}
+
+
 def _raise_to(needed: float | None, budget: float | None) -> float | None:
     """The smallest raise the panel names: the stop rule's figure, and always above
     the budget now set (a raise must exceed it)."""
@@ -941,7 +956,10 @@ def _view(
             "rate": round(ledger.rate, 4),
             "over": round(ledger.over, 4),
             "spend_rate": round(ledger.spend_rate(), 4),
-            "needed": _raise_to(rt.budget_needed(key, events), sb.budget_of(events)),
+            "needed": _shown_needed(rt.budget_needed(key, events), sb.budget_of(events)),
+            # Below the budget the run already has: the hold lifts by itself once the
+            # stopped turns settle; never shown as a raise above the budget (v6 N22).
+            "self_release": _self_release(rt.budget_needed(key, events), sb.budget_of(events)),
             # A raise to ``needed`` releases the hold; this one also lets each live
             # member finish one turn at the run model's rate (e2e v3, Opus N9).
             "finish_turn": _finish_turn(rt, key, events, ledger),
@@ -1240,6 +1258,9 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             # The person's raises, so the orchestrator reports them (e2e v4, Opus N15),
             # and what the goal still waits on from a person.
             view["budget_changes"] = full.get("budget_changes") or []
+            # Each member's open approval card (since, tool), so an unanswered card
+            # is named as the cause (e2e v6, Opus N23).
+            view["approval_waits"] = full.get("approval_waits") or []
             view["requests"] = full.get("requests") or []
             if decision:
                 await _note_decision(state, chat, f"{decision} [{_chat_total_text(chat_spend)}]")

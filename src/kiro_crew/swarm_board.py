@@ -941,7 +941,9 @@ def run_state(events: list[dict[str, Any]], now: float | None = None) -> str:
             if state != STATE_BUDGET:
                 before_budget = state
             state = STATE_BUDGET
-        elif kind == "budget_raised" and state == STATE_BUDGET:
+        elif kind in ("budget_raised", "hold_released") and state == STATE_BUDGET:
+            # A raise, or Kiro Crew's own release once the stopped turns settled
+            # with room left in the budget (e2e v6, Opus N22).
             state = before_budget
         elif kind == "accepted":
             state = STATE_ACCEPTED
@@ -1387,6 +1389,12 @@ def _relevant(
             f"the budget was raised to {ev.get('to')}: the run is running again, keep working",
             True,
         )
+    if kind == "hold_released":
+        return (
+            f"the budget hold is released (settled {ev.get('settled')} of {ev.get('budget')}): "
+            "the run is running again, keep working",
+            True,
+        )
     if kind == "note":
         return "the person left a note on the board", False
     if kind == "post" and who == PERSON:
@@ -1468,7 +1476,12 @@ def changes_for(events: list[dict[str, Any]], slot: str, upto: int = 0) -> list[
     # A budget_reached a later raise cleared is history, not news: a member reading
     # it after the raise stopped itself (e2e v2).
     last_raise = max(
-        (int(e.get("seq") or 0) for e in events if e.get("kind") == "budget_raised"), default=0
+        (
+            int(e.get("seq") or 0)
+            for e in events
+            if e.get("kind") in ("budget_raised", "hold_released")
+        ),
+        default=0,
     )
     for i, ev in enumerate(events):
         if int(ev.get("seq") or 0) <= last:

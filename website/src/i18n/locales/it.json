@@ -8855,6 +8855,7 @@
       "in_flight_note": "stimato a {{rate}}/s dove il backend addebita un turno solo alla fine",
       "needed": "Alza oltre",
       "needed_detail": "{{n}} crediti fanno proseguire l’esecuzione",
+      "self_release_detail": "nessun aumento necessario: i turni fermati si stanno saldando e la sospensione si toglie da sola (circa {{n}} di {{budget}} usati)",
       "orchestrator_model": "Modello dell’orchestratore",
       "requests": "In attesa di una persona",
       "request_item": "{{id}}: {{what}} (responsabile {{owner}}, scadenza {{due}})",

@@ -8533,6 +8533,7 @@
       "in_flight_note": "ターン終了時にのみ課金するバックエンドでは {{rate}}/秒 で見積もり",
       "needed": "次より上に増額",
       "needed_detail": "{{n}} クレジットで実行が続きます",
+      "self_release_detail": "増額は不要です: 停止したターンの精算後、保留は自動で解除されます（{{budget}} のうち約 {{n}} 使用）",
       "orchestrator_model": "オーケストレーターのモデル",
       "requests": "人の対応待ち",
       "request_item": "{{id}}: {{what}}（担当 {{owner}}、期限 {{due}}）",

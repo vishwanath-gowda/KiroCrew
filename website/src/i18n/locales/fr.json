@@ -8855,6 +8855,7 @@
       "in_flight_note": "estimé à {{rate}}/s quand le backend ne facture un tour qu’à sa fin",
       "needed": "Augmenter au-delà de",
       "needed_detail": "{{n}} crédits permettent à l’exécution de continuer",
+      "self_release_detail": "aucune augmentation nécessaire : les tours arrêtés sont réglés et la suspension se lève d’elle-même (environ {{n}} sur {{budget}} utilisés)",
       "orchestrator_model": "Modèle de l’orchestrateur",
       "requests": "En attente d’une personne",
       "request_item": "{{id}} : {{what}} (responsable {{owner}}, échéance {{due}})",

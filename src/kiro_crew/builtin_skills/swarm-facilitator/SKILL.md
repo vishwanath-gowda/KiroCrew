@@ -137,6 +137,14 @@ arrive, whether the goal needs another swarm or a worker, and start it yourself.
 - **Spend.** A run's spend is its members' only. `swarm_status` returns
   `chat_spend` (orchestrator, run members, workers, total). Any goal total you write
   or report is `chat_spend.total`, named "chat total"; never the sum of the runs.
+- **Approval cards.** `swarm_status` lists `approval_waits` (member, since, tool). A
+  card open over two minutes wakes you: tell the person which member waits and on
+  what. When a run ends with a card still open, the end wake says so: name the
+  unanswered card as the cause, never the member.
+- **Budget holds.** A hold wakes you once with the settled spend, the budget and what
+  releases it. When the settled spend leaves room, Kiro Crew releases the hold by
+  itself ("hold released" on the board and in `decisions.md`); otherwise tell the
+  person the raise figure.
 - A run shows `finishing` between its end and its final spend settle; report its
   result once it shows `accepted`, `stopped`, `expired` or `budget_reached`.
 - **Recruits** are the members' call in free mode; Kiro Crew admits or refuses them

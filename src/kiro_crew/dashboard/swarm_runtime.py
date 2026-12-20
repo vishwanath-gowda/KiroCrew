@@ -134,6 +134,58 @@ def model_rate(model: str) -> float:
     return credits / secs if secs > 0 else _table_rate(model)
 
 
+#: Models already seeded from this gateway's past member turns (``seed_model_turns``).
+_SEEDED: set[str] = set()
+#: How many recent boards and days of usage the seed reads.
+SEED_BOARDS: Final[int] = 32
+SEED_DAYS: Final[float] = 7.0
+
+
+def seed_model_turns(model: str) -> int:
+    """Teach *model*'s rate from this gateway's own past Swarm member turns of it, once
+    per process, when none has settled yet: the first hold of a run otherwise rests
+    on the table default (e2e v6, Opus N22: 0.09/s against a real 0.062/s). Reads the
+    newest :data:`SEED_BOARDS` boards' member sessions. Blocking; the turns taught."""
+    if not model or model in _SEEDED or _MODEL_TURNS.get(model):
+        return 0
+    _SEEDED.add(model)
+    taught = 0
+    try:
+        from datetime import datetime
+
+        from kiro_crew.dashboard.handlers.usage_spend import slot_turn_usage
+
+        keys = sorted(sb.list_board_keys())[-SEED_BOARDS:]
+        for key in keys:
+            try:
+                events = sb.read_events(key)
+            except sb.SwarmError:
+                continue
+            brief_model = str((sb.brief_of(events) or {}).get("model") or "")
+            if brief_model and brief_model != model:
+                continue
+            for row in sb.slots_of(events).values():
+                session = row.get("session")
+                if not session or row.get("role") != sb.ROLE_MEMBER:
+                    continue
+                for use in slot_turn_usage(session, SEED_DAYS):
+                    c, d, ts = use.get("credits"), use.get("duration_ms"), use.get("ts") or ""
+                    if use.get("model") not in (None, "", model):
+                        continue
+                    if not isinstance(c, (int, float)) or not isinstance(d, (int, float)):
+                        continue
+                    try:
+                        at = datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()
+                    except ValueError:
+                        continue
+                    before = len(_MODEL_TURNS.get(model) or {})
+                    record_member_turn(model, session, str(ts), at, float(c), float(d) / 1000.0)
+                    taught += len(_MODEL_TURNS.get(model) or {}) - before
+    except Exception:
+        logger.debug("swarm: model rate seed failed for %s", model, exc_info=True)
+    return taught
+
+
 def model_turn_secs(model: str) -> float:
     """The length of one member turn on *model*: the weighted mean of its recent settled
     member turns (as :func:`model_rate`), else :data:`START_TURN_SECS`."""
@@ -153,6 +205,12 @@ def model_rate_prior(model: str, now: float) -> float:
 
 
 WAKE_MIN_GAP_SECS: Final[float] = 60.0
+#: How long a member's approval card may stay open before the orchestrator is woken
+#: once to tell the person.
+CARD_WAKE_SECS: Final[float] = 120.0
+#: How long after a hold's stopped turns have all ended (and one settle has run)
+#: before Kiro Crew checks whether the settled spend leaves room to release it.
+HOLD_RELEASE_SETTLE_SECS: Final[float] = 20.0
 #: How long every member of a running run may be idle, with no open proposal, before
 #: the orchestrator is woken once.
 IDLE_WAKE_SECS: Final[float] = 120.0
@@ -458,6 +516,13 @@ class SwarmRuntime:
         self._goal_close_keys: dict[str, set[str]] = {}
         #: Ended runs owed one more settle: ``{root: when}`` (``_late_settle_tick``).
         self._late_settle: dict[str, float] = {}
+        #: Members' open approval cards per run at the last tick, the cards open at a
+        #: run's end, and the cards that already woke the orchestrator.
+        self._card_waits: dict[str, dict[str, dict[str, Any]]] = {}
+        self._end_waits: dict[str, list[dict[str, Any]]] = {}
+        self._card_woken: set[tuple[str, str]] = set()
+        #: Held runs whose stopped turns have all ended: when that was seen.
+        self._hold_quiet: dict[str, float] = {}
         #: Runs whose idle members already woke the orchestrator once (``_idle_wake``).
         self._idle_woken: set[str] = set()
         #: ``session -> (pending approval ids, first seen)``: a member waiting on a
@@ -754,6 +819,7 @@ class SwarmRuntime:
             self.budgets[root] = _Budget(sb.brief_of(events) or {})
             model = str((sb.brief_of(events) or {}).get("model") or "")
             self.budgets[root].model = await asyncio.to_thread(_resolve_model, model)
+            await asyncio.to_thread(seed_model_turns, self.budgets[root].model)
             await self._settle(root, events, force=True)
             await self._write_manifest(root)
         deadline = sb.deadline_of(events)
@@ -761,8 +827,7 @@ class SwarmRuntime:
             await self.expire(root)
             return
         await self._sample(root, events, now)
-        for key in sb.member_sessions(events):
-            self.approval_wait(key)
+        await self._watch_cards(root, events, now)
         await self._settle(root, events)
         events = await self.events(root)
         state = sb.run_state(events)
@@ -781,6 +846,35 @@ class SwarmRuntime:
             await self._dispatch_planned(root, events)
         await self._flush_wakes(root)
         await self._retry_debts(root)
+
+    async def _watch_cards(self, root: str, events: list[dict[str, Any]], now: float) -> None:
+        """Keep each member's open approval card on record (for the end wake and
+        ``swarm_status``), and wake the orchestrator once per card open longer than
+        :data:`CARD_WAKE_SECS` so it tells the person (e2e v6, Opus N23)."""
+        names = sb.names_of(events)
+        slots = {r["session"]: sid for sid, r in sb.slots_of(events).items() if r["session"]}
+        open_now: dict[str, dict[str, Any]] = {}
+        for key in sb.member_sessions(events):
+            wait = self.approval_wait(key)
+            if wait is None:
+                continue
+            sid = slots.get(key, key)
+            row = {**wait, "slot": sid, "name": names.get(sid, sid)}
+            open_now[key] = row
+            mark = (key, str(wait["approval_id"]))
+            if now - float(wait["since"]) >= CARD_WAKE_SECS and mark not in self._card_woken:
+                self._card_woken.add(mark)
+                what = f" for {wait['tool']}" if wait.get("tool") else ""
+                await self.wake_facilitator(
+                    root,
+                    f"member {row['name']} has waited {int(now - float(wait['since']))} s on "
+                    f"an approval card{what}: tell the person to open it",
+                )
+        self._card_waits[root] = open_now
+
+    def card_waits(self, root: str) -> list[dict[str, Any]]:
+        """Each member's approval card open at the last tick (since, tool), oldest first."""
+        return sorted(self._card_waits.get(root, {}).values(), key=lambda w: w["since"])
 
     async def _idle_wake(self, root: str, events: list[dict[str, Any]], now: float) -> None:
         """Wake the orchestrator once when a running run's members have all been idle
@@ -1977,7 +2071,11 @@ class SwarmRuntime:
         held = self._approval_waits.get(key)
         since = held[1] if held is not None and held[0] & pending else self.clock()
         self._approval_waits[key] = (pending, since)
-        return {"since": since, "approval_id": sorted(pending)[0]}
+        first = sorted(pending)[0]
+        records = getattr(self.state, "_pending_approvals", None)
+        record = records.get(first) if isinstance(records, dict) else None
+        tool = str((record or {}).get("tool") or "") if isinstance(record, dict) else ""
+        return {"since": since, "approval_id": first, "tool": tool}
 
     def _live_stats(self, key: str) -> tuple[float, int | None] | None:
         """``(credits, id of the billing-stats object)`` of *key*'s running turn, else
@@ -2056,6 +2154,7 @@ class SwarmRuntime:
                 )
         if sb.run_state(events) == sb.STATE_BUDGET:
             await self._drain(root, running)
+            await self._maybe_release(root, events, now)
             return
         await self._drain_check(root, events, ledger, budget, len(running))
 
@@ -2229,8 +2328,81 @@ class SwarmRuntime:
         await self._wake_all(
             root, "the run was held at its budget; read the board for its state", exempt=True
         )
-        # No orchestrator wake: the panel shows the hold and its Raise, and a wake here
-        # was a charged turn that moved the run's own stop figure (e2e v2, Opus N4).
+        # One orchestrator wake per hold, with the figures, so it can tell the person
+        # (e2e v6, Opus N22: a hold on the estimate sat 6 minutes with nobody told).
+        # The orchestrator's turns are booked to the chat, so the wake no longer
+        # moves the run's own stop figure (the v2 reason for having none).
+        ledger = self.budgets.get(root)
+        budget = sb.budget_of(events)
+        needed = self.budget_needed(root, events)
+        settled = ledger.settled if ledger is not None else 0.0
+        figure = (
+            f"a raise to {raise_floor(needed):g} releases it"
+            if needed is not None and budget is not None and needed >= budget
+            else "it is released by itself once the stopped turns settle with room left"
+        )
+        await self.wake_facilitator(
+            root,
+            f"the run was held at its budget: settled {settled:g} of {budget if budget is not None else 'no'} "
+            f"credits so far; {figure}. Tell the person.",
+        )
+
+    async def _maybe_release(self, root: str, events: list[dict[str, Any]], now: float) -> bool:
+        """Release a budget hold by itself once the turns it stopped have settled and
+        the settled spend leaves at least one member step (the reserve) below the
+        budget: a hold that fired on a high live estimate (e2e v6, Opus N22: 0.09/s
+        estimated, 0.062/s real, settled 13.31 of 22) does not sit until a raise.
+        ``True`` when released."""
+        ledger = self.budgets.get(root)
+        budget = sb.budget_of(events)
+        if ledger is None or budget is None or sb.run_state(events) != sb.STATE_BUDGET:
+            self._hold_quiet.pop(root, None)
+            return False
+        members = sb.member_sessions(events)
+        busy = any(k in ledger.in_flight for k in members) or any(
+            getattr(self.state.get_slot(k), "running", False) for k in members
+        )
+        if busy:
+            self._hold_quiet.pop(root, None)
+            return False
+        quiet = self._hold_quiet.setdefault(root, now)
+        # The stopped turns' bills land when they end: wait one settle after quiet.
+        if now - quiet < HOLD_RELEASE_SETTLE_SECS or ledger.last_settle <= quiet:
+            return False
+        needed = self.budget_needed(root, events)
+        if needed is None or budget - needed < ledger.reserve():
+            return False
+        released = await self.call(
+            root,
+            sb.system,
+            "hold_released",
+            settled=round(ledger.settled, 4),
+            budget=budget,
+            when=lambda ev: sb.run_state(ev) == sb.STATE_BUDGET,
+        )
+        if released is None:
+            return False
+        self._hold_quiet.pop(root, None)
+        ledger.over = 0.0
+        await self._lift(root, swarm_hold.REASON_BUDGET)
+        audit(root, "hold_released", "ok", f"settled {ledger.settled:g} of {budget:g}")
+        try:
+            from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+            await swarm_routes._note_decision(
+                self.state,
+                root,
+                f"run {sb.run_of(root)} hold released: settled {ledger.settled:g} of "
+                f"{budget:g} (the stopped turns settled with room left)",
+            )
+        except Exception:
+            logger.debug("swarm: hold release not noted for %s", root, exc_info=True)
+        await self._wake_all(
+            root,
+            f"the budget hold is released: settled {ledger.settled:g} of {budget:g}; keep working",
+            exempt=True,
+        )
+        return True
 
     async def _drain(self, root: str, keys: list[str]) -> None:
         """Stop every running member and checker turn; escalate after the grace."""
@@ -2436,6 +2608,9 @@ class SwarmRuntime:
         if written is None and not already:
             return False
         audit(root, kind, "ok", reason)
+        ended_at = self.clock()
+        # The cards open when the run ended, for the end wake (they close with it).
+        self._end_waits[root] = [{**w, "ended_at": ended_at} for w in self.card_waits(root)]
         events = await self.events(root)
         settled = await self._end_cleanup(root, events)
         self._end_wake_pending.add(root)
@@ -2454,7 +2629,19 @@ class SwarmRuntime:
             return
         self._end_wake_pending.discard(root)
         self._goal_watch[sb.chat_of(root)] = 0.0
-        await self.wake_facilitator(root, f"the swarm run ended: {kind}", urgent=True)
+        waits = self._end_waits.pop(root, [])
+        cards = "; ".join(
+            f"{w['name']} was waiting on an approval card"
+            + (f" for {w['tool']}" if w.get("tool") else "")
+            + f" for {int(w['ended_at'] - float(w['since']))} s when it ended"
+            for w in waits
+        )
+        await self.wake_facilitator(
+            root,
+            f"the swarm run ended: {kind}"
+            + (f". Unanswered cards at the end: {cards}" if cards else ""),
+            urgent=True,
+        )
         try:
             from kiro_crew.dashboard.handlers import swarm as swarm_routes
 
@@ -2725,6 +2912,7 @@ def reset_for_tests() -> None:
     global _RUNTIME
     _RUNTIME = None
     _MODEL_TURNS.clear()
+    _SEEDED.clear()
 
 
 #: Tool ids that write a file and take a ``path`` (kiro-cli and KAS spellings). A
