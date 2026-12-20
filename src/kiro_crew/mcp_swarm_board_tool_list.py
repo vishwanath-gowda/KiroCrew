@@ -169,6 +169,15 @@ _TOOLS: list[dict[str, Any]] = [
                     "maxLength": 4000,
                     "description": "The person's words to post as a note every member reads.",
                 },
+                "orchestrator_model": {
+                    "type": "string",
+                    "maxLength": 120,
+                    "description": (
+                        "Set your own model for this goal (the chat's model, applied after "
+                        "this turn; recorded in decisions.md). Workers you dispatch run on "
+                        "the chat's model unless the dispatch names one."
+                    ),
+                },
                 "decision": {
                     "type": "string",
                     "maxLength": 2000,

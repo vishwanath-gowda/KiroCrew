@@ -8694,6 +8694,7 @@
       "in_flight_note": "geschätzt mit {{rate}}/s, wo das Backend einen Zug erst am Ende abrechnet",
       "needed": "Erhöhen über",
       "needed_detail": "{{n}} Credits lassen den Lauf weitergehen",
+      "orchestrator_model": "Modell des Orchestrators",
       "requests": "Wartet auf eine Person",
       "request_item": "{{id}}: {{what}} (zuständig {{owner}}, fällig {{due}})",
       "request_unblocks": "Freigegeben durch: {{unblocks}}",

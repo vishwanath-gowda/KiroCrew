@@ -153,6 +153,11 @@ def model_rate_prior(model: str, now: float) -> float:
 
 
 WAKE_MIN_GAP_SECS: Final[float] = 60.0
+#: How long every member of a running run may be idle, with no open proposal, before
+#: the orchestrator is woken once.
+IDLE_WAKE_SECS: Final[float] = 120.0
+#: How long after an ended run's final spend its member sessions are settled once more.
+LATE_SETTLE_SECS: Final[float] = 120.0
 #: How long the orchestrator must be idle after a run ended before Kiro Crew writes
 #: the chat's final goal total: its last turn's usage row lands at the turn's end.
 GOAL_CLOSE_SETTLE_SECS: Final[float] = 30.0
@@ -448,6 +453,10 @@ class SwarmRuntime:
         #: was settled). Each settled idle spell with nothing open writes or rewrites the
         #: chat's one final goal total line (e2e v4, GPT M1; smoke on b055d84).
         self._goal_watch: dict[str, float] = {}
+        #: Ended runs owed one more settle: ``{root: when}`` (``_late_settle_tick``).
+        self._late_settle: dict[str, float] = {}
+        #: Runs whose idle members already woke the orchestrator once (``_idle_wake``).
+        self._idle_woken: set[str] = set()
         #: ``session -> (pending approval ids, first seen)``: a member waiting on a
         #: person's approval card, shown on the panel (e2e v1).
         self._approval_waits: dict[str, tuple[frozenset[str], float]] = {}
@@ -658,6 +667,10 @@ class SwarmRuntime:
             except Exception:
                 logger.warning("swarm tick failed for %s", root, exc_info=True)
         try:
+            await self._late_settle_tick()
+        except Exception:
+            logger.warning("swarm: the late settle pass failed", exc_info=True)
+        try:
             await self._goal_close_tick()
         except Exception:
             logger.warning("swarm: the final goal total pass failed", exc_info=True)
@@ -724,6 +737,7 @@ class SwarmRuntime:
         if state == sb.STATE_RUNNING:
             await self._completion(root, events, now)
             events = await self.events(root)
+            await self._idle_wake(root, events, now)
         if sb.run_state(events) == sb.STATE_VERIFYING:
             await self._verification(root, events, now)
             events = await self.events(root)
@@ -733,6 +747,36 @@ class SwarmRuntime:
             await self._dispatch_planned(root, events)
         await self._flush_wakes(root)
         await self._retry_debts(root)
+
+    async def _idle_wake(self, root: str, events: list[dict[str, Any]], now: float) -> None:
+        """Wake the orchestrator once when a running run's members have all been idle
+        :data:`IDLE_WAKE_SECS` with no open proposal, before the run expires (e2e v5,
+        GPT m1): it can post a note or plan the next run instead of waiting for expiry."""
+        if root in self._idle_woken or sb.run_state(events) != sb.STATE_RUNNING:
+            return
+        ledger = self.budgets.get(root)
+        if ledger is not None and any(k != sb.chat_of(root) for k in ledger.in_flight):
+            return
+        if any(
+            getattr(self.state.get_slot(k), "running", False) for k in sb.member_sessions(events)
+        ):
+            return
+        if any(
+            r["status"] in ("open", "challenged")
+            for r in sb.evaluate_proposals(events, now).values()
+        ):
+            return
+        last = max((float(e.get("at") or 0.0) for e in events), default=now)
+        if now - last < IDLE_WAKE_SECS:
+            return
+        deadline = sb.deadline_of(events)
+        left = f"{int((deadline - now) // 60)} min left" if deadline else "no time limit"
+        self._idle_woken.add(root)
+        await self.wake_facilitator(
+            root,
+            f"the members have been idle {int(now - last)} s with no open proposal ({left}); "
+            "post a note to them, or plan the next run",
+        )
 
     # ── completion (5.5, 5.13) ────────────────────────────────────────────
 
@@ -2479,7 +2523,9 @@ class SwarmRuntime:
         ):
             return False
         self.budgets.setdefault(root, _Budget(sb.brief_of(events) or {}))
-        await self._settle(root, events, force=True, until=ended_at + FINAL_SETTLE_GRACE_SECS)
+        # Members only are summed, so a member turn that runs on past the end (a card
+        # withdrawn at expiry) is the run's: no cut-off (e2e v5, Opus N18).
+        await self._settle(root, events, force=True)
         ledger = self.budgets[root]
         names = {r["session"]: r["slot"] for r in sb.slots_of(events).values() if r["session"]}
         by = {
@@ -2497,7 +2543,53 @@ class SwarmRuntime:
             when=lambda ev: sb.run_state(ev) in sb.TERMINAL_STATES
             and not any(e.get("kind") == "spend" and e.get("final") for e in ev),
         )
+        self._late_settle[root] = self.clock() + LATE_SETTLE_SECS
         return True
+
+    async def _late_settle_tick(self) -> None:
+        """Settle each ended run once more :data:`LATE_SETTLE_SECS` after its final
+        spend: a member turn that billed after it is added to the run's settled total
+        with a corrected final ``spend`` event (``late``), which the board, run.json and
+        the chat total read (e2e v5, Opus N18)."""
+        now = self.clock()
+        for root, due in list(self._late_settle.items()):
+            if now < due:
+                continue
+            self._late_settle.pop(root, None)
+            try:
+                events = await self.events(root)
+                last = next(
+                    (e for e in reversed(events) if e.get("kind") == "spend" and e.get("final")),
+                    None,
+                )
+                if last is None or root in self.budgets:
+                    continue
+                self.budgets[root] = _Budget(sb.brief_of(events) or {})
+                try:
+                    await self._settle(root, events, force=True)
+                    ledger = self.budgets[root]
+                finally:
+                    self.budgets.pop(root, None)
+                if round(ledger.settled, 4) <= float(last.get("settled") or 0.0) + 1e-6:
+                    continue
+                names = {
+                    r["session"]: r["slot"] for r in sb.slots_of(events).values() if r["session"]
+                }
+                await self.call(
+                    root,
+                    sb.system,
+                    "spend",
+                    settled=round(ledger.settled, 4),
+                    in_flight=0.0,
+                    by={names.get(k, k): round(v, 4) for k, v in ledger.settled_by.items()},
+                    final=True,
+                    late=True,
+                )
+                swarm_mode.invalidate_daily(root)
+                await self._write_manifest(root)
+                audit(root, "late_spend", "ok", f"{last.get('settled')} -> {ledger.settled:g}")
+            except Exception:
+                logger.warning("swarm: late settle failed for %s", root, exc_info=True)
 
     async def _orphans(self, root: str, *, corrupt: bool) -> None:
         """A corrupt board: close any session this runtime knows it bound (5.3 Orphans)."""

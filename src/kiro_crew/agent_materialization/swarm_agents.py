@@ -576,7 +576,11 @@ def _scoped_worker_config(
     servers: dict[str, Any] = {}
     if "kirocrew-work" in stock_servers:
         servers["kirocrew-work"] = stock_servers["kirocrew-work"]
-    person = {k: v for k, v in _person_servers().items() if server_word in k.lower()}
+    person = {
+        k: _read_only_entry(v, person_tools)
+        for k, v in _person_servers().items()
+        if server_word in k.lower() and not _entry_off(v)
+    }
     servers.update(person)
     work = ["@kirocrew-work/work_brief", "@kirocrew-work/work_report"]
     board = [f"@{BOARD_SERVER}/{t}" for t in board_tools]
@@ -606,6 +610,88 @@ def _scoped_worker_config(
             ],
         },
     }
+
+
+#: Outlook tools a mail reader must never have, disabled on its copy of the server
+#: entry as well as left out of its tool refs (e2e v5, GPT M1).
+_MAIL_WRITE_TOOLS: Final[tuple[str, ...]] = (
+    "email_send",
+    "email_reply",
+    "email_forward",
+    "email_draft",
+    "email_move",
+    "email_update",
+    "email_delete",
+    "email_folder_manage",
+    "email_categories",
+)
+
+
+def _entry_off(entry: Any) -> bool:
+    """Whether a person server entry is switched off (by the person, or withheld)."""
+    return isinstance(entry, dict) and entry.get("disabled") is True
+
+
+def _read_only_entry(entry: Any, keep: tuple[str, ...]) -> Any:
+    """*entry* for a scoped worker: started (never inherits a mute) with every known
+    write tool disabled; only *keep* is in the worker's tool refs."""
+    if not isinstance(entry, dict):
+        return entry
+    out = dict(entry)
+    disabled = [t for t in out.get("disabledTools") or [] if isinstance(t, str)]
+    for tool in _MAIL_WRITE_TOOLS:
+        if tool not in disabled and tool not in keep:
+            disabled.append(tool)
+    out["disabledTools"] = [t for t in disabled if t not in keep]
+    return out
+
+
+def mail_reader_unavailable() -> str:
+    """Why a mail reader would have no Outlook read tools, ``""`` when it has them.
+
+    The person's Outlook server is looked up among their configured servers: none
+    configured, or every one switched off (on the MCP Servers page, or withheld by
+    Kiro Crew for a missing secret), gets a plain reason instead of a worker that
+    cannot read.
+    """
+    from kiro_crew.mcp_provenance import WITHHELD_KEY
+
+    outlook = {k: v for k, v in _person_servers().items() if "outlook" in k.lower()}
+    if not outlook:
+        return (
+            "no Outlook MCP server is configured for you (aws-outlook-mcp), so a mail "
+            "reader would have no mail tools; add it on the MCP Servers page"
+        )
+    if all(_entry_off(v) for v in outlook.values()):
+        names = ", ".join(sorted(outlook))
+        if any(isinstance(v, dict) and v.get(WITHHELD_KEY) for v in outlook.values()):
+            return (
+                f"{names} is withheld by Kiro Crew (a secret it needs is not set), so a "
+                "mail reader would have no mail tools; set it on the MCP Servers page"
+            )
+        return (
+            f"{names} is switched off on your MCP Servers page, so a mail reader would "
+            "have no mail tools; turn it on there to let the mail reader read mail"
+        )
+    return ""
+
+
+def refresh_mail_reader_spec() -> None:
+    """Write ``kirocrew-swarm-mail-reader.json`` again from the person's servers now,
+    so a dispatch after the person turned Outlook on mounts it. Best effort."""
+    import json
+
+    from kiro_crew.agent_files import WORKER_AGENT_FILENAME
+    from kiro_crew.config.loader_snapshots import publish_materialized_agents
+
+    src = agent_mod.kiro_agents_dir_path() / WORKER_AGENT_FILENAME
+    stock = json.loads(src.read_text(encoding="utf-8"))
+    if not isinstance(stock, dict):
+        return
+    config = mail_reader_config(stock)
+    path = agent_mod.kiro_agents_dir_path() / f"{config['name']}.json"
+    auto_approve.write_governed_spec(path, config, source="refresh_mail_reader_spec")
+    publish_materialized_agents([config["name"]])
 
 
 def poster_config(stock: dict[str, Any]) -> dict[str, Any]:

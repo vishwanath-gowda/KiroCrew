@@ -428,6 +428,8 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expectState(page, 'running')
     await expect(page.getByTestId('swarm-spend')).toHaveText(/ \/ 50$/)
     await expect(page.getByTestId('swarm-status')).not.toContainText('Held')
+    // The orchestrator's own model row (e2e v5): the chat's pick, else the default.
+    await expect(page.getByTestId('swarm-orchestrator-model')).toBeVisible()
     // The person's post destinations: none listed yet, and posters run in dry run (e2e v4).
     await expect(page.getByTestId('swarm-destinations')).toContainText(/none listed in notes\/destinations\.md.*dry run/)
     // Each raise is listed with its old and new figure (e2e v3, GPT F11).

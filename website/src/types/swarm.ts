@@ -109,6 +109,8 @@ export interface SwarmBoard {
   /** Slack channel ids the person listed in notes/destinations.md. */
   destinations?: string[]
   poster_dry_run?: boolean
+  /** The orchestrator's own model (the chat's pick), "" for the gateway default. */
+  orchestrator_model?: string
   /** The largest member cap a brief may set (`agent.swarm_max_member_cap`). */
   max_member_cap?: number
   /** Members waiting on a person's approval card, oldest first. */

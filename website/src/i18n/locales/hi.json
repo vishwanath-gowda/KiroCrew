@@ -8694,6 +8694,7 @@
       "in_flight_note": "जहाँ बैकएंड टर्न का बिल अंत में ही देता है, वहाँ {{rate}}/से. पर अनुमान",
       "needed": "इससे ऊपर बढ़ाएँ",
       "needed_detail": "{{n}} क्रेडिट से रन जारी रहेगा",
+      "orchestrator_model": "ऑर्केस्ट्रेटर मॉडल",
       "requests": "किसी व्यक्ति की प्रतीक्षा",
       "request_item": "{{id}}: {{what}} (ज़िम्मेदार {{owner}}, नियत {{due}})",
       "request_unblocks": "इससे खुलेगा: {{unblocks}}",

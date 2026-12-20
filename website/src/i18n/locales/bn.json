@@ -8694,6 +8694,7 @@
       "in_flight_note": "যেখানে ব্যাকএন্ড টার্ন শেষে বিল করে, সেখানে {{rate}}/সে. হারে অনুমান",
       "needed": "এর ওপরে বাড়ান",
       "needed_detail": "{{n}} ক্রেডিটে রান চলবে",
+      "orchestrator_model": "অর্কেস্ট্রেটর মডেল",
       "requests": "একজন ব্যক্তির অপেক্ষায়",
       "request_item": "{{id}}: {{what}} (দায়িত্বে {{owner}}, শেষ তারিখ {{due}})",
       "request_unblocks": "যা খুলবে: {{unblocks}}",

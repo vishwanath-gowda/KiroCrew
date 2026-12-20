@@ -208,6 +208,8 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld, onOpen, confirm }:
             {b.brief?.name && <><dt className="text-muted">{i18nT('components.swarmMode.run_name')}</dt><dd className="font-mono text-[11px]" data-testid="swarm-run-name">{b.brief.name}</dd></>}
             <dt className="text-muted">{i18nT('components.swarmMode.model_label')}</dt>
             <dd className="font-mono text-[11px]" data-testid="swarm-model">{b.brief?.model || i18nT('components.swarmMode.default_model')}{(b.brief?.member_models?.length ?? 0) > 0 ? ` (${b.brief!.member_models!.join(', ')})` : ''}</dd>
+            <dt className="text-muted">{i18nT('components.swarmMode.orchestrator_model')}</dt>
+            <dd className="font-mono text-[11px]" data-testid="swarm-orchestrator-model">{b.orchestrator_model || i18nT('components.swarmMode.default_model')}</dd>
             <dt className="text-muted">{i18nT('components.swarmMode.members')}</dt><dd data-testid="swarm-member-count">{b.members_planned ?? 0} / {b.member_cap ?? '-'}</dd>
             <dt className="text-muted">{i18nT('components.swarmMode.spend')}</dt>
             <dd data-testid="swarm-spend">

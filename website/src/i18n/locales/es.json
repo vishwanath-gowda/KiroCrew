@@ -8855,6 +8855,7 @@
       "in_flight_note": "estimado a {{rate}}/s donde el backend cobra un turno solo al terminar",
       "needed": "Subir por encima de",
       "needed_detail": "{{n}} créditos permiten que la ejecución siga",
+      "orchestrator_model": "Modelo del orquestador",
       "requests": "En espera de una persona",
       "request_item": "{{id}}: {{what}} (responsable {{owner}}, vence {{due}})",
       "request_unblocks": "Se desbloquea con: {{unblocks}}",

@@ -3991,6 +3991,7 @@
       "in_flight_note": "estimated at {{rate}}/s where the backend bills a turn only when it ends",
       "needed": "Raise above",
       "needed_detail": "{{n}} credits lets the run go on",
+      "orchestrator_model": "Orchestrator model",
       "requests": "Waiting on a person",
       "request_item": "{{id}}: {{what}} (owner {{owner}}, due {{due}})",
       "request_unblocks": "Unblocked by: {{unblocks}}",

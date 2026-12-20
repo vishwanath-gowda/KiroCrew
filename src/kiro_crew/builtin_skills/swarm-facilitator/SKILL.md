@@ -71,6 +71,12 @@ different allowed model than the last one, or give it a mixed `member_models`
 roster. Pass the reason in one line as `swarm_start reason=...`; Kiro Crew writes
 it to `decisions.md` with the run's model, size and budget.
 
+**Your own model and the workers'.** The workers you dispatch (a plain worker, a
+poster, a mail reader) run on the chat's model unless the dispatch names one; Kiro
+Crew records which in `decisions.md`. Your own model is the chat's model: when the
+goal names one for you, set it once with `swarm_status orchestrator_model=<id>` (it
+applies after your turn and is recorded); Status shows it.
+
 **Picking the style.** Weigh what the answer has to be:
 
 - an open frontier question, where the value is in contrasting ideas tried and
@@ -253,7 +259,8 @@ the person edits that file), each key posts once, and every post is logged to
 `notes/posts.md`. While `agent.swarm_poster_dry_run` is on (the default), nothing is
 sent: the would-be post is written to `posts.md`. To read mail, dispatch
 `agent: "kirocrew-swarm-mail-reader"`; it has the Outlook read tools only and sends
-nothing. Turn new asks it reports into requests.
+nothing. If the person's Outlook server is off or not configured, the dispatch is
+refused (`mail_reader_unavailable`) with the reason: tell the person, do not retry. Turn new asks it reports into requests.
 
 ## 9. Recipes
 

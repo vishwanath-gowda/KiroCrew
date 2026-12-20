@@ -42,6 +42,11 @@ SWARM_MAIL_READER_AGENT: Final[str] = "kirocrew-swarm-mail-reader"
 SWARM_SCOPED_WORKERS: Final[frozenset[str]] = frozenset(
     {SWARM_POSTER_AGENT, SWARM_MAIL_READER_AGENT}
 )
+#: Every worker kind a Swarm mode orchestrator opens: they run on the chat's model
+#: unless the dispatch names one (e2e v5, Grok N9).
+SIDE_WORKER_AGENTS: Final[frozenset[str]] = frozenset(
+    {SWARM_WORKER_AGENT, SWARM_POSTER_AGENT, SWARM_MAIL_READER_AGENT}
+)
 #: The Slack MCP tools a poster may call (a reply is a post with a thread), and the
 #: Outlook MCP tools a mail reader may call. Matched by tool name on a person server
 #: whose name contains ``slack`` / ``outlook``.
@@ -359,6 +364,23 @@ def scoped_worker_refusal(state: Any, caller_key: str, agent: str) -> str:
     reader opens only from a Swarm mode orchestrator."""
     if agent.strip() in SWARM_SCOPED_WORKERS and swarm_root_of(state, caller_key) is None:
         return f"{agent.strip()} is opened only by a Swarm mode orchestrator"
+    if agent.strip() == SWARM_MAIL_READER_AGENT:
+        from kiro_crew.agent_materialization.swarm_agents import mail_reader_unavailable
+
+        try:
+            why = mail_reader_unavailable()
+        except Exception:  # noqa: BLE001 - an unreadable spec opens nothing it cannot use
+            why = "the person's MCP servers could not be read"
+        if why:
+            return f"the mail reader was not opened: {why}"
+        try:
+            from kiro_crew.agent_materialization.swarm_agents import refresh_mail_reader_spec
+
+            refresh_mail_reader_spec()
+        except Exception:  # noqa: BLE001 - the spec written at boot still opens
+            import logging
+
+            logging.getLogger(__name__).debug("mail reader spec not refreshed", exc_info=True)
     return ""
 
 

@@ -952,6 +952,10 @@ def _view(
             },
         }
     view["budget_changes"] = _budget_changes(events)
+    live_state = getattr(rt, "state", None)
+    root_slot = live_state.get_slot(root) if live_state is not None else None
+    # The orchestrator's own model (the chat's pick), "" for the gateway default.
+    view["orchestrator_model"] = str(getattr(root_slot, "model", "") or "")
     _notes_view(view, getattr(rt, "state", None), key)
     view["start_enabled"] = swarm_runtime.START_ENABLED and view["state"] == sb.STATE_PROPOSED
     rec = swarm_runtime.swarm_hold.record(key)
@@ -1189,6 +1193,11 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             note = body.get("note")
             decision = str(body.get("decision") or "").strip()
             chat = root
+            wanted = str(body.get("orchestrator_model") or "").strip()
+            if wanted:
+                refused = await _set_orchestrator_model(state, chat, wanted)
+                if refused is not None:
+                    return refused
             root = _live_run(root, body.get("run"), "post a note")
             if note:
                 noted, events = await rt.call(
@@ -2003,6 +2012,60 @@ async def _poster_call(request: web.Request, state: Any, slot: Any) -> web.Respo
             + ", then report done.",
         }
     )
+
+
+async def _set_orchestrator_model(state: Any, chat: str, model: str) -> web.Response | None:
+    """Set the orchestrator's own model for the goal (``swarm_status
+    orchestrator_model=...``): the chat's model picker's own transaction, applied at
+    the end of the orchestrator's turn; recorded in decisions.md. A refusal on error."""
+    from kiro_crew.dashboard.chat_api.agent_switch import SlotAgentSwitchCaller
+    from kiro_crew.dashboard.chat_api.slot_model import switch_slot_model
+
+    slot = state.get_slot(chat)
+    if slot is None:
+        return _refuse(CODE_NOT_A_SWARM, "the chat is gone", 404)
+    resp = await switch_slot_model(state, slot, chat, model, SlotAgentSwitchCaller.for_turn(slot))
+    if resp.status >= 400:
+        try:
+            body = resp.body
+            raw = body if isinstance(body, (bytes, str)) else b"{}"
+            reason = str(json.loads(raw).get("error") or "refused")
+        except Exception:  # noqa: BLE001
+            reason = "refused"
+        return _refuse("model_unavailable", f"orchestrator_model {model}: {reason}", 409)
+    await _note_decision(state, chat, f"orchestrator model set to {model} for the goal")
+    return None
+
+
+def chat_model(state: Any, chat: str) -> str:
+    """The model a Swarm mode chat runs on: its own pick (the orchestrator's model),
+    else its newest run's model, else ``""`` (the gateway default)."""
+    slot = state.get_slot(chat) if state is not None else None
+    own = str(getattr(slot, "model", "") or "").strip()
+    if own and own != "auto":
+        return own
+    try:
+        states = sb.run_states(chat)
+        if states:
+            brief = sb.brief_of(sb.read_events(sb.board_key(chat, max(states)))) or {}
+            return str(brief.get("model") or "").strip()
+    except Exception:  # noqa: BLE001 - no run read: the gateway default
+        logger.debug("swarm: chat model not read for %s", chat, exc_info=True)
+    return ""
+
+
+async def side_worker_model(state: Any, caller_key: str, agent: str) -> str:
+    """The model a worker a Swarm mode orchestrator opens runs on when the dispatch
+    names none: the chat's (:func:`chat_model`), recorded in decisions.md; ``""``
+    for any other caller (e2e v5, Grok N9)."""
+    root = swarm_mode.swarm_root_of(state, caller_key)
+    if root is None:
+        return ""
+    chat = str(getattr(root, "key", "") or "")
+    model = chat_model(state, chat)
+    if model:
+        await _note_decision(state, chat, f"{agent} opens on {model}, the chat's model")
+    return model
 
 
 def _credits(value: Any) -> str:

@@ -525,7 +525,14 @@ async def create_session(
 
         _scoped = swarm_mode.scoped_worker_refusal(state, caller_session_key, agent)
         if _scoped:
-            raise SessionControlError(_scoped, code="swarm_only_worker")
+            raise SessionControlError(
+                _scoped,
+                code=(
+                    "mail_reader_unavailable"
+                    if _scoped.startswith("the mail reader was not opened")
+                    else "swarm_only_worker"
+                ),
+            )
         if agent.strip() in swarm_mode.SWARM_SCOPED_WORKERS and not agent_kind:
             agent_kind = "template"
 
@@ -739,6 +746,20 @@ async def create_session(
                 # the worker was to run the crewmate's model) rather than the
                 # profile's worker effort: if the model is dropped below, so is it.
                 effort_is_crewmates_own = worker_effort != explicit_worker_effort
+    if not model.strip():
+        from kiro_crew import swarm_mode
+
+        if agent.strip() in swarm_mode.SIDE_WORKER_AGENTS:
+            # A Swarm mode orchestrator's worker runs on the chat's model, not the
+            # gateway default; every other caller and agent is unchanged.
+            from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+            chat_model = await swarm_routes.side_worker_model(
+                state, caller_session_key, agent.strip()
+            )
+            if chat_model:
+                model = chat_model
+                inherited_fields.append("model")
     model_name = _normalize_model(model.strip())
     # An inherited pin the guard refuses is DROPPED, never fatal: a profile pin
     # goes stale (delisted, display-only, outside the account's entitlement, or an id only the

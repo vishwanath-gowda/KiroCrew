@@ -519,8 +519,32 @@ def _swarm_member_own_write(slot: Any, event: Any) -> bool:
 #: The orchestrator's own cleanup calls in a Swarm mode chat: stopping its own patrol
 #: loop (session-bound) and listing its own wakes (a read).
 _SWARM_ORCHESTRATOR_CLEANUP: Final[frozenset[tuple[str, str]]] = frozenset(
-    {("kirocrew-core", "autonudge_stop"), ("kirocrew-cron", "cron_list")}
+    {
+        ("kirocrew-core", "autonudge_stop"),
+        ("kirocrew-cron", "cron_list"),
+        # Its own skill reads (e2e v5, Opus N21): the first goal message no longer
+        # waits on a card in Normal mode.
+        ("kirocrew-core", "skill_search"),
+        ("kirocrew-core", "skill_fetch"),
+    }
 )
+#: A backend's own skill-load tool (titled "Load skill: <name>"), answered only for
+#: the orchestrator's two mapped skills.
+_NATIVE_SKILL_TOOLS: Final[frozenset[str]] = frozenset({"skill", "use_skill", "load_skill"})
+_SWARM_ORCHESTRATOR_SKILLS: Final[frozenset[str]] = frozenset(
+    {"swarm-facilitator", "goal-conductor"}
+)
+
+
+def _native_skill_load(pair: tuple[str, str], event: Any) -> bool:
+    """Whether *event* is a backend's own load of one of the orchestrator's skills."""
+    if pair[0] or pair[1] not in _NATIVE_SKILL_TOOLS:
+        return False
+    raw = getattr(event, "raw_tool_params", None)
+    if not isinstance(raw, dict):
+        return False
+    name = str(raw.get("name") or raw.get("skill") or raw.get("skill_name") or "")
+    return name.rsplit("/", 1)[-1] in _SWARM_ORCHESTRATOR_SKILLS
 
 
 def _swarm_orchestrator_cleanup(state: Any, slot: Any, event: Any) -> bool:
@@ -535,7 +559,9 @@ def _swarm_orchestrator_cleanup(state: Any, slot: Any, event: Any) -> bool:
             str(getattr(event, "mcp_server_name", "") or ""),
             str(getattr(event, "tool_name", "") or ""),
         )
-        if pair not in _SWARM_ORCHESTRATOR_CLEANUP or not swarm_mode.slot_is_swarm_root(slot):
+        if pair not in _SWARM_ORCHESTRATOR_CLEANUP and not _native_skill_load(pair, event):
+            return False
+        if not swarm_mode.slot_is_swarm_root(slot):
             return False
         return not _operator_confirms_call(state, event)
     except Exception:  # noqa: BLE001 - an unreadable call asks the person
