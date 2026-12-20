@@ -506,5 +506,6 @@ def test_the_swarm_worker_spec_is_the_stock_worker_under_its_own_name(
     (tmp_path / "kirocrew-worker.json").write_text(json.dumps(stock))
     swarm_agents.install_swarm_worker()
     spec = json.loads((tmp_path / "kirocrew-swarm-worker.json").read_text())
-    assert spec["name"] == swarm_mode.SWARM_WORKER_AGENT and spec["prompt"] == "p"
+    assert spec["name"] == swarm_mode.SWARM_WORKER_AGENT and spec["prompt"].startswith("p\n\n")
+    assert swarm_agents.SWARM_WORKER_REPORT_RULE in spec["prompt"]
     assert "fs_write" in spec["tools"]

@@ -55,7 +55,7 @@ and its limits only, never roles, a plan or workstreams.
 | style_reason | one line, e.g. "an open design question with several competing approaches" |
 | members_at_start / member_cap | 3 / 5 (at least 2 at start; the cap at most the host's member cap setting, 60 unless the person lowered it). A member is not opened while host free memory is below the floor setting (3.5 GB by default); `swarm_status` then shows `memory_hold`, and the member opens when memory frees |
 | time_limit_min | 30 |
-| budget_credits | the person's number. Say: "best-effort: a running turn can go over it". While the chat has a daily ceiling a run needs one; without one it is refused (`budget_required`). A budget too small to cover each starting member's reserve plus one member turn is refused (`budget_too_small`), and the refusal names the minimum: tell the person, or start fewer members |
+| budget_credits | the person's number. Say: "best-effort: a running turn can go over it". While the chat has a daily ceiling a run needs one; without one it is refused (`budget_required`). A budget too small to cover each starting member's reserve plus one member turn is refused (`budget_too_small`), and the refusal names the minimum at the run model's rate now (Start applies the same figure). Pick a model, size and budget that fit it, or tell the person no allowed choice fits. A run's budget pays its members only: your own turns are booked to the chat |
 | tools | `read-only` (read files and the web). `open` lets members write files and run commands under the person's approval rules; under Trust all or YOLO those run with no card. Only when the person asks. A run does not start while the deny profiles are missing or still the examples (`deny_profiles`); tell the person |
 | servers | with `open` only: the person's MCP servers members mount, by name, e.g. `["search-server", "data-server"]`. Omit for all of them. Name only what the objective needs: each member starts its own copy of each server, and a name the person does not have is refused (`unknown_server`) |
 | memory | `none`. `chat` means members read this chat's memory store with every preference in it; say so |
@@ -124,7 +124,10 @@ arrive, whether the goal needs another swarm or a worker, and start it yourself.
 - **The person's comments** for the swarm: `swarm_status note=...`.
 - **A decision** worth keeping past this chat's context (why a run was stopped,
   raised or followed by another): `swarm_status decision=...` appends it to
-  `decisions.md`.
+  `decisions.md`, with the chat's total spend so far added.
+- **Spend.** A run's spend is its members' only. `swarm_status` returns
+  `chat_spend` (orchestrator, run members, workers, total). Any goal total you write
+  or report is `chat_spend.total`, named "chat total"; never the sum of the runs.
 - A run shows `finishing` between its end and its final spend settle; report its
   result once it shows `accepted`, `stopped`, `expired` or `budget_reached`.
 - **Recruits** are the members' call in free mode; Kiro Crew admits or refuses them

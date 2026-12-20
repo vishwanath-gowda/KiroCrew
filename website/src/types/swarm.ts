@@ -81,7 +81,9 @@ export interface SwarmBoard {
   budget?: number | null
   allowance?: number | null
   /** `by`: each agent's settled share (`facilitator`, `m1`, ...); `final` once the ended run settled. */
-  spend?: { settled?: number; in_flight?: number; reserve?: number; margin?: number; rate?: number; over?: number; running?: string[]; by?: Record<string, number>; final?: boolean; spend_rate?: number; needed?: number | null }
+  spend?: { settled?: number; in_flight?: number; reserve?: number; margin?: number; rate?: number; over?: number; running?: string[]; by?: Record<string, number>; final?: boolean; spend_rate?: number; needed?: number | null; finish_turn?: number | null }
+  /** Each raise of the run's budget, oldest first. */
+  budget_changes?: { from: number | null; to: number; who: string; at?: number }[]
   outcome?: { kind: string; reason: string; proposal?: string | null }
   start_enabled?: boolean
   hold?: { reasons: string[]; owed: number }

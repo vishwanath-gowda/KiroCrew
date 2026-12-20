@@ -95,7 +95,6 @@ def test_a_start_and_a_dispatch_that_fit_alone_admit_exactly_one(
     monkeypatch.setattr(srt, "audit", lambda *a, **k: None)
     monkeypatch.setattr(routes, "audit", lambda *a, **k: None)
     monkeypatch.setattr(routes, "deny_profile_refusal", lambda brief: "")
-    monkeypatch.setattr(routes, "_allowance", lambda root: 1.0)
     monkeypatch.setattr(srt, "START_ENABLED", True)
     monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
     _ceiling(monkeypatch, spent=0.0, reserve=200.0)  # the budget 900 plus 200 > 1000

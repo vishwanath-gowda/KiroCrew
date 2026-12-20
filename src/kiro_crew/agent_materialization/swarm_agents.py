@@ -469,6 +469,17 @@ def _drop_worker_routes(config: dict[str, Any]) -> None:
     config["managedToolPolicy"] = policy
 
 
+#: Appended to the swarm worker's prompt (e2e v3, Grok N5): a worker that wrote its
+#: file and ended its turn with no report left its item open and the orchestrator's
+#: patrol running.
+SWARM_WORKER_REPORT_RULE: Final[str] = (
+    "**Swarm mode: never end a turn without a work_report.** Before your turn ends, call "
+    "work_report: done with the evidence when the acceptance is met, otherwise progress, "
+    "blocked or question saying where you stopped. A turn that ends with no work_report "
+    "leaves your item open and keeps the orchestrator's patrol running."
+)
+
+
 def install_swarm_worker() -> None:
     """Write ``kirocrew-swarm-worker.json``: the installed stock worker under its own name.
 
@@ -493,6 +504,8 @@ def install_swarm_worker() -> None:
     from kiro_crew.agent_files import SWARM_WORKER_AGENT_FILENAME
 
     _drop_worker_routes(config)
+    if isinstance(config.get("prompt"), str):
+        config["prompt"] = config["prompt"].rstrip() + "\n\n" + SWARM_WORKER_REPORT_RULE
     config["name"] = SWARM_WORKER_AGENT_FILENAME.removesuffix(".json")
     config["description"] = (
         "A worker a Swarm mode chat dispatched: the stock worker, governed by the swarm "

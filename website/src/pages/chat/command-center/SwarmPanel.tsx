@@ -214,9 +214,10 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld, onOpen, confirm }:
               {n((b.spend?.settled ?? 0) + (b.spend?.in_flight ?? 0))} / {b.budget === null || b.budget === undefined ? i18nT('components.swarmMode.no_budget') : n(b.budget)}
               {b.spend?.final && <span className="ml-1 text-muted" data-testid="swarm-spend-final">({i18nT('components.swarmMode.spend_final')})</span>}
             </dd>
-            {live && <><dt className="text-muted">{i18nT('components.swarmMode.reserve')}</dt><dd>{n(b.spend?.reserve)} ({n(b.spend?.margin)} + {n(b.spend?.rate)}/s)</dd></>}
+            {live && <><dt className="text-muted">{i18nT('components.swarmMode.reserve')}</dt><dd>{n(b.spend?.reserve)} <span className="text-[11px] text-muted">({i18nT('components.swarmMode.reserve_detail', { margin: n(b.spend?.margin), rate: n(b.spend?.rate) })})</span></dd></>}
             {live && !!b.spend?.in_flight && <><dt className="text-muted">{i18nT('components.swarmMode.in_flight')}</dt><dd data-testid="swarm-in-flight">{n(b.spend.in_flight)} <span className="text-[11px] text-muted">{i18nT('components.swarmMode.in_flight_note', { rate: n(b.spend.spend_rate, 3) })}</span></dd></>}
-            {live && b.state === 'budget_reached' && b.spend?.needed != null && <><dt className="text-warn-text">{i18nT('components.swarmMode.needed')}</dt><dd className="text-warn-text" data-testid="swarm-needed">{i18nT('components.swarmMode.needed_detail', { n: n(b.spend.needed) })}</dd></>}
+            {live && b.state === 'budget_reached' && b.spend?.needed != null && <><dt className="text-warn-text">{i18nT('components.swarmMode.raise_figures')}</dt><dd className="text-warn-text"><span data-testid="swarm-needed">{i18nT('components.swarmMode.hold_release_detail', { n: n(b.spend.needed) })}</span>{b.spend.finish_turn != null && <>; <span data-testid="swarm-finish-turn">{i18nT('components.swarmMode.finish_turn_detail', { n: n(b.spend.finish_turn) })}</span></>}</dd></>}
+            {(b.budget_changes?.length ?? 0) > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.budget_changes')}</dt><dd data-testid="swarm-budget-changes">{b.budget_changes!.map(c => i18nT('components.swarmMode.budget_change_item', { from: c.from == null ? '-' : n(c.from), to: n(c.to), who: c.who, when: c.at ? new Date(c.at * 1000).toLocaleTimeString() : '-' })).join('; ')}</dd></>}
             {!!b.spend?.over && <><dt className="text-warn-text">{i18nT('components.swarmMode.over')}</dt><dd className="text-warn-text">{n(b.spend.over)}</dd></>}
             {b.daily && b.daily.ceiling > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.spent_today')}</dt><dd data-testid="swarm-daily">{n(b.daily.spent)} / {n(b.daily.ceiling)}{b.daily.reserved ? ` (${i18nT('components.swarmMode.daily_reserved', { n: n(b.daily.reserved) })})` : ''} <span className="text-[11px] text-muted">{i18nT('components.swarmMode.best_effort')}</span></dd></>}
             {!!b.downtime_secs && <><dt className="text-muted">{i18nT('components.swarmMode.downtime')}</dt><dd data-testid="swarm-downtime">{fmtSecs(Math.round(b.downtime_secs))}</dd></>}
@@ -227,7 +228,7 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld, onOpen, confirm }:
             {(b.hold?.reasons?.length ?? 0) > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.held')}</dt><dd>{b.hold!.reasons.join(', ')}</dd></>}
           </dl>
         )}
-        {b.chat_spend && ((b.runs?.length ?? 0) > 1 || (b.workers?.length ?? 0) > 0) && (
+        {b.chat_spend && (b.chat_spend.total > 0 || (b.runs?.length ?? 0) > 1 || (b.workers?.length ?? 0) > 0) && (
           <p className="mt-1 text-[12px]" data-testid="swarm-chat-spend">
             {i18nT('components.swarmMode.chat_total')}: {n(b.chat_spend.total)}
             <span className="text-muted"> ({i18nT('components.swarmMode.chat_total_parts', { members: n(b.chat_spend.members), facilitator: n(b.chat_spend.facilitator), workers: n(b.chat_spend.workers) })})</span>

@@ -212,7 +212,6 @@ def test_start_applies_the_edited_style_and_plans_members(
     monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
     monkeypatch.setattr(srt, "backend_refusal", lambda state, slot: "")
     monkeypatch.setattr(app["rt"], "tick_root", _tick)
-    monkeypatch.setattr(routes, "_allowance", lambda root: 1.0)
     status, body = _call(
         routes.api_chat_swarm_start,
         _req(app["app"], "POST", "/start", {"brief": {"style": "research", "members_at_start": 2}}),
@@ -261,12 +260,11 @@ def test_start_refuses_a_budget_that_cannot_admit_one_member_turn(
     monkeypatch.setattr(sc, "prewarm_enabled_check", _noop)
     monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
     monkeypatch.setattr(srt, "backend_refusal", lambda state, slot: "")
-    monkeypatch.setattr(routes, "_allowance", lambda root: 1.0)
     monkeypatch.setattr(srt, "model_rate_prior", lambda model, now: 0.05)
     status, body = _call(routes.api_chat_swarm_start, _req(app["app"], "POST", "/start"))
     assert status == 409 and body["code"] == "budget_too_small"
-    # allowance 1 + R 1.3 for each of 3 members + one 60 s turn at 0.05/s
-    assert "7.9" in body["error"]
+    # R 1.3 for each of 3 members + one 60 s turn at 0.05/s (no orchestrator allowance)
+    assert "6.9" in body["error"]
     assert sb.run_state(sb.read_events(ROOT)) == "proposed"
 
 
@@ -353,7 +351,6 @@ def _open_start_gates(app: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> l
     monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
     monkeypatch.setattr(srt, "backend_refusal", lambda state, slot: "")
     monkeypatch.setattr(app["rt"], "tick_root", _tick)
-    monkeypatch.setattr(routes, "_allowance", lambda root: 1.0)
     monkeypatch.setattr(routes, "_run_files_root", lambda state, key: "/w/swarm-runs/x/run-1")
     audited: list[tuple] = []
     monkeypatch.setattr(routes, "audit", lambda *a, **k: audited.append(a))
@@ -560,13 +557,13 @@ def test_swarm_start_writes_its_decision_and_status_appends_one(
     )
     text = (tmp_path / "ws" / "swarm-runs" / ROOT / "notes" / "decisions.md").read_text()
     assert "reason: a second model for independent proof" in text
-    assert "2 members at start" in text and text.rstrip().endswith("stop")
+    assert "2 members at start" in text
+    assert "stop [chat total spend so far 0 credits: orchestrator 0, run members 0" in text
 
 
 def test_swarm_start_refuses_a_budget_below_one_turn_and_names_the_minimum(
     app: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(routes, "_allowance", lambda root: 1.0)
     monkeypatch.setattr(srt, "model_rate_prior", lambda model, now: 0.05)
     status, body = _call(
         routes.api_swarm_facilitator,
@@ -578,4 +575,19 @@ def test_swarm_start_refuses_a_budget_below_one_turn_and_names_the_minimum(
         ),
     )
     assert status == 409 and body["code"] == "budget_too_small"
-    assert "7.9" in body["error"]
+    assert "at least 6.9 now" in body["error"]
+
+
+def test_a_budget_raise_is_logged_to_decisions_with_old_and_new(
+    app: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    run_root = tmp_path / "ws" / "swarm-runs" / ROOT / "run-1"
+    monkeypatch.setattr(routes, "_run_files_root", lambda state, key: str(run_root))
+    sb.record_brief(ROOT, sb.parse_brief({"objective": "o", "done_when": "d", "budget_credits": 8}))
+    sb.start(ROOT)
+    status, body = _call(
+        routes.api_chat_swarm_budget, _req(app["app"], "POST", "/budget", {"to": 13})
+    )
+    assert status == 200, body
+    text = (tmp_path / "ws" / "swarm-runs" / ROOT / "notes" / "decisions.md").read_text()
+    assert "run 1 budget raised from 8 to 13 by the person" in text

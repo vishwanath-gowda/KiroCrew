@@ -1073,14 +1073,10 @@ def test_ended_run_settles_its_final_spend_once_after_the_delay(
     _run(rt.tick_root(ROOT))
     final = [e for e in _events() if e["kind"] == "spend" and e.get("final")]
     assert len(final) == 1
-    # The facilitator row past the end and its grace is not the run's spend.
-    assert final[0]["settled"] == 1.75 and final[0]["by"] == {
-        "facilitator": 0.5,
-        "m1": 1.25,
-        "m2": 0.0,
-    }
+    # A run's spend is its members' only: the orchestrator is booked to the chat.
+    assert final[0]["settled"] == 1.25 and final[0]["by"] == {"m1": 1.25, "m2": 0.0}
     assert ROOT not in rt._roots and ROOT not in rt.budgets
-    assert sb.board_view(_events(), env["clock"][0])["spend"]["settled"] == 1.75
+    assert sb.board_view(_events(), env["clock"][0])["spend"]["settled"] == 1.25
 
 
 def test_ended_run_cleans_up_once_and_a_new_brief_settles_it_first(

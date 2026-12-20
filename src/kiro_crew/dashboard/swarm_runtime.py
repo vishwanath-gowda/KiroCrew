@@ -324,6 +324,11 @@ class _Budget:
         #: last ended turn left behind (a new turn's first sample may still read it).
         self.turn_start: dict[str, float] = {}
         self.ended_stats: dict[str, int] = {}
+        #: A running turn's time spent waiting on a person's approval card: when the
+        #: current wait began, and the seconds of earlier waits in this turn. A wait
+        #: adds no estimate (the model is not running while the card is open).
+        self.wait_since: dict[str, float] = {}
+        self.waited: dict[str, float] = {}
         #: The run's resolved model id (set when the ledger opens): whose settled
         #: member turns :meth:`spend_rate` learns from.
         self.model = ""
@@ -347,6 +352,7 @@ class _Budget:
         *,
         stats_id: int | None = None,
         estimate: bool = False,
+        waiting: bool = False,
     ) -> None:
         """One live reading of *key*'s running turn.
 
@@ -368,8 +374,13 @@ class _Budget:
             self.margin = max(self.margin, step)
             self.rate = max(self.rate, step / dt)
         self.last_seen[key] = (now, credits)
+        if waiting:
+            self.wait_since.setdefault(key, now)
+        elif key in self.wait_since:
+            self.waited[key] = self.waited.get(key, 0.0) + now - self.wait_since.pop(key)
         if credits <= 0 and estimate:
-            credits = max(0.0, now - self.turn_start[key]) * self.spend_rate()
+            paused = self.waited.get(key, 0.0) + (now - self.wait_since.get(key, now))
+            credits = max(0.0, now - self.turn_start[key] - paused) * self.spend_rate()
         self.in_flight[key] = credits
 
     def end_turn(
@@ -381,6 +392,8 @@ class _Budget:
         member: bool = False,
     ) -> None:
         self.turn_start.pop(key, None)
+        self.wait_since.pop(key, None)
+        self.waited.pop(key, None)
         if stats_id is not None:
             self.ended_stats[key] = stats_id
         self.in_flight.pop(key, None)
@@ -420,6 +433,8 @@ class SwarmRuntime:
         #: ``session -> (pending approval ids, first seen)``: a member waiting on a
         #: person's approval card, shown on the panel (e2e v1).
         self._approval_waits: dict[str, tuple[frozenset[str], float]] = {}
+        #: Member turns a hold found waiting on an approval card: never stopped by it.
+        self._spared: set[str] = set()
         #: Member starts are serialized host-wide, so the memory floor is read once
         #: per member, after the one before it has brought its servers up.
         self._start_lock: asyncio.Lock | None = None
@@ -1871,23 +1886,32 @@ class SwarmRuntime:
         budget = sb.budget_of(events)
         if ledger is None:
             return
-        chat = sb.chat_of(root)
-        keys = [chat, *sb.member_sessions(events)]
-        for key in keys:
+        # Members only: the orchestrator's turns are booked to the chat, never to a
+        # run (e2e v3, one booking rule).
+        for key in sb.member_sessions(events):
             live = self._live_stats(key)
             if live is None:
+                self._spared.discard(key)
                 if key in ledger.in_flight:
-                    ledger.end_turn(
-                        key, now, stats_id=self._ended_stats_id(key), member=key != chat
-                    )
+                    ledger.end_turn(key, now, stats_id=self._ended_stats_id(key), member=True)
                     ledger.last_settle = 0.0  # reconcile at the next pass
                 continue
-            ledger.observe(key, live[0], now, stats_id=live[1], estimate=key != chat)
+            ledger.observe(
+                key,
+                live[0],
+                now,
+                stats_id=live[1],
+                estimate=True,
+                waiting=self.approval_wait(key) is not None,
+            )
         if budget is None:
             return
         running = [k for k in ledger.in_flight if k != sb.chat_of(root)]
         total = ledger.settled + sum(ledger.in_flight.values())
-        if total > budget:
+        if not running:
+            # Nothing runs: what is over is what settled, not a passing estimate.
+            ledger.over = max(0.0, ledger.settled - budget)
+        elif total > budget:
             over = total - budget
             if over > ledger.over:
                 ledger.over = over
@@ -1965,10 +1989,9 @@ class SwarmRuntime:
         ledger.last_settle = now
         start = sb.start_event(events) or {}
         started_at = float(start.get("at") or now)
-        keys = [
-            sb.chat_of(root),
-            *[r["session"] for r in sb.slots_of(events).values() if r["session"]],
-        ]
+        # Members only: the orchestrator is booked to the chat (``chat_spend``).
+        keys = [r["session"] for r in sb.slots_of(events).values() if r["session"]]
+        landed: dict[str, float] = {}
 
         run_model = ledger.model
 
@@ -1991,6 +2014,7 @@ class SwarmRuntime:
                         continue
                     if t >= started_at and isinstance(row.get("credits"), (int, float)):
                         total += float(row["credits"])
+                        landed[key] = max(landed.get(key, 0.0), t)
                         d = row.get("duration_ms")
                         if key != sb.chat_of(root) and isinstance(d, (int, float)):
                             # A member turn teaches the run model's rate; the
@@ -2016,6 +2040,12 @@ class SwarmRuntime:
         changed = by != ledger.settled_by
         ledger.settled_by = by
         ledger.settled = sum(by.values())
+        for key in list(ledger.in_flight):
+            # A turn whose bill just landed leaves in-flight in this same pass, so it
+            # is never counted twice (e2e v3, Opus N8).
+            began = ledger.turn_start.get(key)
+            if began is not None and landed.get(key, 0.0) >= began:
+                ledger.end_turn(key, now, stats_id=self._ended_stats_id(key), member=True)
         if changed:
             swarm_mode.invalidate_daily(root)
             if until is None and round(ledger.settled, 4) != ledger.last_spend_event:
@@ -2086,6 +2116,11 @@ class SwarmRuntime:
             if slot is None or not getattr(slot, "running", False):
                 self._draining.pop(key, None)
                 continue
+            if key in self._spared or self.approval_wait(key) is not None:
+                # A turn waiting on a person's card keeps its card and finishes; the
+                # hold applies to its next turn (e2e v3, Opus N7).
+                self._spared.add(key)
+                continue
             first = self._draining.get(key)
             try:
                 if first is None:
@@ -2119,8 +2154,7 @@ class SwarmRuntime:
                 "code": "too_small",
                 "reason": (
                     f"a budget of {to:g} would hold the run again at once: settled + "
-                    f"running + one reserve per member + the closeout allowance is "
-                    f"{needed:g}. Raise it to at least {raise_floor(needed):g}."
+                    f"running + one reserve per member is {needed:g}. Raise it to at least {raise_floor(needed):g}."
                 ),
                 "needed": raise_floor(needed),
             }

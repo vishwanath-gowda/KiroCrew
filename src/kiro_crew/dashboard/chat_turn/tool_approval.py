@@ -7,7 +7,7 @@ import asyncio
 import functools
 import time
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from kiro_crew.agent_sdk.spec_hooks import post_tool_identity, spec_keys_notice
 from kiro_crew.dashboard.chat_utils import _broadcast_auto_tool, open_construct_at_end
@@ -513,6 +513,33 @@ def _swarm_member_own_write(slot: Any, event: Any) -> bool:
         return swarm_runtime.member_write_in_scope(slot, tool, list(found))
     except Exception:  # noqa: BLE001 - an unreadable call asks the person
         logger.debug("swarm own-folder write check failed", exc_info=True)
+        return False
+
+
+#: The orchestrator's own cleanup calls in a Swarm mode chat: stopping its own patrol
+#: loop (session-bound) and listing its own wakes (a read).
+_SWARM_ORCHESTRATOR_CLEANUP: Final[frozenset[tuple[str, str]]] = frozenset(
+    {("kirocrew-core", "autonudge_stop"), ("kirocrew-cron", "cron_list")}
+)
+
+
+def _swarm_orchestrator_cleanup(state: Any, slot: Any, event: Any) -> bool:
+    """Whether *event* is a Swarm mode orchestrator's own ``autonudge_stop`` or
+    ``cron_list`` (e2e v3, Opus N11). Both are on its spec's ``allowedTools``; this
+    answers them where a backend or the governance ceiling does not apply that grant.
+    An operator ``hooks.confirm_tools`` pattern naming the call still asks."""
+    try:
+        from kiro_crew import swarm_mode
+
+        pair = (
+            str(getattr(event, "mcp_server_name", "") or ""),
+            str(getattr(event, "tool_name", "") or ""),
+        )
+        if pair not in _SWARM_ORCHESTRATOR_CLEANUP or not swarm_mode.slot_is_swarm_root(slot):
+            return False
+        return not _operator_confirms_call(state, event)
+    except Exception:  # noqa: BLE001 - an unreadable call asks the person
+        logger.debug("swarm orchestrator cleanup check failed", exc_info=True)
         return False
 
 
@@ -1351,7 +1378,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # folder needs no card in any mode. The member spec's allowedPaths does not
     # reach every backend, so the gateway answers it; any other path, a delete, a
     # truncated or unanchored target, or a non-member slot asks as before.
-    if not _card_turn and _swarm_member_own_write(slot, event):
+    _swarm_cleanup = not _card_turn and _swarm_orchestrator_cleanup(state, slot, event)
+    if not _card_turn and (_swarm_cleanup or _swarm_member_own_write(slot, event)):
         if not turn._pre_tool_hooks_fired:
             try:
                 validated_tool = _validate_tool_name(
@@ -1387,7 +1415,11 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             tool_kind=event.tool_kind,
             outcome="auto_approved",
             request_id=event.request_id,
-            metadata={"reason": "swarm_member_own_folder"},
+            metadata={
+                "reason": (
+                    "swarm_orchestrator_cleanup" if _swarm_cleanup else "swarm_member_own_folder"
+                )
+            },
         )
         return _Flow.CONTINUE
     # Session-trusted patterns: auto-approve commands matching user globs.

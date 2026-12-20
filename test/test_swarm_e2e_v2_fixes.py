@@ -78,8 +78,9 @@ def test_the_smokes_two_opus_members_cross_the_budget_before_their_turns_settle(
     env: dict[str, Any], monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     # Swarm-host smoke on 84dd73d: two Opus members, each turn about 5.4 credits over
-    # about 72 s (0.075/s), budget 10, orchestrator 1.43 settled. At the gateway-wide
-    # 0.0313/s the drain line peaked at 9.75 and the stop fired only on settle (12.14).
+    # about 72 s (0.075/s), budget 10. At the gateway-wide 0.0313/s the drain line
+    # peaked at 9.75 and the stop fired only on settle (12.14). The orchestrator's 1.43
+    # is booked to the chat since e2e v3, so it is not in the run here.
     rows = _usage(monkeypatch)
     _start(env, members_at_start=2, budget_credits=10, model="claude-opus-4.5")
     rt = env["rt"]
@@ -87,7 +88,7 @@ def test_the_smokes_two_opus_members_cross_the_budget_before_their_turns_settle(
     _run(_settle_dispatch(rt))
     env["clock"][0] += srt.SETTLE_EVERY_SECS + 1
     _run(rt.tick_root(ROOT))
-    assert rt.budgets[ROOT].settled == pytest.approx(1.43)
+    assert rt.budgets[ROOT].settled == 0.0  # the orchestrator's row is the chat's
     keys = _members(env)
     began = env["clock"][0]
     for k in keys:
@@ -102,7 +103,7 @@ def test_the_smokes_two_opus_members_cross_the_budget_before_their_turns_settle(
             break
     # The estimate, not the settle, crossed the budget: no member credit had landed.
     assert fired is not None and fired < 72, "the stop waited for the turns to settle"
-    assert rt.budgets[ROOT].settled == pytest.approx(1.43)
+    assert rt.budgets[ROOT].settled == 0.0
     # The turns end and bill the smoke's figures; the overshoot is under one turn.
     for k, c in zip(keys, (5.44, 5.27)):
         env["state"].slots[k].running = False
@@ -114,7 +115,7 @@ def test_the_smokes_two_opus_members_cross_the_budget_before_their_turns_settle(
     assert rt.budgets[ROOT].spend_rate() == pytest.approx(0.0743, rel=0.05)
     # The old gateway-wide rate would not have crossed: same line at 0.0313/s.
     line = sb.stop_line(
-        settled=1.43,
+        settled=0.0,
         in_flight=(0.0313 * 72, 0.0313 * 72),
         reserve=rt.budgets[ROOT].reserve(),
         running=2,
