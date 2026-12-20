@@ -466,6 +466,15 @@ async def _work_report(request: web.Request) -> web.Response:
                     cite_unit=own_unit,
                 )
             _audit(caller, "work_report", "ok", resources=f"{item_id} status={item.status}")
+            # A Swarm mode chat's plan sees the report now (its step's fallback); any
+            # other board returns at once.
+            from kiro_crew.dashboard import swarm_runtime
+
+            try:
+                if swarm_runtime._RUNTIME is not None:
+                    swarm_runtime._RUNTIME.on_worker_report(conductor_key, item, caller)
+            except Exception:  # noqa: BLE001 - the report stands; the poll sees it later
+                logger.debug("swarm: report hook failed for %s", item.item_id, exc_info=True)
             await asyncio.to_thread(work_ledger.clear_undelivered, caller)
             return web.json_response(
                 {"ok": True, "item_id": item.item_id, "status": item.status, "round": item.round}

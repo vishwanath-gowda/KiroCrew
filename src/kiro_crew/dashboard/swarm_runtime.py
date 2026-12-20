@@ -34,6 +34,7 @@ import logging
 import re
 import time
 import uuid
+from types import SimpleNamespace
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
@@ -607,6 +608,12 @@ class SwarmRuntime:
         self._ledger_watch: set[str] = set()
         self._ledger_seen: dict[tuple[str, str], tuple[str, str, str]] = {}
         self._ledger_read_at = 0.0
+        #: Worker reports seen as they are recorded (``on_worker_report``), and when
+        #: the orchestrator last steered each of its own workers.
+        self._report_tasks: set[asyncio.Task[None]] = set()
+        #: A closed goal's worker sessions, closed once their turns have ended.
+        self._goal_close_sessions: dict[str, set[str]] = {}
+        self._steered: dict[str, float] = {}
         #: Held runs whose stopped turns have all ended: when that was seen.
         self._hold_quiet: dict[str, float] = {}
         #: Holds whose orchestrator wake waits for the stopped turns to settle (when
@@ -860,6 +867,7 @@ class SwarmRuntime:
                 # stopped that has not ended yet (its bill lands when it ends).
                 self._goal_watch[chat] = 0.0
                 continue
+            await self._close_goal_sessions(chat)
             if self._goal_watch[chat] < 0:
                 continue  # this idle spell is already settled
             since = self._goal_watch[chat] or now
@@ -872,6 +880,26 @@ class SwarmRuntime:
             from kiro_crew.dashboard.handlers import swarm as swarm_routes
 
             await swarm_routes.note_final_goal_total(self.state, self, chat)
+
+    def close_goal_workers(self, chat: str, keys: list[str]) -> None:
+        """Close each of a closed goal's worker sessions (the mail reader and its relay
+        and Outlook server included) once its turn has ended (internal b62cbe3)."""
+        keys = [k for k in keys if k and k != chat]
+        if not keys:
+            return
+        self._goal_close_sessions.setdefault(chat, set()).update(keys)
+        self._goal_close_keys.setdefault(chat, set()).update(keys)
+        self._goal_watch.setdefault(chat, 0.0)
+
+    async def _close_goal_sessions(self, chat: str) -> None:
+        for key in sorted(self._goal_close_sessions.get(chat, set())):
+            slot = self.state.get_slot(key)
+            if slot is not None and getattr(slot, "running", False):
+                continue
+            if await self._close_session(chat, key):
+                self._goal_close_sessions[chat].discard(key)
+        if not self._goal_close_sessions.get(chat):
+            self._goal_close_sessions.pop(chat, None)
 
     async def stop_goal_turns(self, chat: str, worker_keys: list[str]) -> list[str]:
         """Stop the running turns a goal's close leaves behind: each abandoned worker's
@@ -2177,6 +2205,47 @@ class SwarmRuntime:
                 urgent=True,
             )
 
+    def on_worker_report(self, conductor_key: str, item: Any, worker: str) -> None:
+        """A worker's ``work_report`` just recorded on *conductor_key*'s ledger: seen
+        now, not at the next ledger poll, so a ``question`` answered seconds later is
+        still handled (internal b62cbe3, F2). Only a watched Swarm mode chat's ledger;
+        every other report returns at once."""
+        from kiro_crew import session_ledger
+
+        chat = next(
+            (c for c in self._ledger_watch if session_ledger.ledger_key(c) == conductor_key),
+            None,
+        )
+        if chat is None:
+            return
+        seen = SimpleNamespace(
+            item_id=str(getattr(item, "item_id", "") or ""),
+            title=str(getattr(item, "title", "") or ""),
+            state=str(getattr(item, "state", "") or ""),
+            status=str(getattr(item, "status", "") or ""),
+            last_report_at=str(getattr(item, "last_report_at", "") or ""),
+            summary=str(getattr(item, "summary", "") or ""),
+            worker_session_key=str(getattr(item, "worker_session_key", "") or worker),
+        )
+        task = asyncio.get_running_loop().create_task(self._report_seen(chat, seen))
+        self._report_tasks.add(task)
+        task.add_done_callback(self._report_tasks.discard)
+
+    async def _report_seen(self, chat: str, it: Any) -> None:
+        mark = (chat, it.item_id)
+        if mark not in self._ledger_seen:
+            # A report is always news: an item not polled yet is compared to nothing.
+            self._ledger_seen[mark] = (it.state, "", "")
+        try:
+            await self._ledger_item_seen(chat, it)
+        except Exception:
+            logger.warning("swarm: report on %s not handled", it.item_id, exc_info=True)
+
+    def note_orchestrator_steer(self, worker: str) -> None:
+        """The orchestrator's own message to its worker *worker* went out (the own-worker
+        send rung): a fallback Kiro Crew would send after it is not sent twice."""
+        self._steered[worker] = self.clock()
+
     async def _plan_item(
         self,
         chat: str,
@@ -2227,16 +2296,29 @@ class SwarmRuntime:
                     why = f"{name} is held: worker item {item_id} was rejected"
                 elif report and status == "question":
                     if step.get("fallback"):
+                        worker = str(getattr(it, "worker_session_key", "") or "")
+                        asked = self.clock()
                         step["partial"] = True
                         step["state"] = sp.RUNNING
                         step["held_by"] = ""
                         step["note"] = f"fallback applied to the worker's question: {summary}"[:300]
-                        steer = str(getattr(it, "worker_session_key", "") or "")
+                        answered = self._steered.get(worker, -1.0) >= asked - SETTLE_EVERY_SECS
+                        step["fallback_applied"] = {
+                            "at": asked,
+                            "question": summary[:200],
+                            "by": "the orchestrator" if answered else "Kiro Crew",
+                        }
+                        steer = "" if answered else worker
                         why = (
                             f"{name}: its worker asked a question ({summary}). The goal's "
-                            f"fallback answers it, so Kiro Crew sent the worker the fallback "
-                            f"({step['fallback']}) and the step settles partial. Do not ask "
-                            "the person"
+                            "fallback answers it"
+                            + (
+                                ", which you already sent"
+                                if answered
+                                else f", so Kiro Crew sent the worker the fallback "
+                                f"({step['fallback']}); do not answer it again"
+                            )
+                            + ". The step settles partial. Do not ask the person"
                         )
                     else:
                         sp.hold(step, f"its worker's question: {summary}")

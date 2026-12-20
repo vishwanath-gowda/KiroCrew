@@ -658,6 +658,9 @@ def _metadata_only_entry(entry: Any) -> dict[str, Any] | None:
         return None
     args = [str(a) for a in entry.get("args") or []]
     out = dict(entry)
+    # Belt and braces with the relay's own allowlist: no body or write tool starts.
+    disabled = [t for t in out.get("disabledTools") or [] if isinstance(t, str)]
+    out["disabledTools"] = [*disabled, *(t for t in _MAIL_BODY_TOOLS if t not in disabled)]
     out["command"] = sys.executable
     out["args"] = ["-P", "-m", "kiro_crew.swarm_mail_proxy", "--", entry["command"], *args]
     return out
@@ -735,6 +738,10 @@ _MAIL_WRITE_TOOLS: Final[tuple[str, ...]] = (
     "email_folder_manage",
     "email_categories",
 )
+
+
+#: Outlook tools that return message bodies or files: never on the mail reader.
+_MAIL_BODY_TOOLS: Final[tuple[str, ...]] = ("email_read", "email_attachments")
 
 
 def _entry_off(entry: Any) -> bool:

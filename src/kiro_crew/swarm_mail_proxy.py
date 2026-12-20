@@ -19,7 +19,10 @@ Standard library only: it starts as an MCP server does, beside the mail reader.
 from __future__ import annotations
 
 import json
+import os
 import queue
+import re
+import signal
 import subprocess
 import sys
 import threading
@@ -28,6 +31,9 @@ from typing import IO, Any, Final
 #: The Outlook tools whose results list messages, and so are projected.
 LISTING_TOOLS: Final[frozenset[str]] = frozenset({"email_search", "email_inbox"})
 SUBJECT_TOOL: Final[str] = "email_subject_search"
+#: Every tool the relay passes on; any other (``email_read`` and its full bodies,
+#: attachments, every write) is neither listed nor run.
+SERVED: Final[frozenset[str]] = LISTING_TOOLS | {SUBJECT_TOOL}
 #: Keys a message row keeps; everything else (preview, body, snippet) is dropped.
 META_KEYS: Final[frozenset[str]] = frozenset(
     {
@@ -66,8 +72,48 @@ PAGE: Final[int] = 250
 MAX_PAGES: Final[int] = 20
 WITHHELD: Final[str] = (
     "Kiro Crew withheld this result: the mail reader sees message metadata only, and "
-    "this result was not readable as metadata."
+    "this result was not readable as metadata"
 )
+#: The envelope aws-outlook-mcp puts around every answer:
+#: ``<untrusted_content_ID>\n{json}\n</untrusted_content_ID>\n<a static reminder line>``.
+_ENVELOPE: Final[re.Pattern[str]] = re.compile(
+    r"\A\s*<(untrusted_content_[A-Za-z0-9_-]{1,64})>\s*(.*?)\s*</\1>(.*)\Z", re.DOTALL
+)
+#: The longest reminder kept after the envelope's closing tag.
+_REMINDER_CHARS: Final[int] = 400
+
+
+class Envelope:
+    """One answer's untrusted-content envelope, to put a projected payload back in."""
+
+    def __init__(self, tag: str = "", tail: str = "") -> None:
+        self.tag = tag
+        self.tail = tail[:_REMINDER_CHARS]
+
+    def wrap(self, payload: Any) -> str:
+        body = json.dumps(payload)
+        if not self.tag:
+            return body
+        return f"<{self.tag}>\n{body}\n</{self.tag}>{self.tail}"
+
+
+def unwrap(text: str) -> tuple[Any, Envelope]:
+    """The JSON payload of one text block and its envelope; ``ValueError`` naming why
+    when there is none (the caller withholds the block: fail closed)."""
+    found = _ENVELOPE.match(text)
+    if found is None:
+        if text.lstrip().startswith("<"):
+            raise ValueError("the server's answer has an envelope Kiro Crew does not know")
+        try:
+            return json.loads(text), Envelope()
+        except ValueError:
+            raise ValueError("the server's answer is not JSON") from None
+    try:
+        return json.loads(found.group(2)), Envelope(found.group(1), found.group(3))
+    except ValueError:
+        raise ValueError("the server's answer inside its envelope is not JSON") from None
+
+
 SUBJECT_TOOL_SPEC: Final[dict[str, Any]] = {
     "name": SUBJECT_TOOL,
     "description": (
@@ -112,10 +158,12 @@ def project_result(result: Any) -> Any:
     blocks = []
     for block in out.get("content") or []:
         if isinstance(block, dict) and block.get("type") == "text":
+            raw = str(block.get("text") or "")
             try:
-                text = json.dumps(project(json.loads(str(block.get("text") or ""))))
-            except ValueError:
-                text = str(block.get("text") or "")[:300] if out.get("isError") else WITHHELD
+                payload, envelope = unwrap(raw)
+                text = envelope.wrap(project(payload))
+            except ValueError as why:
+                text = raw[:300] if out.get("isError") else f"{WITHHELD}: {why}."
             blocks.append({"type": "text", "text": text})
         elif isinstance(block, dict) and block.get("type") in ("image", "resource", "audio"):
             continue
@@ -205,6 +253,7 @@ class _Proxy:
         self.seq = 0
         self.lock = threading.Lock()
         self.workers: list[threading.Thread] = []
+        self.envelope = Envelope()
 
     def emit(self, msg: dict[str, Any]) -> None:
         with self.out_lock:
@@ -233,14 +282,21 @@ class _Proxy:
         if "error" in msg:
             raise RuntimeError(str(msg["error"].get("message") or msg["error"]))
         result = msg.get("result") or {}
+        if result.get("isError"):
+            raise RuntimeError("the Outlook server answered with an error")
         for block in result.get("content") or []:
             if isinstance(block, dict) and block.get("type") == "text":
-                return json.loads(str(block.get("text") or "null"))
+                payload, envelope = unwrap(str(block.get("text") or ""))
+                if envelope.tag:
+                    self.envelope = envelope
+                return payload
         return result.get("structuredContent")
 
     def answer_subject(self, rid: Any, args: dict[str, Any]) -> None:
         try:
-            text = json.dumps(subject_search(self.call, args))
+            found = subject_search(self.call, args)
+            # Subjects are the person's mail: back in the server's own envelope.
+            text = self.envelope.wrap(found)
             result: dict[str, Any] = {"content": [{"type": "text", "text": text}]}
         except Exception as exc:  # noqa: BLE001 -- the error goes back to the caller
             result = {"content": [{"type": "text", "text": f"Error: {exc}"}], "isError": True}
@@ -270,8 +326,26 @@ class _Proxy:
                     self.workers.append(worker)
                     worker.start()
                     return
-                if name in LISTING_TOOLS:
-                    self.tracked[msg["id"]] = name
+                if name not in SERVED:
+                    self.emit(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "result": {
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": f"Error: {name} is not available to the "
+                                        "Swarm mode mail reader, which reads message "
+                                        "metadata only",
+                                    }
+                                ],
+                                "isError": True,
+                            },
+                        }
+                    )
+                    return
+                self.tracked[msg["id"]] = name
         self.to_child(raw)
 
     def from_child(self, raw: bytes) -> None:
@@ -288,7 +362,12 @@ class _Proxy:
         if rid in self.listing and "result" in msg:
             self.listing.discard(rid)
             result = dict(msg["result"] or {})
-            result["tools"] = [*(result.get("tools") or []), SUBJECT_TOOL_SPEC]
+            listed = [
+                t
+                for t in result.get("tools") or []
+                if isinstance(t, dict) and t.get("name") in LISTING_TOOLS
+            ]
+            result["tools"] = [*listed, SUBJECT_TOOL_SPEC]
             msg = {**msg, "result": result}
         elif rid in self.tracked:
             self.tracked.pop(rid, None)
@@ -301,6 +380,9 @@ class _Proxy:
         for line in self.child.stdout:
             if line.strip():
                 self.from_child(line)
+        # The Outlook server is gone: a subject search waiting on it ends now.
+        for box in list(self.internal.values()):
+            box.put({"error": {"message": "the Outlook server exited"}})
 
 
 def main(argv: list[str]) -> int:
@@ -309,8 +391,21 @@ def main(argv: list[str]) -> int:
     if not cmd:
         print("usage: python -m kiro_crew.swarm_mail_proxy -- <command> [args]", file=sys.stderr)
         return 2
-    child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    child = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, preexec_fn=_die_with_parent
+    )
     proxy = _Proxy(child, sys.stdout.buffer)
+
+    def _stop(signum: int, _frame: Any) -> None:
+        # kiro-cli ending the reader's session: the Outlook server goes with the relay.
+        _end_child(child)
+        os._exit(128 + signum)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        try:
+            signal.signal(sig, _stop)
+        except (OSError, ValueError):
+            pass
     threading.Thread(target=proxy.pump_child, daemon=True).start()
     try:
         for line in sys.stdin.buffer:
@@ -320,9 +415,39 @@ def main(argv: list[str]) -> int:
         # The client hung up: answer the subject searches still running first.
         for worker in proxy.workers:
             worker.join(timeout=300)
+        _end_child(child)
+    return child.returncode if child.returncode is not None else 0
+
+
+def _die_with_parent() -> None:
+    """Linux: the Outlook server gets SIGTERM if the relay dies without cleaning up."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+
+        ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+    except Exception:  # noqa: BLE001 - best effort; the signal handlers still end it
+        pass
+
+
+def _end_child(child: subprocess.Popen[bytes]) -> None:
+    """Close the child's stdin, then terminate and kill it if it does not exit."""
+    try:
         if child.stdin is not None:
             child.stdin.close()
-    return child.wait()
+    except OSError:
+        pass
+    for step in (child.terminate, child.kill):
+        try:
+            child.wait(timeout=5)
+            return
+        except subprocess.TimeoutExpired:
+            step()
+    try:
+        child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 if __name__ == "__main__":

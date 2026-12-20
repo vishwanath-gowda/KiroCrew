@@ -554,7 +554,13 @@ def _swarm_own_worker_send(state: Any, slot: Any, event: Any) -> bool:
     from kiro_crew.dashboard.handlers import swarm as swarm_routes
 
     target = mcp_call_arguments(event, event.mcp_server_name, event.tool_name).get("target")
-    return isinstance(target, str) and swarm_routes.worker_bound_to_open_item(slot.key, target)
+    own = isinstance(target, str) and swarm_routes.worker_bound_to_open_item(slot.key, target)
+    if own:
+        from kiro_crew.dashboard import swarm_runtime
+
+        if swarm_runtime._RUNTIME is not None:
+            swarm_runtime._RUNTIME.note_orchestrator_steer(str(target))
+    return own
 
 
 def _swarm_own_worker_lookup(event: Any) -> bool:
@@ -604,6 +610,13 @@ def _swarm_orchestrator_cleanup(state: Any, slot: Any, event: Any) -> bool:
             return swarm_mode.slot_is_swarm_root(slot) and _swarm_own_worker_send(
                 state, slot, event
             )
+        if "outlook" in pair[0].lower() and pair[1] in swarm_mode.MAIL_READ_TOOLS:
+            # The mail reader's own metadata-only reads (the relay holds them to
+            # metadata): a static grant is withheld wherever a profile governs the
+            # server, so the gate answers them here, after the pre-tool hooks.
+            return str(
+                getattr(slot, "agent", "") or ""
+            ) == swarm_mode.SWARM_MAIL_READER_AGENT and not _operator_confirms_call(state, event)
         if pair == ("kirocrew-dashboard", "worker_capabilities"):
             return (
                 swarm_mode.slot_is_swarm_root(slot)

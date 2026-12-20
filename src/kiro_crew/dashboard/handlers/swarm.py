@@ -1264,6 +1264,39 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
                 if refused is not None:
                     return refused
             root = _live_run(root, body.get("run"), "post a note")
+            if not await rt.events(root):
+                # A chat with no swarm run yet (a worker-only goal): its plan, goal
+                # and spend, never "not started" (internal b62cbe3, F3).
+                if note:
+                    return _refuse("not_started", "a note needs a swarm run; call swarm_start", 404)
+                full = await asyncio.to_thread(_view, rt, root, [])
+                if decision:
+                    await _note_decision(
+                        state,
+                        chat,
+                        f"{decision} [{_chat_total_text(full.get('chat_spend') or {})}]",
+                    )
+                return _json(
+                    {
+                        "ok": True,
+                        "exists": False,
+                        "state": "",
+                        "next": "No swarm run in this chat yet; the goal's plan steps, "
+                        "goal state, requests, workers and chat spend are below.",
+                        **{
+                            k: full.get(k)
+                            for k in (
+                                "runs",
+                                "goal",
+                                "plan",
+                                "plan_steps",
+                                "requests",
+                                "workers",
+                                "chat_spend",
+                            )
+                        },
+                    }
+                )
             if note:
                 noted, events = await rt.call(
                     root,
@@ -2346,6 +2379,20 @@ async def close_goal(
             functools.partial(swarm_files.write_goal, files, "closed", rt.clock(), reason=reason)
         )
     stopped = await rt.stop_goal_turns(sb.chat_of(chat), workers)
+    # Every worker session of the goal is closed once its turn ends, not only the
+    # abandoned ones' turns stopped: an open mail reader kept its relay and Outlook
+    # server running (internal b62cbe3).
+    every = await asyncio.to_thread(
+        lambda: (
+            [
+                str(getattr(i, "worker_session_key", "") or "")
+                for i in ledger_routes.list_own_items(key)
+            ]
+            if ledger_routes.has_own_ledger(key)
+            else []
+        )
+    )
+    rt.close_goal_workers(sb.chat_of(chat), sorted({*workers, *every}))
     await note_final_goal_total(state, rt, chat)
     return {"items": items, "requests": requests, "refused": refused, "stopped": stopped}
 
