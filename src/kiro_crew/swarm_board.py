@@ -234,6 +234,9 @@ class Brief(BaseModel):
     member_cap: int = DEFAULT_MEMBER_CAP
     time_limit_min: int = DEFAULT_TIME_LIMIT_MIN
     budget_credits: float | None = None
+    #: A raise the person pre-approves for a real budget hold: Kiro Crew applies up to
+    #: this many credits once, logged as the person's (e2e v7, Opus N25). 0 = off.
+    pre_approved_raise: float = 0.0
     memory: str = MEMORY_NONE
     tools: str = TOOLS_READ_ONLY
     quiet_secs: int = DEFAULT_QUIET_SECS
@@ -283,6 +286,14 @@ class Brief(BaseModel):
             f"(at most {self.member_cap} live, {2 * self.member_cap} sessions over the run)",
             f"Time limit: {self.time_limit_min} minutes from Start",
             f"Budget: {budget}",
+            *(
+                [
+                    f"Pre-approved raise: up to {self.pre_approved_raise:g} credits, once, "
+                    "applied by Kiro Crew on a real budget hold"
+                ]
+                if self.pre_approved_raise
+                else []
+            ),
             f"Tools: {self.tools}"
             + (f" (servers: {', '.join(self.servers)})" if self.servers else ""),
             f"Memory: {self.memory}",
@@ -377,6 +388,9 @@ def parse_brief(args: dict[str, Any]) -> Brief:
     if tools not in TOOLS_SETTINGS:
         raise SwarmError("invalid_value", f"tools must be one of {sorted(TOOLS_SETTINGS)}")
     budget = _num(args.get("budget_credits"), "budget_credits", None, 0.01)
+    pre = _num(args.get("pre_approved_raise"), "pre_approved_raise", 0.0, 0.0) or 0.0
+    if pre and budget is None:
+        raise SwarmError("invalid_value", "pre_approved_raise needs a budget_credits to raise")
     return Brief(
         objective=_text(args.get("objective"), "objective", MAX_TEXT_CHARS),
         done_when=_text(args.get("done_when"), "done_when", MAX_TEXT_CHARS),
@@ -394,6 +408,7 @@ def parse_brief(args: dict[str, Any]) -> Brief:
             MAX_TIME_LIMIT_MIN,
         ),
         budget_credits=budget,
+        pre_approved_raise=pre,
         memory=memory,
         tools=tools,
         quiet_secs=_int(args.get("quiet_secs"), "quiet_secs", DEFAULT_QUIET_SECS, 30, 3600),

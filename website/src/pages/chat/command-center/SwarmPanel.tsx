@@ -98,6 +98,7 @@ function BriefEditor({ brief, onStart, starting, enabled, maxCap = 60 }: {
   const [minutes, setMinutes] = useState(brief.time_limit_min)
   const [budget, setBudget] = useState(brief.budget_credits === null ? '' : String(brief.budget_credits))
   const [tools, setTools] = useState(brief.tools)
+  const [preRaise, setPreRaise] = useState(brief.pre_approved_raise ? String(brief.pre_approved_raise) : '')
   const field = 'w-full rounded border border-border bg-bg px-1.5 py-0.5 text-[12px]'
   return (
     <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[12px]" data-testid="swarm-brief-editor">
@@ -125,6 +126,9 @@ function BriefEditor({ brief, onStart, starting, enabled, maxCap = 60 }: {
       <label>{i18nT('components.swarmMode.budget')}
         <input className={field} type="number" min={0} value={budget} placeholder={i18nT('components.swarmMode.no_budget')} onChange={e => setBudget(e.target.value)} data-testid="swarm-brief-budget" />
       </label>
+      <label className="col-span-2">{i18nT('components.swarmMode.pre_approved_raise')}
+        <input className={field} type="number" min={0} value={preRaise} placeholder="0" onChange={e => setPreRaise(e.target.value)} data-testid="swarm-brief-pre-raise" />
+      </label>
       <button
         type="button"
         className="col-span-2 mt-1 rounded-lg bg-accent px-3 py-1.5 text-[13px] font-semibold text-white disabled:opacity-50 cursor-pointer"
@@ -134,6 +138,7 @@ function BriefEditor({ brief, onStart, starting, enabled, maxCap = 60 }: {
         onClick={() => onStart({
           style, members_at_start: atStart, member_cap: cap, time_limit_min: minutes, tools,
           budget_credits: budget === '' ? null : Number(budget),
+          pre_approved_raise: preRaise === '' ? 0 : Number(preRaise),
         })}
       >{starting ? i18nT('components.swarmMode.starting') : i18nT('components.swarmMode.start')}</button>
     </div>
@@ -197,6 +202,7 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld, onOpen, confirm }:
             {b.approval_waits!.map(w => (
               <li key={w.slot} data-testid={`swarm-approval-wait-${w.slot}`}>
                 {i18nT('components.swarmMode.approval_wait', { name: w.name, at: hhmm(w.since) })}{' '}
+                {(w.tool || w.input) && <span className="font-mono text-[11px]" data-testid={`swarm-approval-what-${w.slot}`}>({[w.tool, w.input].filter(Boolean).join(': ')}){' '}</span>}
                 {sessionOf(w.slot) && <button type="button" className="underline cursor-pointer" onClick={() => onOpen(sessionOf(w.slot))} data-testid={`swarm-approval-open-${w.slot}`}>{i18nT('components.swarmMode.approval_open')}</button>}
               </li>
             ))}
@@ -233,6 +239,18 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld, onOpen, confirm }:
             {live && b.memory_hold && <><dt className="text-warn-text">{i18nT('components.swarmMode.memory_wait')}</dt><dd className="text-warn-text" data-testid="swarm-memory-hold">{i18nT('components.swarmMode.memory_wait_detail', { free: b.memory_hold.free_gb, floor: b.memory_hold.floor_gb })}</dd></>}
             {(b.hold?.reasons?.length ?? 0) > 0 && <><dt className="text-muted">{i18nT('components.swarmMode.held')}</dt><dd>{b.hold!.reasons.join(', ')}</dd></>}
           </dl>
+        )}
+        {(b.plan_steps?.length ?? 0) > 0 && (
+          <div className="mt-1 text-[12px]" data-testid="swarm-plan-steps">
+            <span className="text-muted">{i18nT('components.swarmMode.plan_steps')}</span>
+            <ol className="list-none text-[11px]">{b.plan_steps!.map(st => (
+              <li key={st.id} data-testid={`swarm-plan-step-${st.id}`} className={st.state === 'held' ? 'text-warn-text' : ''}>
+                <span className="font-mono">{st.id}</span> {st.title}: <span className="font-semibold">{st.state}</span>
+                {st.state === 'held' && st.held_by ? <> ({i18nT('components.swarmMode.plan_step_held', { why: st.held_by })})</> : null}
+                {st.waits_on.length > 0 ? <> ({i18nT('components.swarmMode.plan_step_waits', { ids: st.waits_on.join(', ') })})</> : null}
+              </li>
+            ))}</ol>
+          </div>
         )}
         {b.chat_spend && (b.chat_spend.total > 0 || (b.runs?.length ?? 0) > 1 || (b.workers?.length ?? 0) > 0) && (
           <p className="mt-1 text-[12px]" data-testid="swarm-chat-spend">

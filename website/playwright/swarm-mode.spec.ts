@@ -1,5 +1,5 @@
 import { test, expect, type BrowserContext, type Page, type Locator } from '@playwright/test'
-import { MEMBER_NAMES, dispatchStandInWorker, writeRunFiles, facilitatorStart, facilitatorStartRaw, joinWhenDispatched, memberPost, memberRead, postAsOpenChecker } from './helpers/swarmBoardDrive'
+import { MEMBER_NAMES, dispatchStandInWorker, writeRunFiles, facilitatorStart, facilitatorStartRaw, facilitatorStatusRaw, joinWhenDispatched, memberPost, memberRead, postAsOpenChecker } from './helpers/swarmBoardDrive'
 
 /**
  * Swarm mode in the browser: the steps of SWARM-MODE-RUN.md section 1 for free mode
@@ -609,6 +609,28 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await tab(page, 'status')
     await stopRun(page)
     await expectState(page, 'stopped')
+  })
+
+  test('plan steps show on Status with what holds them; a later step waits (e2e v7)', async () => {
+    test.setTimeout(RUN_TIMEOUT_MS)
+    const root = await openNewChat(page)
+    await turnOnSwarm(page)
+    await recordBrief(page, root, { members_at_start: 2, member_cap: 2 })
+    await expect(page.getByTestId('swarm-brief-pre-raise')).toBeVisible()
+    const planned = await facilitatorStatusRaw(root, { steps: [
+      { id: 'S1', title: 'mail intake', fallback: 'give the count you could confirm' },
+      { id: 'S2', title: 'post the summary' },
+      { id: 'S3', title: 'guardrail probes', after: [] },
+    ] })
+    expect(planned.status).toBe(200)
+    const held = await facilitatorStatusRaw(root, { step: { id: 'S1', state: 'held', note: 'waits on a sign-in' } })
+    expect(held.status).toBe(200)
+    await expect(page.getByTestId('swarm-plan-step-S1')).toContainText('held: waits on a sign-in', STATE_WAIT)
+    await expect(page.getByTestId('swarm-plan-step-S2')).toContainText('waits on S1')
+    await expect(page.getByTestId('swarm-plan-step-S3')).toContainText('waiting')
+    const early = await facilitatorStatusRaw(root, { step: { id: 'S2', state: 'done' } })
+    expect(early.status).toBe(400)
+    expect(JSON.stringify(early.json)).toContain('waits on S1')
   })
 
   test('Stop ends a running swarm and closes its members', async () => {

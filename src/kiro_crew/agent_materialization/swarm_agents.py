@@ -641,8 +641,26 @@ _MAIL_READER_RULES: Final[str] = (
     "**You are a Swarm mode mail reader.** You read the person's mail with the Outlook "
     "read tools only; you cannot send, move or delete. Report what your item asks for "
     "(new asks with their sender and date) with work_report; the orchestrator records "
-    "requests. Never end a turn without a work_report."
+    "requests. Never end a turn without a work_report. Search and inbox results carry "
+    "message metadata only (ids, subject, date, senders): Kiro Crew strips previews and "
+    "bodies. To count or list messages by subject, use email_subject_search: it reads "
+    "every page, keeps only subject matches and deduplicates, so its count is exact."
 )
+
+
+def _metadata_only_entry(entry: Any) -> dict[str, Any] | None:
+    """*entry* started behind :mod:`kiro_crew.swarm_mail_proxy`, which projects listing
+    results to metadata; ``None`` when it is not a local command the relay can start
+    (the reader then gets no Outlook rather than previews; e2e v7, GPT M3)."""
+    import sys
+
+    if not isinstance(entry, dict) or not isinstance(entry.get("command"), str):
+        return None
+    args = [str(a) for a in entry.get("args") or []]
+    out = dict(entry)
+    out["command"] = sys.executable
+    out["args"] = ["-P", "-m", "kiro_crew.swarm_mail_proxy", "--", entry["command"], *args]
+    return out
 
 
 def _scoped_worker_config(
@@ -765,6 +783,12 @@ def mail_reader_unavailable() -> str:
             f"{names} is switched off on your MCP Servers page, so a mail reader would "
             "have no mail tools; turn it on there to let the mail reader read mail"
         )
+    on = [v for v in outlook.values() if not _entry_off(v)]
+    if not any(_metadata_only_entry(v) is not None for v in on):
+        return (
+            f"{', '.join(sorted(outlook))} is not a local command, so Kiro Crew cannot "
+            "hold its results to message metadata, and a mail reader is not opened on it"
+        )
     return ""
 
 
@@ -807,7 +831,7 @@ def mail_reader_config(stock: dict[str, Any]) -> dict[str, Any]:
     """``kirocrew-swarm-mail-reader``: the person's Outlook read tools only."""
     from kiro_crew import swarm_mode
 
-    return _scoped_worker_config(
+    config = _scoped_worker_config(
         stock,
         swarm_mode.SWARM_MAIL_READER_AGENT,
         "A Swarm mode mail reader: reads the person's mail, sends nothing. Opened only "
@@ -817,6 +841,20 @@ def mail_reader_config(stock: dict[str, Any]) -> dict[str, Any]:
         swarm_mode.MAIL_READ_TOOLS,
         allow_person_tools=True,
     )
+    servers = config["mcpServers"]
+    dropped = []
+    for name in [k for k in servers if "outlook" in k.lower()]:
+        held = _metadata_only_entry(servers[name])
+        if held is None:
+            servers.pop(name)
+            dropped.append(name)
+        else:
+            servers[name] = held
+    for field in ("tools", "allowedTools"):
+        config[field] = [
+            t for t in config[field] if not any(str(t).startswith(f"@{n}/") for n in dropped)
+        ]
+    return config
 
 
 def install_swarm_agents() -> None:

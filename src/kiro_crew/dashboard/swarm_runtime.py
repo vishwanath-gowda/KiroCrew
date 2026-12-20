@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import logging
 import re
 import time
@@ -208,9 +209,28 @@ WAKE_MIN_GAP_SECS: Final[float] = 60.0
 #: How long a member's approval card may stay open before the orchestrator is woken
 #: once to tell the person.
 CARD_WAKE_SECS: Final[float] = 120.0
+#: How much of a waiting card's input a wake carries.
+CARD_INPUT_CHARS: Final[int] = 160
+
+
+def card_what(wait: dict[str, Any]) -> str:
+    """`` for <tool> (<input>)`` naming a waiting card's call, ``""`` when unknown."""
+    tool = str(wait.get("tool") or "")
+    given = str(wait.get("input") or "")
+    if not tool and not given:
+        return ""
+    return f" for {tool or 'a tool'}" + (f" ({given})" if given else "")
+
+
 #: How long after a hold's stopped turns have all ended (and one settle has run)
 #: before Kiro Crew checks whether the settled spend leaves room to release it.
 HOLD_RELEASE_SETTLE_SECS: Final[float] = 20.0
+#: The longest a hold's wake waits for its stopped turns to settle; past it the wake
+#: says the hold may lift by itself (e2e v7, Opus N24).
+HOLD_WAKE_WAIT_SECS: Final[float] = 60.0
+#: A real hold with nothing in flight this long wakes the orchestrator once more, so
+#: the person hears of it before the time limit (e2e v7, Opus N25).
+HOLD_IDLE_WAKE_SECS: Final[float] = 120.0
 #: How long every member of a running run may be idle, with no open proposal, before
 #: the orchestrator is woken once.
 IDLE_WAKE_SECS: Final[float] = 120.0
@@ -415,6 +435,10 @@ def _estimated_fields(
     }
 
 
+#: Who a pre-approved raise is logged as: the person, through the brief they approved.
+PRE_APPROVED_WHO: Final[str] = "person (pre-approved in the brief)"
+
+
 class _Budget:
     """In-memory budget ledger for one run (5.4); the board records state changes only."""
 
@@ -585,6 +609,12 @@ class SwarmRuntime:
         self._ledger_read_at = 0.0
         #: Held runs whose stopped turns have all ended: when that was seen.
         self._hold_quiet: dict[str, float] = {}
+        #: Holds whose orchestrator wake waits for the stopped turns to settle (when
+        #: the hold began), holds found real once settled (when), and real holds that
+        #: already sent their idle wake (e2e v7, Opus N24/N25).
+        self._hold_wake: dict[str, float] = {}
+        self._hold_real: dict[str, float] = {}
+        self._hold_idle_woken: set[str] = set()
         #: Runs whose idle members already woke the orchestrator once (``_idle_wake``).
         self._idle_woken: set[str] = set()
         #: ``session -> (pending approval ids, first seen)``: a member waiting on a
@@ -930,7 +960,7 @@ class SwarmRuntime:
             mark = (key, str(wait["approval_id"]))
             if now - float(wait["since"]) >= CARD_WAKE_SECS and mark not in self._card_woken:
                 self._card_woken.add(mark)
-                what = f" for {wait['tool']}" if wait.get("tool") else ""
+                what = card_what(wait)
                 await self.wake_facilitator(
                     root,
                     f"member {row['name']} has waited {int(now - float(wait['since']))} s on "
@@ -2124,6 +2154,11 @@ class SwarmRuntime:
         mark = (chat, item_id)
         before = self._ledger_seen.get(mark)
         self._ledger_seen[mark] = sig
+        try:
+            if await self._plan_item(chat, it, before, sig):
+                return
+        except Exception:
+            logger.warning("swarm: plan step of %s not updated", item_id, exc_info=True)
         if before is None or before == sig:
             return
         title = " ".join(str(getattr(it, "title", "") or "").split())[:120]
@@ -2141,6 +2176,153 @@ class SwarmRuntime:
                 f"worker item {item_id} ({title}) reported {status}: {summary}",
                 urgent=True,
             )
+
+    async def _plan_item(
+        self,
+        chat: str,
+        it: Any,
+        before: tuple[str, str, str] | None,
+        sig: tuple[str, str, str],
+    ) -> bool:
+        """Move the plan step bound to worker item *it* (e2e v7, GPT M2); ``True`` when
+        the orchestrator was woken about it. An item on no step: ``False``."""
+        from kiro_crew import swarm_plan as sp
+        from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+        notes = await asyncio.to_thread(swarm_routes._plan_notes, self.state, chat)
+        if notes is None:
+            return False
+        item_id = str(getattr(it, "item_id", "") or "")
+        title = str(getattr(it, "title", "") or "")
+        summary = " ".join(str(getattr(it, "summary", "") or "").split())[:300]
+        steer = ""
+        why = ""
+        async with self.lock(plan_lock_key(chat)):
+            plan = await asyncio.to_thread(sp.read, notes)
+            if not plan:
+                return False
+            step = next((x for x in plan["steps"] if x.get("item") == item_id), None)
+            changed = False
+            if step is None:
+                cand = sp.step_of_title(plan, title)
+                if cand is None or cand.get("item") or cand.get("state") != sp.WAITING:
+                    return False
+                cand["item"] = item_id
+                cand["state"] = sp.RUNNING
+                step, changed = cand, True
+            name = f"step {step['id']} ({step['title']})"
+            if before is not None and before != sig:
+                state, status, _ = sig
+                moved = state != before[0]
+                report = sig[1:] != before[1:]
+                if (moved and state == "accepted") or (report and status == "done"):
+                    if step.get("state") not in sp.SETTLED:
+                        sp.settle(step)
+                        why = f"{name} settled {step['state']}: worker item {item_id} {state if moved else 'reported done'}"
+                elif moved and state == "abandoned":
+                    step["state"] = sp.SKIPPED
+                    why = f"{name} is skipped: worker item {item_id} was abandoned"
+                elif moved and state == "rejected":
+                    sp.hold(step, f"worker item {item_id} was rejected")
+                    why = f"{name} is held: worker item {item_id} was rejected"
+                elif report and status == "question":
+                    if step.get("fallback"):
+                        step["partial"] = True
+                        step["state"] = sp.RUNNING
+                        step["held_by"] = ""
+                        step["note"] = f"fallback applied to the worker's question: {summary}"[:300]
+                        steer = str(getattr(it, "worker_session_key", "") or "")
+                        why = (
+                            f"{name}: its worker asked a question ({summary}). The goal's "
+                            f"fallback answers it, so Kiro Crew sent the worker the fallback "
+                            f"({step['fallback']}) and the step settles partial. Do not ask "
+                            "the person"
+                        )
+                    else:
+                        sp.hold(step, f"its worker's question: {summary}")
+                        why = (
+                            f"{name} is held on its worker's question: {summary}. Answer it "
+                            "yourself with steer when the goal or the worker's brief already "
+                            "decides it; ask the person only for credentials or a sign-in, "
+                            "money past the budget, something that cannot be undone, or a "
+                            f"choice the goal leaves to the person. Steps that do not wait on "
+                            f"{step['id']} go on"
+                        )
+                elif report and status == "blocked":
+                    sp.hold(step, f"its worker is blocked: {summary}")
+                    why = f"{name} is held: its worker is blocked ({summary}); steps that do not wait on it go on"
+                elif report and step.get("state") == sp.HELD:
+                    step["state"] = sp.RUNNING
+                    step["held_by"] = ""
+                changed = changed or bool(why) or report
+            if changed:
+                await asyncio.to_thread(sp.write, notes, plan)
+        if steer:
+            await self._deliver(
+                chat,
+                steer,
+                "[Kiro Crew] Your question is answered by the goal's fallback, without the "
+                f"person: {step['fallback']} Apply it now, finish with what you have, and "
+                "report done, saying what is partial.",
+            )
+        if why:
+            await self.plan_changed(chat, why)
+            return True
+        return False
+
+    async def plan_changed(self, chat: str, why: str = "") -> None:
+        """After a plan step moved: wake the orchestrator with *why* and the next ready
+        steps; once every step has settled, close the goal (e2e v7, GPT M2)."""
+        from kiro_crew import swarm_plan as sp
+        from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+        notes = await asyncio.to_thread(swarm_routes._plan_notes, self.state, chat)
+        if notes is None:
+            return
+        async with self.lock(plan_lock_key(chat)):
+            plan = await asyncio.to_thread(sp.read, notes)
+            if not plan:
+                return
+            closing = sp.all_settled(plan) and not plan.get("closed")
+            if closing:
+                plan["closed"] = True
+                await asyncio.to_thread(sp.write, notes, plan)
+        if closing:
+            states = ", ".join(f"{x['id']} {x['state']}" for x in plan["steps"])
+            await swarm_routes.close_goal(
+                self.state, self, chat, f"every plan step settled ({states})"
+            )
+            await self.wake_orchestrator(
+                chat,
+                (why + "; " if why else "")
+                + f"every plan step settled ({states}), so Kiro Crew closed the goal and "
+                "wrote its final total: report the outcome to the person",
+                urgent=True,
+            )
+        elif why:
+            await self.wake_orchestrator(chat, why + "; " + sp.ready_text(plan), urgent=True)
+
+    async def _plan_run_settled(self, root: str, kind: str) -> str:
+        """Settle the plan step run *root* was started for; the wake line, ``""``."""
+        from kiro_crew import swarm_plan as sp
+        from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+        chat = sb.chat_of(root)
+        notes = await asyncio.to_thread(swarm_routes._plan_notes, self.state, chat)
+        if notes is None:
+            return ""
+        async with self.lock(plan_lock_key(chat)):
+            plan = await asyncio.to_thread(sp.read, notes)
+            step = next(
+                (x for x in plan.get("steps") or [] if x.get("run") == sb.run_of(root)), None
+            )
+            if step is None or step.get("state") in sp.SETTLED:
+                return ""
+            sp.settle(step, partial=kind != sb.STATE_ACCEPTED, note=f"run {sb.run_of(root)} {kind}")
+            await asyncio.to_thread(sp.write, notes, plan)
+        return f"step {step['id']} ({step['title']}) settled {step['state']}; " + (
+            "" if sp.all_settled(plan) else sp.ready_text(plan)
+        )
 
     async def _flush_facilitator(self, chat: str) -> None:
         pending = self._fac_pending.pop(chat, [])
@@ -2209,7 +2391,13 @@ class SwarmRuntime:
         records = getattr(self.state, "_pending_approvals", None)
         record = records.get(first) if isinstance(records, dict) else None
         tool = str((record or {}).get("tool") or "") if isinstance(record, dict) else ""
-        return {"since": since, "approval_id": first, "tool": tool}
+        raw = (record or {}).get("tool_input") if isinstance(record, dict) else ""
+        # The card's (already redacted) input, one line and trimmed, so a wake can say
+        # which command waits (e2e v7, Opus N26).
+        text = raw if isinstance(raw, str) else json.dumps(raw, default=str) if raw else ""
+        one = " ".join(str(text).split())
+        trimmed = one[:CARD_INPUT_CHARS] + ("..." if len(one) > CARD_INPUT_CHARS else "")
+        return {"since": since, "approval_id": first, "tool": tool, "input": trimmed}
 
     def _live_stats(self, key: str) -> tuple[float, int | None] | None:
         """``(credits, id of the billing-stats object)`` of *key*'s running turn, else
@@ -2288,7 +2476,8 @@ class SwarmRuntime:
                 )
         if sb.run_state(events) == sb.STATE_BUDGET:
             await self._drain(root, running)
-            await self._maybe_release(root, events, now)
+            if not await self._maybe_release(root, events, now):
+                await self._hold_tick(root, events, now)
             return
         await self._drain_check(root, events, ledger, budget, len(running))
 
@@ -2466,24 +2655,128 @@ class SwarmRuntime:
         await self._wake_all(
             root, "the run was held at its budget; read the board for its state", exempt=True
         )
-        # One orchestrator wake per hold, with the figures, so it can tell the person
-        # (e2e v6, Opus N22: a hold on the estimate sat 6 minutes with nobody told).
-        # The orchestrator's turns are booked to the chat, so the wake no longer
-        # moves the run's own stop figure (the v2 reason for having none).
+        # One orchestrator wake per hold (e2e v6, Opus N22), sent once the stopped
+        # turns have settled, with the settled spend and the panel's own figure: a
+        # wake sent at the stop carried a pre-settle figure (e2e v7, Opus N24).
+        self._hold_clear(root)
+        self._hold_wake[root] = self.clock()
+
+    def _hold_clear(self, root: str) -> None:
+        self._hold_wake.pop(root, None)
+        self._hold_real.pop(root, None)
+        self._hold_idle_woken.discard(root)
+
+    def _hold_figures(self, root: str, events: list[dict[str, Any]], ledger: _Budget) -> str:
+        """The settled spend and the panel's own release figure, for a hold wake."""
+        from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+        budget = sb.budget_of(events) or 0.0
+        needed = self.budget_needed(root, events)
+        raise_to = swarm_routes._shown_needed(needed, budget, ledger.reserve())
+        head = f"settled {ledger.settled:g} of {budget:g} credits"
+        if raise_to is None:
+            return head + "; no raise is needed, the hold lifts by itself"
+        finish = swarm_routes._finish_turn(self, root, events, ledger)
+        return (
+            head
+            + f"; a raise to {raise_to:g} releases the hold (the panel's figure)"
+            + (f", and {finish:g} lets each live member finish one turn" if finish else "")
+        )
+
+    async def _hold_tick(self, root: str, events: list[dict[str, Any]], now: float) -> None:
+        """A held run that did not release: its settled wake, a pre-approved raise, and
+        one idle wake before the time limit (e2e v7, Opus N24/N25)."""
         ledger = self.budgets.get(root)
         budget = sb.budget_of(events)
-        needed = self.budget_needed(root, events)
-        settled = ledger.settled if ledger is not None else 0.0
-        figure = (
-            f"a raise to {raise_floor(needed):g} releases it"
-            if needed is not None and budget is not None and needed >= budget
-            else "it is released by itself once the stopped turns settle with room left"
+        if ledger is None or budget is None:
+            return
+        quiet = self._hold_quiet.get(root)
+        settled = (
+            quiet is not None
+            and now - quiet >= HOLD_RELEASE_SETTLE_SECS
+            and ledger.last_settle > quiet
+        )
+        since = self._hold_wake.get(root)
+        if since is not None and not settled and now - since >= HOLD_WAKE_WAIT_SECS:
+            self._hold_wake.pop(root, None)
+            await self.wake_facilitator(
+                root,
+                f"the run was held at its budget: settled {ledger.settled:g} of {budget:g} "
+                "credits so far; the stopped turns are still settling, and the hold may "
+                "lift by itself once they settle. Tell the person.",
+            )
+            return
+        if not settled:
+            return
+        if root not in self._hold_real:
+            self._hold_wake.pop(root, None)
+            self._hold_real[root] = now
+            if await self._apply_pre_approved(root, events, ledger, budget):
+                return
+            await self.wake_facilitator(
+                root,
+                "the run is held at its budget and the stopped turns have settled: "
+                + self._hold_figures(root, events, ledger)
+                + ". Tell the person.",
+            )
+            return
+        if root in self._hold_idle_woken or now - self._hold_real[root] < HOLD_IDLE_WAKE_SECS:
+            return
+        self._hold_idle_woken.add(root)
+        deadline = sb.deadline_of(events)
+        left = (
+            f"; it ends at its time limit in {max(0, int((deadline - now) // 60))} min"
+            if deadline is not None
+            else ""
         )
         await self.wake_facilitator(
             root,
-            f"the run was held at its budget: settled {settled:g} of {budget if budget is not None else 'no'} "
-            f"credits so far; {figure}. Tell the person.",
+            "the run is still held at its budget with nothing running: "
+            + self._hold_figures(root, events, ledger)
+            + left
+            + ". Tell the person once more; nothing moves until they raise it.",
         )
+
+    async def _apply_pre_approved(
+        self, root: str, events: list[dict[str, Any]], ledger: _Budget, budget: float
+    ) -> bool:
+        """Apply the brief's pre-approved raise once on a real hold; ``True`` when it
+        released the hold (logged as the person's pre-approval, e2e v7 Opus N25)."""
+        brief = sb.brief_of(events) or {}
+        extra = float(brief.get("pre_approved_raise") or 0.0)
+        if extra <= 0 or any(
+            e.get("kind") == "budget_raised" and e.get("pre_approved") for e in events
+        ):
+            return False
+        to = round(budget + extra, 2)
+        out = await self.raise_budget(root, to, who=PRE_APPROVED_WHO, pre_approved=True)
+        try:
+            from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+            await swarm_routes._note_decision(
+                self.state,
+                root,
+                f"run {sb.run_of(root)} budget "
+                + (
+                    f"raised from {budget:g} to {to:g} by the person's pre-approval in the "
+                    f"brief (up to {extra:g} credits, once): settled {ledger.settled:g}"
+                    if out.get("ok")
+                    else f"not raised: the person's pre-approved {extra:g} credits do not "
+                    f"cover it ({out.get('reason', '')})"
+                ),
+            )
+        except Exception:
+            logger.debug("swarm: pre-approved raise not noted for %s", root, exc_info=True)
+        if not out.get("ok"):
+            return False
+        audit(root, "pre_approved_raise", "ok", f"{budget:g} -> {to:g}")
+        await self.wake_facilitator(
+            root,
+            f"the run was held at its budget for real (settled {ledger.settled:g} of "
+            f"{budget:g}); Kiro Crew applied the person's pre-approved raise to {to:g} "
+            "(logged in decisions.md and the raise log), and the members go on. Tell the person.",
+        )
+        return True
 
     async def _maybe_release(self, root: str, events: list[dict[str, Any]], now: float) -> bool:
         """Release a budget hold by itself once the turns it stopped have settled and
@@ -2540,6 +2833,18 @@ class SwarmRuntime:
             f"the budget hold is released: settled {ledger.settled:g} of {budget:g}; keep working",
             exempt=True,
         )
+        unsent = root in self._hold_wake
+        self._hold_clear(root)
+        await self.wake_facilitator(
+            root,
+            (
+                "the run was held at its budget on the estimate and released by itself "
+                if unsent
+                else "the budget hold is released by itself "
+            )
+            + f"once the stopped turns settled: settled {ledger.settled:g} of {budget:g}; "
+            "the members go on, and no raise is needed",
+        )
         return True
 
     async def _drain(self, root: str, keys: list[str]) -> None:
@@ -2570,7 +2875,9 @@ class SwarmRuntime:
             except Exception:
                 logger.warning("swarm drain of %s failed", key, exc_info=True)
 
-    async def raise_budget(self, root: str, to: float) -> dict[str, Any]:
+    async def raise_budget(
+        self, root: str, to: float, *, who: str = sb.PERSON, pre_approved: bool = False
+    ) -> dict[str, Any]:
         events = await self.events(root)
         current = sb.budget_of(events)
         if current is None:
@@ -2601,9 +2908,11 @@ class SwarmRuntime:
             sb.system,
             "budget_raised",
             to=float(to),
-            who=sb.PERSON,
+            who=who,
+            **({"pre_approved": True} if pre_approved else {}),
             when=lambda ev: sb.run_state(ev) in sb.LIVE_STATES,
         )
+        self._hold_clear(root)
         await self._lift(root, swarm_hold.REASON_BUDGET)
         if root in self.budgets:
             self.budgets[root].over = 0.0
@@ -2746,6 +3055,7 @@ class SwarmRuntime:
         if written is None and not already:
             return False
         audit(root, kind, "ok", reason)
+        self._hold_clear(root)
         ended_at = self.clock()
         # The cards open when the run ended, for the end wake (they close with it).
         self._end_waits[root] = [{**w, "ended_at": ended_at} for w in self.card_waits(root)]
@@ -2770,16 +3080,24 @@ class SwarmRuntime:
         waits = self._end_waits.pop(root, [])
         cards = "; ".join(
             f"{w['name']} was waiting on an approval card"
-            + (f" for {w['tool']}" if w.get("tool") else "")
+            + card_what(w)
             + f" for {int(w['ended_at'] - float(w['since']))} s when it ended"
             for w in waits
         )
+        try:
+            step_line = await self._plan_run_settled(root, kind)
+        except Exception:
+            logger.warning("swarm: plan step of %s not settled", root, exc_info=True)
+            step_line = ""
         await self.wake_facilitator(
             root,
             f"the swarm run ended: {kind}"
-            + (f". Unanswered cards at the end: {cards}" if cards else ""),
+            + (f". Unanswered cards at the end: {cards}" if cards else "")
+            + (f". {step_line}" if step_line else ""),
             urgent=True,
         )
+        if step_line:
+            await self.plan_changed(sb.chat_of(root))  # closes the goal on its last step
         try:
             from kiro_crew.dashboard.handlers import swarm as swarm_routes
 
@@ -3265,6 +3583,11 @@ def post_gate_refusal(
     except OSError:
         return "the post could not be logged to notes/posts.md, so it is not sent"
     return ""
+
+
+def plan_lock_key(chat: str) -> str:
+    """The runtime lock that serializes *chat*'s ``notes/plan.json`` writes."""
+    return f"plan:{chat}"
 
 
 def watch_ledger_of(chat: str) -> None:

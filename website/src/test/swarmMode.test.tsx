@@ -399,6 +399,24 @@ describe('SwarmPanel v1 review fixes', () => {
     expect(screen.getByTestId('swarm-agent-approval-m1')).toBeTruthy()
   })
 
+  it('shows each plan step, a held step and what holds it, and a card waits tool and input (e2e v7)', async () => {
+    renderPanel({
+      exists: true, state: 'running', brief: BRIEF, brief_lines: [], budget: 40, hold: { reasons: [], owed: 0 },
+      spend: { settled: 1, in_flight: 0 },
+      slots: [{ slot: 'm1', name: 'ash', role: 'member', state: 'joined', session: 's1', attempts: 1, replaced: false, reason: '', interrupted: [] }],
+      approval_waits: [{ slot: 'm1', name: 'ash', since: 1797710000, approval_id: 'r1', tool: 'Shell', input: 'cp a b' }],
+      plan_steps: [
+        { id: 'S1', title: 'mail intake', state: 'held', held_by: "its worker's question: no exact count", waits_on: [] },
+        { id: 'S2', title: 'post', state: 'waiting', held_by: '', waits_on: ['S1'] },
+        { id: 'S3', title: 'probes', state: 'running', held_by: '', waits_on: [] },
+      ],
+    })
+    expect(await screen.findByTestId('swarm-plan-step-S1')).toHaveTextContent("held: its worker's question")
+    expect(screen.getByTestId('swarm-plan-step-S2')).toHaveTextContent('waits on S1')
+    expect(screen.getByTestId('swarm-plan-step-S3')).toHaveTextContent('running')
+    expect(screen.getByTestId('swarm-approval-what-m1')).toHaveTextContent('Shell: cp a b')
+  })
+
   it('purges ended runs only after a confirm', async () => {
     const action = renderPanel({
       exists: true, state: 'stopped', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, slots: [],

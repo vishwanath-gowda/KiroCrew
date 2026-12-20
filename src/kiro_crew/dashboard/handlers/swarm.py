@@ -36,12 +36,13 @@ import logging
 import re
 import weakref
 from collections.abc import AsyncIterator, Awaitable
+from pathlib import Path
 from typing import Any, Final
 
 from aiohttp import web
 
 from kiro_crew import swarm_board as sb
-from kiro_crew import swarm_mode
+from kiro_crew import swarm_mode, swarm_plan
 from kiro_crew.dashboard import swarm_runtime
 from kiro_crew.dashboard.swarm_runtime import audit
 
@@ -893,17 +894,26 @@ async def _note_decision(state: Any, key: str, line: str) -> None:
         logger.debug("swarm: decision not noted for %s", key, exc_info=True)
 
 
-def _shown_needed(needed: float | None, budget: float | None) -> float | None:
-    """The raise figure for Status: ``None`` when the stop line is already below the
-    budget (that hold lifts by itself, :func:`_self_release`)."""
-    if needed is not None and budget is not None and needed < budget:
+def _lifts_by_itself(needed: float | None, budget: float | None, reserve: float) -> bool:
+    """Whether a hold lifts with no raise: the runtime's own release rule, the stop
+    line one reserve below the budget (``SwarmRuntime._maybe_release``), so the panel
+    and the hold wake never promise a release the runtime does not make (e2e v7)."""
+    return needed is not None and budget is not None and budget - needed >= reserve
+
+
+def _shown_needed(needed: float | None, budget: float | None, reserve: float = 0.0) -> float | None:
+    """The raise figure for Status: ``None`` when the hold lifts by itself
+    (:func:`_self_release`)."""
+    if _lifts_by_itself(needed, budget, reserve):
         return None
     return _raise_to(needed, budget)
 
 
-def _self_release(needed: float | None, budget: float | None) -> dict[str, float] | None:
+def _self_release(
+    needed: float | None, budget: float | None, reserve: float = 0.0
+) -> dict[str, float] | None:
     """``{"needed", "budget"}`` when the hold needs no raise, else ``None``."""
-    if needed is None or budget is None or needed >= budget:
+    if needed is None or budget is None or not _lifts_by_itself(needed, budget, reserve):
         return None
     return {"needed": round(needed, 2), "budget": budget}
 
@@ -957,10 +967,14 @@ def _view(
             "rate": round(ledger.rate, 4),
             "over": round(ledger.over, 4),
             "spend_rate": round(ledger.spend_rate(), 4),
-            "needed": _shown_needed(rt.budget_needed(key, events), sb.budget_of(events)),
+            "needed": _shown_needed(
+                rt.budget_needed(key, events), sb.budget_of(events), ledger.reserve()
+            ),
             # Below the budget the run already has: the hold lifts by itself once the
             # stopped turns settle; never shown as a raise above the budget (v6 N22).
-            "self_release": _self_release(rt.budget_needed(key, events), sb.budget_of(events)),
+            "self_release": _self_release(
+                rt.budget_needed(key, events), sb.budget_of(events), ledger.reserve()
+            ),
             # A raise to ``needed`` releases the hold; this one also lets each live
             # member finish one turn at the run model's rate (e2e v3, Opus N9).
             "finish_turn": _finish_turn(rt, key, events, ledger),
@@ -1123,7 +1137,12 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
         if op == "start":
             run = body.pop("run", None)
             reason = str(body.pop("reason", "") or "").strip()
+            step_id = str(body.pop("step", "") or "").strip()
             brief = sb.parse_brief(body)
+            step_refused = await plan_start_refusal(state, root, step_id)
+            if step_refused:
+                audit(root, "brief", "denied", "plan_step")
+                return _refuse("plan_step_waits", step_refused, 409)
             over = swarm_mode.member_cap_refusal(brief.member_cap)
             if over:
                 audit(root, "brief", "denied", "member_cap")
@@ -1170,6 +1189,8 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             rt.track(key)
             audit(key, "brief", "ok", f"style={brief.style}")
             await reopen_goal(state, rt, root)
+            if step_id:
+                await bind_plan_run(state, rt, root, step_id, int(written["run"]))
             await _note_decision(
                 state,
                 key,
@@ -1228,6 +1249,10 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             plan = str(body.get("plan") or "").strip()
             if plan:
                 await _keep_plan(state, rt, chat, plan)
+            if body.get("steps") is not None or body.get("step") is not None:
+                planned = await _keep_steps(state, rt, chat, body.get("steps"), body.get("step"))
+                if planned:
+                    return _refuse("invalid_plan", planned, 400)
             closing = str(body.get("close_goal") or "").strip()
             if closing:
                 closed = await close_goal(state, rt, chat, closing[:480])
@@ -1905,10 +1930,12 @@ def _notes_view(view: dict[str, Any], state: Any, key: str) -> None:
         view["destinations"] = []
         view["goal"] = {}
         view["plan"] = ""
+        view["plan_steps"] = []
         return
     view["requests"] = [r for r in swarm_files.read_requests(files) if r.get("state") == "open"]
     view["goal"] = swarm_files.read_goal(files)
     view["plan"] = swarm_files.read_plan(files)[:4000]
+    view["plan_steps"] = _steps_view(swarm_plan.read(swarm_files.notes_dir(files)))
     view["destinations"] = sorted(swarm_files.read_destinations(files))
     view["poster_dry_run"] = swarm_mode.poster_dry_run()
 
@@ -2101,6 +2128,127 @@ async def _keep_plan(state: Any, rt: swarm_runtime.SwarmRuntime, chat: str, plan
         return
     await asyncio.to_thread(swarm_files.write_plan, files, plan)
     await reopen_goal(state, rt, chat)
+
+
+def _plan_notes(state: Any, chat: str) -> Path | None:
+    """The chat's notes folder, ``None`` when it has no workspace. Blocking."""
+    from kiro_crew import swarm_files
+
+    files = _run_files_root(state, chat) if state is not None else ""
+    return swarm_files.notes_dir(files) if files else None
+
+
+def _steps_view(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each plan step for Status: its state, what holds it and what it waits on."""
+    out = []
+    for step in plan.get("steps") or []:
+        waits = [d["id"] for d in swarm_plan.open_deps(plan, step)]
+        out.append(
+            {
+                **{k: step.get(k) for k in ("id", "title", "state", "item", "run", "note")},
+                "held_by": step.get("held_by") or "",
+                "waits_on": waits if step.get("state") == swarm_plan.WAITING else [],
+            }
+        )
+    return out
+
+
+async def _keep_steps(
+    state: Any, rt: swarm_runtime.SwarmRuntime, chat: str, steps: Any, step: Any
+) -> str:
+    """``swarm_status steps=[...]`` (the goal's plan) or ``step={id, state}`` (one
+    step the orchestrator settles itself, e.g. a person task); ``""`` or why refused."""
+    notes = await asyncio.to_thread(_plan_notes, state, chat)
+    if notes is None:
+        return "this chat has no workspace for its notes"
+    async with rt.lock(swarm_runtime.plan_lock_key(chat)):
+        try:
+            if steps is not None:
+                plan = {"steps": swarm_plan.parse_steps(steps)}
+            else:
+                plan = await asyncio.to_thread(swarm_plan.read, notes)
+                if not plan:
+                    return "this chat has no plan steps; send steps=[...] first"
+                swarm_plan.update(plan, step)
+        except swarm_plan.PlanError as exc:
+            return str(exc)
+        await asyncio.to_thread(swarm_plan.write, notes, plan)
+    if steps is not None:
+        await reopen_goal(state, rt, chat)
+        await _note_decision(
+            state,
+            chat,
+            "plan: "
+            + "; ".join(
+                f"{s['id']} {s['title']}"
+                + (f" (after {', '.join(s['after'])})" if s["after"] else "")
+                for s in plan["steps"]
+            ),
+        )
+    await rt.plan_changed(chat, "the plan changed")
+    return ""
+
+
+async def _plan_gate(
+    state: Any, chat: str, step: dict[str, Any] | None, plan: dict[str, Any]
+) -> str:
+    if step is None:
+        return (
+            "this goal has plan steps: name the step this is for ("
+            + swarm_plan.ready_text(plan)
+            + ")"
+        )
+    return swarm_plan.wait_text(plan, step)
+
+
+async def dispatch_plan_refusal(state: Any, caller_key: str, title: str) -> web.Response | None:
+    """A Swarm mode orchestrator's ``work_dispatch`` for a plan step whose dependency is
+    open, or that names no step of a planned goal (e2e v7, GPT M2). ``None`` admits;
+    every other caller, and a chat with no plan steps, is admitted at once."""
+    root = swarm_mode.swarm_root_of(state, caller_key)
+    if root is None:
+        return None
+    chat = str(getattr(root, "key", "") or "")
+    notes = await asyncio.to_thread(_plan_notes, state, chat)
+    plan = await asyncio.to_thread(swarm_plan.read, notes) if notes is not None else {}
+    if not plan:
+        return None
+    why = await _plan_gate(state, chat, swarm_plan.step_of_title(plan, title), plan)
+    if not why:
+        return None
+    audit(chat, "work_dispatch", "denied", "plan_step")
+    return _refuse(
+        "plan_step_waits",
+        why + ". Start a step only once the steps it waits on settle; a held step "
+        "holds only the steps after it that depend on it.",
+        409,
+    )
+
+
+async def plan_start_refusal(state: Any, chat: str, step_id: str) -> str:
+    """``swarm_start`` on a planned goal: it names a ready step (``step=``)."""
+    notes = await asyncio.to_thread(_plan_notes, state, chat)
+    plan = await asyncio.to_thread(swarm_plan.read, notes) if notes is not None else {}
+    if not plan:
+        return ""
+    return await _plan_gate(state, chat, swarm_plan.by_id(plan, step_id) if step_id else None, plan)
+
+
+async def bind_plan_run(
+    state: Any, rt: swarm_runtime.SwarmRuntime, chat: str, step_id: str, run: int
+) -> None:
+    """The step a run was started for runs while the run does; it settles with it."""
+    notes = await asyncio.to_thread(_plan_notes, state, chat)
+    if notes is None:
+        return
+    async with rt.lock(swarm_runtime.plan_lock_key(chat)):
+        plan = await asyncio.to_thread(swarm_plan.read, notes)
+        step = swarm_plan.by_id(plan, step_id)
+        if step is None:
+            return
+        step["run"] = run
+        step["state"] = swarm_plan.RUNNING
+        await asyncio.to_thread(swarm_plan.write, notes, plan)
 
 
 async def reopen_goal(state: Any, rt: swarm_runtime.SwarmRuntime, chat: str) -> None:

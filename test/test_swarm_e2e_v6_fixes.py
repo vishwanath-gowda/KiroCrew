@@ -67,8 +67,8 @@ def test_run_c_releases_its_hold_without_a_raise_and_wakes_the_orchestrator(
         if sb.run_state(_events()) == sb.STATE_BUDGET:
             break
     assert sb.run_state(_events()) == sb.STATE_BUDGET
-    held = [w for w in woke if "held at its budget" in w]
-    assert len(held) == 1 and "of 22" in held[0]
+    # The hold's wake waits for the stopped turns to settle (e2e v7, Opus N24).
+    assert not [w for w in woke if "held at its budget" in w]
     # The stopped turns end and bill what they cost.
     secs = env["clock"][0] - began
     for k, c in zip(keys, (8.2198, 5.0948)):
@@ -92,7 +92,10 @@ def test_run_c_releases_its_hold_without_a_raise_and_wakes_the_orchestrator(
     assert len(released) == 1 and released[0]["settled"] == pytest.approx(13.3146)
     assert not [e for e in _events() if e.get("kind") == "budget_raised"]
     assert any("hold released: settled 13.3146 of 22" in n for n in noted)
-    assert len([w for w in woke if "held at its budget" in w]) == 1
+    # One wake for the whole hold, after the settle: released, with the settled spend.
+    held = [w for w in woke if "held at its budget" in w or "hold is released" in w]
+    assert len(held) == 1 and "released by itself" in held[0]
+    assert "settled 13.3146 of 22" in held[0] and "no raise is needed" in held[0]
 
 
 def test_a_hold_with_no_room_stays_and_names_the_raise(
@@ -113,7 +116,7 @@ def test_a_hold_with_no_room_stays_and_names_the_raise(
         env["clock"][0] += 5
         _run(rt.tick_root(ROOT))
     assert sb.run_state(_events()) == sb.STATE_BUDGET
-    assert any("a raise to" in w and "releases it" in w for w in woke)
+    assert any("a raise to" in w and "releases the hold" in w for w in woke)
 
 
 def test_a_models_first_rate_is_seeded_from_past_member_turns(

@@ -73,6 +73,11 @@ _TOOLS: list[dict[str, Any]] = [
                     "maxLength": 128,
                     "description": "The run's model id (members, recruits and the checker); omit for the gateway default. Must be a model this login offers.",
                 },
+                "step": {
+                    "type": "string",
+                    "maxLength": 16,
+                    "description": "On a goal with plan steps: the step this run is for. It settles when the run ends (accepted: done; otherwise partial).",
+                },
                 "reason": {
                     "type": "string",
                     "maxLength": 1000,
@@ -112,6 +117,11 @@ _TOOLS: list[dict[str, Any]] = [
                 "budget_credits": {
                     "type": "number",
                     "description": "Best-effort credit budget; omit for none (then no recruits).",
+                },
+                "pre_approved_raise": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Only when the person's goal pre-approves it: credits Kiro Crew may add once on a real budget hold, logged as the person's pre-approval (default 0, off).",
                 },
                 "memory": {
                     "type": "string",
@@ -175,6 +185,67 @@ _TOOLS: list[dict[str, Any]] = [
                     "description": (
                         "The remaining steps of your plan, replacing notes/plan.md: Status "
                         "shows it, and every wake should continue from it."
+                    ),
+                },
+                "steps": {
+                    "type": "array",
+                    "maxItems": 30,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string",
+                                "maxLength": 16,
+                                "description": "A short step id, e.g. S1.",
+                            },
+                            "title": {
+                                "type": "string",
+                                "maxLength": 200,
+                                "description": "What the step does.",
+                            },
+                            "after": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Earlier step ids it waits on.",
+                            },
+                            "fallback": {
+                                "type": "string",
+                                "maxLength": 600,
+                                "description": "The goal's answer when its worker asks.",
+                            },
+                        },
+                        "required": ["id", "title"],
+                    },
+                    "description": (
+                        "The goal's steps, in order, kept by Kiro Crew: id (S1...), title, "
+                        "after (the step ids it waits on; omitted = the step before; [] = "
+                        "independent), fallback (what the goal says to do when the step's "
+                        "worker asks a question; Kiro Crew answers with it and the step "
+                        "settles partial). A worker dispatch's title starts with its step id "
+                        "('S2: ...'), a run names its step in swarm_start step=; a step "
+                        "starts only once the steps it waits on settle, and the goal closes "
+                        "when the last step settles."
+                    ),
+                },
+                "step": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "The step id."},
+                        "state": {
+                            "type": "string",
+                            "enum": ["running", "held", "done", "partial", "skipped"],
+                            "description": "The step's new state.",
+                        },
+                        "note": {
+                            "type": "string",
+                            "maxLength": 300,
+                            "description": "Why, one line.",
+                        },
+                    },
+                    "required": ["id", "state"],
+                    "description": (
+                        "Move one plan step yourself: a step no worker or run settles (a "
+                        "person task), or one to skip."
                     ),
                 },
                 "close_goal": {

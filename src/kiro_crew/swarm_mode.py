@@ -51,7 +51,14 @@ SIDE_WORKER_AGENTS: Final[frozenset[str]] = frozenset(
 #: Outlook MCP tools a mail reader may call. Matched by tool name on a person server
 #: whose name contains ``slack`` / ``outlook``.
 POSTER_TOOLS: Final[tuple[str, ...]] = ("post_message",)
-MAIL_READ_TOOLS: Final[tuple[str, ...]] = ("email_inbox", "email_read", "email_search")
+#: ``email_subject_search`` is served by Kiro Crew's metadata-only relay in front of the
+#: person's Outlook server (``kiro_crew.swarm_mail_proxy``, e2e v7 GPT M3).
+MAIL_READ_TOOLS: Final[tuple[str, ...]] = (
+    "email_inbox",
+    "email_read",
+    "email_search",
+    "email_subject_search",
+)
 #: Values only the shipped example deny profiles hold; a profile still holding one
 #: is not the operator's own, and a run does not start on it.
 DENY_PLACEHOLDERS: Final[tuple[str, ...]] = (

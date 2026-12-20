@@ -50,7 +50,7 @@ export interface SwarmWorker {
 }
 export interface SwarmBrief {
   objective: string; done_when: string; style: 'free' | 'research'; style_reason: string
-  members_at_start: number; member_cap: number; time_limit_min: number; budget_credits: number | null
+  members_at_start: number; member_cap: number; time_limit_min: number; budget_credits: number | null; pre_approved_raise?: number
   memory: string; tools: string; quiet_secs: number; max_checks: number; check_limit_min: number
   model?: string; member_models?: string[]; name?: string
 }
@@ -114,10 +114,12 @@ export interface SwarmBoard {
   /** The goal's state (notes/goal.json) and the orchestrator's remaining plan. */
   goal?: { state?: string; at?: number; reason?: string; after_close?: number }
   plan?: string
+  /** The goal's plan steps (notes/plan.json): state, what holds a step, what it waits on. */
+  plan_steps?: { id: string; title: string; state: string; held_by: string; waits_on: string[]; item?: string; run?: number | null; note?: string }[]
   /** The largest member cap a brief may set (`agent.swarm_max_member_cap`). */
   max_member_cap?: number
   /** Members waiting on a person's approval card, oldest first. */
-  approval_waits?: { slot: string; name: string; since: number; approval_id: string }[]
+  approval_waits?: { slot: string; name: string; since: number; approval_id: string; tool?: string; input?: string }[]
   /** The posture (`trust` / `yolo`) the live run started under, set while the chat no longer holds it. */
   posture_lost?: string
   /** The gateway's member-start admission: host free memory, the floor, one member's cost. */

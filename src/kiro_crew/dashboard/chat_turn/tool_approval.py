@@ -557,6 +557,21 @@ def _swarm_own_worker_send(state: Any, slot: Any, event: Any) -> bool:
     return isinstance(target, str) and swarm_routes.worker_bound_to_open_item(slot.key, target)
 
 
+def _swarm_own_worker_lookup(event: Any) -> bool:
+    """A Swarm mode orchestrator's read-only ``worker_capabilities`` lookup of one of the
+    worker kinds its own goal dispatches (e2e v7, GPT m1). A lookup of any other agent
+    keeps its card."""
+    from kiro_crew import swarm_mode
+    from kiro_crew.agent_sdk import mcp_call_arguments
+
+    agent = mcp_call_arguments(event, event.mcp_server_name, event.tool_name).get("agent")
+    return agent in (
+        swarm_mode.SWARM_WORKER_AGENT,
+        swarm_mode.SWARM_MAIL_READER_AGENT,
+        swarm_mode.SWARM_POSTER_AGENT,
+    )
+
+
 def _native_skill_load(pair: tuple[str, str], event: Any) -> bool:
     """Whether *event* is a backend's own load of one of the orchestrator's skills."""
     if pair[0] or pair[1] not in _NATIVE_SKILL_TOOLS:
@@ -588,6 +603,12 @@ def _swarm_orchestrator_cleanup(state: Any, slot: Any, event: Any) -> bool:
         if pair == ("kirocrew-dashboard", "session_send"):
             return swarm_mode.slot_is_swarm_root(slot) and _swarm_own_worker_send(
                 state, slot, event
+            )
+        if pair == ("kirocrew-dashboard", "worker_capabilities"):
+            return (
+                swarm_mode.slot_is_swarm_root(slot)
+                and _swarm_own_worker_lookup(event)
+                and not _operator_confirms_call(state, event)
             )
         if pair not in _SWARM_ORCHESTRATOR_CLEANUP and not _native_skill_load(pair, event):
             return False

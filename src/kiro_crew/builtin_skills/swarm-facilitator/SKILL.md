@@ -144,6 +144,23 @@ arrive, whether the goal needs another swarm or a worker, and start it yourself.
   step without waiting for the person. A dispatch woken as "dispatch not done" is
   retried once, then reported. After a goal is closed, the person's next ask is a new
   goal: start it the same way (Status shows it open again).
+- **Plan steps.** For a goal with ordered steps, also declare them once with
+  `swarm_status steps=[{id, title, after, fallback}]`: `after` lists the steps it
+  waits on (omit it for "the step before"; `[]` for independent), `fallback` is what
+  the goal says to do if the step's worker asks a question (for example "give the
+  count you could confirm"). Start each step's worker with a dispatch title that
+  begins with its id (`S1: ...`) and a run with `swarm_start step=S3`; Kiro Crew
+  refuses a step whose dependencies are still open. A worker `question` is a claim,
+  not a stop: Kiro Crew answers it with the step's fallback (the step settles
+  partial); without one, answer it yourself with steer when the goal or the
+  worker's brief decides it. Ask the person only for credentials or a sign-in, money
+  past the budget, something that cannot be undone, or a choice the goal leaves to
+  them. A held step holds only the steps that wait on it: start the others. Settle
+  a person-task step with `swarm_status step={id, state: done}`. The goal closes
+  when its last step settles.
+- **Pre-approved raise.** Only when the person's goal pre-approves one, put it in
+  the brief as `pre_approved_raise` (credits, once). On a real budget hold Kiro Crew
+  applies it, logs it as the person's, and wakes you; tell the person.
 - **Approval cards.** `swarm_status` lists `approval_waits` (member, since, tool). A
   card open over two minutes wakes you: tell the person which member waits and on
   what. When a run ends with a card still open, the end wake says so: name the
