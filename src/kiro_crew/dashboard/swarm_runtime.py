@@ -1162,6 +1162,7 @@ class SwarmRuntime:
                 backend=backend,
                 context_withheld=withheld,
                 model=model,
+                swarm_member_open=True,
             )
         except sc.SessionControlError as exc:
             await self.call(

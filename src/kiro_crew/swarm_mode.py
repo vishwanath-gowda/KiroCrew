@@ -362,7 +362,7 @@ def poster_dry_run(cfg: Any = None) -> bool:
 def scoped_worker_refusal(state: Any, caller_key: str, agent: str) -> str:
     """Why *caller_key* may not open *agent*, ``""`` when it may: a poster or mail
     reader opens only from a Swarm mode orchestrator."""
-    if agent.strip() in SWARM_SCOPED_WORKERS and swarm_root_of(state, caller_key) is None:
+    if agent.strip() in SWARM_SCOPED_WORKERS and swarm_chat_of_caller(state, caller_key) is None:
         return f"{agent.strip()} is opened only by a Swarm mode orchestrator"
     if agent.strip() == SWARM_MAIL_READER_AGENT:
         from kiro_crew.agent_materialization.swarm_agents import mail_reader_unavailable
@@ -445,12 +445,46 @@ def member_memory_hold(cfg: Any = None, extra_gb: float = 0.0) -> dict[str, floa
     return {"free_gb": round(free, 2), "floor_gb": floor, "cost_gb": round(extra_gb, 2)}
 
 
+def swarm_chat_of_caller(state: Any, caller_key: str) -> Any:
+    """The Swarm mode root slot a session create's caller belongs to: the orchestrator
+    itself, or a member of one of its runs; ``None`` for every other caller."""
+    root = swarm_root_of(state, caller_key)
+    if root is not None or state is None or not caller_key:
+        return root
+    try:
+        slot = state.get_slot(caller_key)
+    except Exception:
+        return None
+    if slot is None or not is_member_agent(getattr(slot, "agent", "")):
+        return None
+    try:
+        from kiro_crew.dashboard import swarm_runtime
+
+        rt = swarm_runtime._RUNTIME
+        board = rt.root_of_member(str(getattr(slot, "key", caller_key))) if rt else ""
+    except Exception:
+        return None
+    if not board:
+        return None
+    from kiro_crew import swarm_board
+
+    return swarm_root_of(state, swarm_board.chat_of(board))
+
+
 def worker_agent_for(state: Any, caller_key: str, agent: str, agent_kind: str) -> tuple[str, str]:
-    """``(agent, agent_kind)`` a session create opens: a Swarm mode root's stock worker
-    becomes the swarm worker spec; every other caller and agent is returned as given."""
-    if agent.strip() == "kirocrew-worker" and swarm_root_of(state, caller_key) is not None:
-        return SWARM_WORKER_AGENT, "template"
-    return agent, agent_kind
+    """``(agent, agent_kind)`` a session create opens.
+
+    From a Swarm mode chat (its orchestrator or a member) every agent but the poster
+    and the mail reader opens as the swarm worker spec, the default agent and an
+    omitted agent included (e2e v6, Grok N10: ``agent: kirocrew`` opened the default
+    agent with the whole Outlook server). Every other caller, Conductor mode's
+    included, is returned as given.
+    """
+    if swarm_chat_of_caller(state, caller_key) is None:
+        return agent, agent_kind
+    if agent.strip() in SWARM_SCOPED_WORKERS:
+        return agent.strip(), agent_kind or "template"
+    return SWARM_WORKER_AGENT, "template"
 
 
 #: The name prefix of a run's own open member spec (a brief with a server allowlist).

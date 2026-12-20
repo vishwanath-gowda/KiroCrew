@@ -162,6 +162,7 @@ async def create_session(
     backend: str | None = None,
     trigger_skills: object = None,
     context_withheld: frozenset[str] = frozenset(),
+    swarm_member_open: bool = False,
 ) -> dict[str, Any]:
     """Open a new session in the caller's workspace, persisted at birth.
 
@@ -486,6 +487,17 @@ async def create_session(
     )
     if own_worker:
         agent, agent_kind = MATE_WORKER_AGENT, "template"
+    # From a Swarm mode chat every agent, an omitted one included, opens as the swarm
+    # worker unless it names the poster or the mail reader (server-side, e2e v6 N10).
+    # Every other caller, Conductor mode's included, gets its agent unchanged.
+    from kiro_crew import swarm_mode
+
+    # *swarm_member_open* is the swarm runtime's own open of a member or checker spec
+    # (no route or tool passes it); it never widens to any other agent.
+    if not (swarm_member_open and swarm_mode.is_member_agent(agent.strip())):
+        agent, agent_kind = swarm_mode.worker_agent_for(
+            state, caller_session_key, agent, agent_kind
+        )
     agent_name = sanitize_outbound(agent.strip() or (getattr(caller_slot, "agent", "") or ""))
     # The selection namespace, validated HERE and not left to the HTTP route or
     # the MCP schema: `create_session` is also reached in-process, and a kind
@@ -509,20 +521,9 @@ async def create_session(
     # below still applies to the template child.
     if not agent_kind and agent.strip() == _STOCK_WORKER_AGENT:
         agent_kind = "template"
-    # A Swarm mode orchestrator's worker opens on the swarm worker spec, so the deny
-    # profile bound to that name governs it (``swarm_mode.SWARM_WORKER_AGENT``).
-    # Every other caller, Conductor mode's included, is unchanged.
-    if agent.strip() == _STOCK_WORKER_AGENT:
-        from kiro_crew import swarm_mode
-
-        agent, agent_kind = swarm_mode.worker_agent_for(
-            state, caller_session_key, agent, agent_kind
-        )
-    else:
+    if agent.strip() != swarm_mode.SWARM_WORKER_AGENT:
         # Swarm mode's poster and mail reader open only from a Swarm mode orchestrator;
         # every other agent name answers "" and is unchanged.
-        from kiro_crew import swarm_mode
-
         _scoped = swarm_mode.scoped_worker_refusal(state, caller_session_key, agent)
         if _scoped:
             raise SessionControlError(

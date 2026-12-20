@@ -388,7 +388,11 @@ def test_a_swarm_roots_worker_opens_on_the_swarm_worker_spec() -> None:
         "kirocrew-worker",
         "",
     )
-    assert swarm_mode.worker_agent_for(state, ROOT, "other", "") == ("other", "")
+    # e2e v6 (Grok N10): any other agent from a swarm chat opens as the swarm worker.
+    assert swarm_mode.worker_agent_for(state, ROOT, "other", "") == (
+        swarm_mode.SWARM_WORKER_AGENT,
+        "template",
+    )
 
 
 def test_a_server_allowlist_gets_its_own_spec_and_deny_profile(

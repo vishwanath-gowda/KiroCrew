@@ -2145,7 +2145,7 @@ async def side_worker_model(state: Any, caller_key: str, agent: str) -> str:
     """The model a worker a Swarm mode orchestrator opens runs on when the dispatch
     names none: the chat's (:func:`chat_model`), recorded in decisions.md; ``""``
     for any other caller (e2e v5, Grok N9)."""
-    root = swarm_mode.swarm_root_of(state, caller_key)
+    root = swarm_mode.swarm_chat_of_caller(state, caller_key)
     if root is None:
         return ""
     chat = str(getattr(root, "key", "") or "")
