@@ -23,6 +23,7 @@ def _usage(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[float, ...]]
     from kiro_crew.dashboard.handlers import usage_spend
 
     srt._MODEL_TURNS.clear()
+    srt._MODEL_TURN_COSTS.clear()
     rows: dict[str, list[tuple[float, ...]]] = {}
 
     def slot_turn_usage(key: str, days: float = 1.0, **k: Any) -> list[dict[str, Any]]:

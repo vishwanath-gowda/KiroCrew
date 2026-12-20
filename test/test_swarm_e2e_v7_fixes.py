@@ -238,7 +238,9 @@ def test_the_hold_wake_waits_for_the_settle_and_a_real_hold_wakes_again_before_e
         env["clock"][0] += 5
         _run(rt.tick_root(ROOT))
     again = [w for w in woke if "still held" in w]
-    assert len(again) == 1 and "Tell the person once more" in again[0]
+    assert (
+        len(again) == 1 and "tell the person once more" in again[0] and "tell me once" in again[0]
+    )
     assert sb.run_state(_events()) == sb.STATE_BUDGET
 
 

@@ -79,6 +79,9 @@ RATE_RECENT_TURNS: Final[int] = 8
 #: shortcut: in memory only, so a gateway restart falls back to the table until a
 #: member turn settles; persist it if restarts mid-goal turn out to matter.
 _MODEL_TURNS: dict[str, dict[tuple[str, str], tuple[float, float, float]]] = {}
+#: Every settled member turn's cost per model, short ones included (e2e v8, Opus N27):
+#: ``model -> {(session, ts): (at, credits)}``.
+_MODEL_TURN_COSTS: dict[str, dict[tuple[str, str], tuple[float, float]]] = {}
 
 
 def _resolve_model(model: str) -> str:
@@ -111,6 +114,14 @@ def record_member_turn(
     Only member turns reach here (never the orchestrator's); a turn shorter than
     :data:`RATE_MIN_TURN_SECS` or with no credits is ignored.
     """
+    if model and credits > 0:
+        costs = _MODEL_TURN_COSTS.setdefault(model, {})
+        costs[(session, ts)] = (at, credits)
+        if len(costs) > 4 * RATE_RECENT_TURNS:
+            for old in sorted(costs, key=lambda k: costs[k][0])[
+                : len(costs) - 4 * RATE_RECENT_TURNS
+            ]:
+                costs.pop(old, None)
     if not model or secs < RATE_MIN_TURN_SECS or credits <= 0:
         return
     turns = _MODEL_TURNS.setdefault(model, {})
@@ -188,6 +199,18 @@ def seed_model_turns(model: str) -> int:
     return taught
 
 
+def model_turn_cost(model: str) -> float | None:
+    """What one settled member turn on *model* costs: the median of its recent turns,
+    short ones included, so one long first turn does not set it; ``None`` before any
+    (e2e v8, Opus N27)."""
+    import statistics
+
+    recent = sorted((_MODEL_TURN_COSTS.get(model) or {}).values())[-RATE_RECENT_TURNS:]
+    if not recent:
+        return None
+    return float(statistics.median(c for _, c in recent))
+
+
 def model_turn_secs(model: str) -> float:
     """The length of one member turn on *model*: the weighted mean of its recent settled
     member turns (as :func:`model_rate`), else :data:`START_TURN_SECS`."""
@@ -235,6 +258,9 @@ HOLD_WAKE_WAIT_SECS: Final[float] = 60.0
 #: A real hold with nothing in flight this long wakes the orchestrator once more, so
 #: the person hears of it before the time limit (e2e v7, Opus N25).
 HOLD_IDLE_WAKE_SECS: Final[float] = 120.0
+#: A real hold with no raise this long after its idle wake ends the run as expired
+#: (held), instead of idling to the time limit (e2e v8, Opus N25).
+HOLD_END_SECS: Final[float] = 600.0
 #: How long every member of a running run may be idle, with no open proposal, before
 #: the orchestrator is woken once.
 IDLE_WAKE_SECS: Final[float] = 120.0
@@ -439,6 +465,29 @@ def _estimated_fields(
     }
 
 
+def proposal_state_text(events: list[dict[str, Any]], now: float) -> str:
+    """Each proposal's state in one line, for an end report: status, endorsements of
+    voters, open challenges and missing evidence."""
+    rows = sb.evaluate_proposals(events, now)
+    if not rows:
+        return "no proposal was made"
+    names = sb.names_of(events)
+    parts = []
+    for pid, r in rows.items():
+        part = (
+            f"{pid} by {names.get(str(r['by']), r['by'])} {r['status']} "
+            f"({len(r['counted_endorsers'])} of {len(r['live_voters'])} voters endorsed"
+        )
+        if r["open_challenges"]:
+            part += "; challenged by " + ", ".join(
+                str(names.get(c["by"], c["by"])) for c in r["open_challenges"]
+            )
+        if r.get("evidence_missing"):
+            part += "; missing: " + "; ".join(r["evidence_missing"])
+        parts.append(part + ")")
+    return "proposals: " + "; ".join(parts)
+
+
 #: Who a pre-approved raise is logged as: the person, through the brief they approved.
 PRE_APPROVED_WHO: Final[str] = "person (pre-approved in the brief)"
 
@@ -627,8 +676,12 @@ class SwarmRuntime:
         self._hold_wake: dict[str, float] = {}
         self._hold_real: dict[str, float] = {}
         self._hold_idle_woken: set[str] = set()
+        #: Runs whose idle-hold reminder went out: at most one per run (Opus N29).
+        self._hold_reminded: set[str] = set()
         #: Runs whose idle members already woke the orchestrator once (``_idle_wake``).
         self._idle_woken: set[str] = set()
+        #: Proposals whose missing citations every member was told about.
+        self._evidence_told: set[tuple[str, str, tuple[str, ...]]] = set()
         #: ``session -> (pending approval ids, first seen)``: a member waiting on a
         #: person's approval card, shown on the panel (e2e v1).
         self._approval_waits: dict[str, tuple[frozenset[str], float]] = {}
@@ -1005,6 +1058,24 @@ class SwarmRuntime:
         """Each member's approval card open at the last tick (since, tool), oldest first."""
         return sorted(self._card_waits.get(root, {}).values(), key=lambda w: w["since"])
 
+    async def _evidence_wakes(self, root: str, events: list[dict[str, Any]], now: float) -> None:
+        """A proposal with the votes but not the source lines its brief requires: every
+        member is told once which citation is missing (e2e v8, GPT M4)."""
+        for pid, row in sb.evaluate_proposals(events, now).items():
+            gaps = row.get("evidence_missing") or []
+            mark = (root, pid, tuple(gaps))
+            if row["status"] != "evidence_missing" or mark in self._evidence_told:
+                continue
+            self._evidence_told.add(mark)
+            await self._wake_all(
+                root,
+                f"proposal {pid} has its endorsements but cannot pass: "
+                + "; ".join(gaps)
+                + ". Cite each source as {path, lines} and have a member other than its "
+                "author read those lines and post kind=cite_read",
+                exempt=True,
+            )
+
     async def _idle_wake(self, root: str, events: list[dict[str, Any]], now: float) -> None:
         """Wake the orchestrator once when a running run's members have all been idle
         :data:`IDLE_WAKE_SECS` with no open proposal, before the run expires (e2e v5,
@@ -1040,6 +1111,7 @@ class SwarmRuntime:
     async def _completion(self, root: str, events: list[dict[str, Any]], now: float) -> None:
         pid = sb.passing_proposal(events, now)
         if not pid:
+            await self._evidence_wakes(root, events, now)
             return
         brief = sb.brief_of(events) or {}
         if brief.get("style") != sb.STYLE_RESEARCH:
@@ -2801,12 +2873,29 @@ class SwarmRuntime:
         self._hold_real.pop(root, None)
         self._hold_idle_woken.discard(root)
 
+    def release_figure(self, root: str, events: list[dict[str, Any]]) -> float | None:
+        """The budget a raise should reach so each member with work left gets one more
+        turn at the run model's measured per-turn cost (e2e v8, Opus N27); never below
+        :meth:`budget_needed`, the stop rule's own figure."""
+        needed = self.budget_needed(root, events)
+        ledger = self.budgets.get(root)
+        if needed is None or ledger is None:
+            return needed
+        cost = model_turn_cost(ledger.model)
+        if cost is None or cost <= ledger.reserve():
+            return needed
+        start = sb.start_event(events) or {}
+        allowance = max(0.0, float(start.get("allowance") or 0.0) - ledger.facilitator_spent_after)
+        woken = max(1, len(self.work_left(events, self.clock())))
+        measured = ledger.settled + sum(ledger.in_flight.values()) + allowance + cost * woken
+        return round(max(needed, measured), 4)
+
     def _hold_figures(self, root: str, events: list[dict[str, Any]], ledger: _Budget) -> str:
         """The settled spend and the panel's own release figure, for a hold wake."""
         from kiro_crew.dashboard.handlers import swarm as swarm_routes
 
         budget = sb.budget_of(events) or 0.0
-        needed = self.budget_needed(root, events)
+        needed = self.release_figure(root, events)
         raise_to = swarm_routes._shown_needed(needed, budget, ledger.reserve())
         head = f"settled {ledger.settled:g} of {budget:g} credits"
         if raise_to is None:
@@ -2855,21 +2944,30 @@ class SwarmRuntime:
                 + ". Tell the person.",
             )
             return
-        if root in self._hold_idle_woken or now - self._hold_real[root] < HOLD_IDLE_WAKE_SECS:
+        held_for = now - self._hold_real[root]
+        if held_for >= HOLD_IDLE_WAKE_SECS + HOLD_END_SECS:
+            # No raise came: end the run now with its proposals' state, not at the
+            # time limit (e2e v8, Opus N25).
+            why = (
+                f"held at its budget with no raise for {int(held_for // 60)} min "
+                f"(settled {ledger.settled:g} of {budget:g}); " + proposal_state_text(events, now)
+            )
+            await self.wake_facilitator(root, f"the run ends now as expired: {why}", urgent=True)
+            await self.finish(root, sb.STATE_EXPIRED, why)
+            return
+        if root in self._hold_idle_woken or held_for < HOLD_IDLE_WAKE_SECS:
             return
         self._hold_idle_woken.add(root)
-        deadline = sb.deadline_of(events)
-        left = (
-            f"; it ends at its time limit in {max(0, int((deadline - now) // 60))} min"
-            if deadline is not None
-            else ""
-        )
+        if root in self._hold_reminded:
+            return  # one reminder per run (Opus N29)
+        self._hold_reminded.add(root)
         await self.wake_facilitator(
             root,
             "the run is still held at its budget with nothing running: "
             + self._hold_figures(root, events, ledger)
-            + left
-            + ". Tell the person once more; nothing moves until they raise it.",
+            + f"; with no raise it ends as expired in {int(HOLD_END_SECS // 60)} min. "
+            'If the goal limits how often the person is told ("tell me once"), that '
+            "limit wins and you say nothing now; otherwise tell the person once more.",
         )
 
     async def _apply_pre_approved(
@@ -2884,6 +2982,14 @@ class SwarmRuntime:
         ):
             return False
         to = round(budget + extra, 2)
+        # Sized against what a turn really costs for the members it wakes (Opus N27).
+        cost = model_turn_cost(ledger.model) or ledger.reserve()
+        woken = len(self.work_left(events, self.clock()))
+        room = to - ledger.settled - sum(ledger.in_flight.values())
+        buys = (
+            f"; it buys about {max(0, int(room // cost))} member turns at the measured "
+            f"{cost:.3g} a turn, for the {woken} member(s) with work left"
+        )
         out = await self.raise_budget(root, to, who=PRE_APPROVED_WHO, pre_approved=True)
         try:
             from kiro_crew.dashboard.handlers import swarm as swarm_routes
@@ -2894,7 +3000,7 @@ class SwarmRuntime:
                 f"run {sb.run_of(root)} budget "
                 + (
                     f"raised from {budget:g} to {to:g} by the person's pre-approval in the "
-                    f"brief (up to {extra:g} credits, once): settled {ledger.settled:g}"
+                    f"brief (up to {extra:g} credits, once): settled {ledger.settled:g}" + buys
                     if out.get("ok")
                     else f"not raised: the person's pre-approved {extra:g} credits do not "
                     f"cover it ({out.get('reason', '')})"
@@ -2963,11 +3069,16 @@ class SwarmRuntime:
             )
         except Exception:
             logger.debug("swarm: hold release not noted for %s", root, exc_info=True)
-        await self._wake_all(
-            root,
-            f"the budget hold is released: settled {ledger.settled:g} of {budget:g}; keep working",
-            exempt=True,
-        )
+        # Only members with work left (e2e v8, Opus N27): a member whose last turn
+        # ended with nothing to do is not paid to read the board again.
+        for key in sorted(self.work_left(events, now)):
+            self._queue_wake(
+                key,
+                f"the budget hold is released: settled {ledger.settled:g} of {budget:g}; "
+                "keep working",
+                True,
+            )
+        await self._flush_wakes(root)
         unsent = root in self._hold_wake
         self._hold_clear(root)
         await self.wake_facilitator(
@@ -3121,10 +3232,46 @@ class SwarmRuntime:
             if slot is not None:
                 started[owed["member"]] = int(getattr(slot, "_turns_started", 0) or 0)
         await asyncio.to_thread(swarm_hold.remove_reason, root, reason, started)
-        await self._retry_debts(root)
+        only: set[str] | None = None
+        if reason == swarm_hold.REASON_BUDGET:
+            only = self.work_left(await self.events(root), self.clock())
+        await self._retry_debts(root, only=only)
 
-    async def _retry_debts(self, root: str) -> None:
-        """Hand owed members back with Resume all's ``_hand_back``; then pending wakes."""
+    def work_left(self, events: list[dict[str, Any]], now: float) -> set[str]:
+        """The member sessions with work left after a budget hold (e2e v8, Opus N27): a
+        voter who has not endorsed or challenged an open proposal, and the author of one
+        that is challenged or misses its evidence. With no open proposal every member
+        still works."""
+        sessions = {
+            sid: r["session"]
+            for sid, r in sb.slots_of(events).items()
+            if r["role"] == sb.ROLE_MEMBER and r["session"] and r["state"] in sb.BOUND_SLOT_STATES
+        }
+        live = [
+            r
+            for r in sb.evaluate_proposals(events, now).values()
+            if r["status"] in ("open", "challenged", "evidence_missing")
+        ]
+        if not live:
+            return set(sessions.values())
+        work: set[str] = set()
+        for row in live:
+            for sid in sessions:
+                if sid == row["by"]:
+                    if row["open_challenges"] or row.get("evidence_missing"):
+                        work.add(sid)
+                elif (
+                    sid in row["live_voters"]
+                    and sid not in row["counted_endorsers"]
+                    and sid not in row["challenges"]
+                ):
+                    work.add(sid)
+        return {sessions[s] for s in work}
+
+    async def _retry_debts(self, root: str, *, only: set[str] | None = None) -> None:
+        """Hand owed members back with Resume all's ``_hand_back``; then pending wakes.
+        With *only*, a member outside it is settled without a turn (its debt paid, its
+        pending wakes dropped): after a budget hold only members with work go on."""
         rec = swarm_hold.record(root)
         if not rec or rec.get("reasons"):
             return
@@ -3133,6 +3280,10 @@ class SwarmRuntime:
         continued: set[str] = set()
         for owed in list(rec.get("owed") or []):
             member = str(owed.get("member") or "")
+            if only is not None and member not in only:
+                await asyncio.to_thread(swarm_hold.paid, root, member)
+                await asyncio.to_thread(swarm_hold.take_pending, root, member)
+                continue
             try:
                 outcome = await asyncio.shield(
                     _hand_back(self.state, member, stopped=True, started=owed.get("started"))
@@ -3161,6 +3312,8 @@ class SwarmRuntime:
             if member in still_owed:
                 continue  # its stopped turn is handed back first, on the next retry
             reasons = await asyncio.to_thread(swarm_hold.take_pending, root, member)
+            if only is not None and member not in only:
+                continue
             # A member whose stopped turn was just continued carries on in that turn.
             if reasons and member not in continued:
                 await self._deliver(root, member, wake_text(reasons))

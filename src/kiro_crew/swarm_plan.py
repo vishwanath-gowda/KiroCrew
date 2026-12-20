@@ -96,6 +96,20 @@ def parse_steps(raw: Any) -> list[dict[str, Any]]:
     return steps
 
 
+def keep_fallbacks(plan: dict[str, Any], before: dict[str, Any]) -> list[str]:
+    """Give each step of *plan* with no fallback the fallback its namesake in *before*
+    had (a replaced or restored plan, e2e v8 GPT M2). The step ids that kept one."""
+    kept: list[str] = []
+    for step in plan.get("steps") or []:
+        if step.get("fallback"):
+            continue
+        old = by_id(before, str(step.get("id") or "")) if before else None
+        if old is not None and old.get("fallback"):
+            step["fallback"] = old["fallback"]
+            kept.append(str(step["id"]))
+    return kept
+
+
 def read(notes: Path) -> dict[str, Any]:
     """The chat's plan, ``{}`` when it has no steps."""
     try:

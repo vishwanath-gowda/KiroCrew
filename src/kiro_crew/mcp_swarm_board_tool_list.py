@@ -118,6 +118,11 @@ _TOOLS: list[dict[str, Any]] = [
                     "type": "number",
                     "description": "Best-effort credit budget; omit for none (then no recruits).",
                 },
+                "evidence": {
+                    "type": "string",
+                    "enum": ["none", "lines"],
+                    "description": "lines when the goal asks for exact source lines: every proposal then cites {path, lines} and passes only once a member other than its author has read them (default none).",
+                },
                 "pre_approved_raise": {
                     "type": "number",
                     "minimum": 0,
@@ -186,6 +191,16 @@ _TOOLS: list[dict[str, Any]] = [
                         "The remaining steps of your plan, replacing notes/plan.md: Status "
                         "shows it, and every wake should continue from it."
                     ),
+                },
+                "cite_read": {
+                    "type": "object",
+                    "properties": {
+                        "proposal": {"type": "string", "description": "The proposal id."},
+                        "path": {"type": "string", "description": "The cited file."},
+                        "lines": {"type": "string", "description": "The range you read."},
+                    },
+                    "required": ["proposal", "path", "lines"],
+                    "description": "Record that you opened a proposal's cited lines yourself.",
                 },
                 "steps": {
                     "type": "array",
@@ -373,7 +388,9 @@ _TOOLS: list[dict[str, Any]] = [
             "Write to the swarm board. kind: post (thread, text, title?, cites?), finding "
             "(finding, text, sources?), propose (text, cites, answers?), endorse/challenge/"
             "withdraw (proposal, text?), recruit (text), ask (text: a question for the "
-            "person), check (research-mode checker only: result pass|fail, text)."
+            "person), check (research-mode checker only: result pass|fail, text), "
+            "cite_read (proposal, path, lines: you opened those cited lines). A propose "
+            "carries citations [{path, lines}] when the brief requires source lines."
         ),
         "inputSchema": {
             "type": "object",
@@ -391,6 +408,7 @@ _TOOLS: list[dict[str, Any]] = [
                         "recruit",
                         "ask",
                         "check",
+                        "cite_read",
                     ],
                 },
                 "thread": _id("The thread id (kind=post)"),
@@ -412,7 +430,38 @@ _TOOLS: list[dict[str, Any]] = [
                     "description": "The exact finding versions this rests on: {finding id: version}.",
                     "additionalProperties": {"type": "integer", "minimum": 1},
                 },
-                "proposal": _id("The proposal answered (endorse, challenge, withdraw)"),
+                "proposal": _id("The proposal answered (endorse, challenge, withdraw, cite_read)"),
+                "citations": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "maxLength": 400,
+                                "description": "The file.",
+                            },
+                            "lines": {
+                                "type": "string",
+                                "maxLength": 40,
+                                "description": "e.g. 12-40.",
+                            },
+                        },
+                        "required": ["path", "lines"],
+                    },
+                    "description": "Source lines a proposal rests on (kind=propose).",
+                },
+                "path": {
+                    "type": "string",
+                    "maxLength": 400,
+                    "description": "The cited file you read (kind=cite_read).",
+                },
+                "lines": {
+                    "type": "string",
+                    "maxLength": 40,
+                    "description": "The line range you read, e.g. 12-40 (kind=cite_read).",
+                },
                 "answers": _id(
                     "The challenged proposal this new proposal replies to (kind=propose)"
                 ),

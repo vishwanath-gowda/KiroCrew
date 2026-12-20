@@ -968,8 +968,14 @@ def _view(
             "rate": round(ledger.rate, 4),
             "over": round(ledger.over, 4),
             "spend_rate": round(ledger.spend_rate(), 4),
-            "needed": _shown_needed(
-                rt.budget_needed(key, events), sb.budget_of(events), ledger.reserve()
+            # The raise figure buys each member with work left one turn at the run
+            # model's measured turn cost (e2e v8, Opus N27).
+            "needed": (
+                None
+                if _lifts_by_itself(
+                    rt.budget_needed(key, events), sb.budget_of(events), ledger.reserve()
+                )
+                else _raise_to(rt.release_figure(key, events), sb.budget_of(events))
             ),
             # Below the budget the run already has: the hold lifts by itself once the
             # stopped turns settle; never shown as a raise above the budget (v6 N22).
@@ -1064,7 +1070,8 @@ def _finish_turn(
     ``needed`` plus one turn per bound member at the run's rate, the turn as long as
     the run model's learned member turn (:func:`swarm_runtime.model_turn_secs`; 60 s
     before any settles; e2e v4, Opus N14)."""
-    needed = rt.budget_needed(key, events)
+    # From the panel's own release figure (measured turn cost, e2e v8 Opus N27).
+    needed = rt.release_figure(key, events)
     if needed is None:
         return None
     members = len(sb.member_sessions(events))
@@ -1299,6 +1306,21 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
                         },
                     }
                 )
+            cite_read = body.get("cite_read")
+            if cite_read is not None:
+                # The orchestrator's own read of a proposal's cited lines (e2e v8, M4).
+                if not isinstance(cite_read, dict):
+                    return _refuse("invalid_value", "cite_read is {proposal, path, lines}", 400)
+                read_ev = sb.member_event("cite_read", cite_read)
+                read_ev["who"] = sb.FACILITATOR
+                read, events = await rt.call(
+                    root,
+                    sb.append,
+                    read_ev,
+                    check=lambda ev: sb._require_writable(ev, rt.clock()) and None,
+                )
+                if read:
+                    await rt.after_write(root, read[-1], events)
             if note:
                 noted, events = await rt.call(
                     root,
@@ -2220,13 +2242,18 @@ async def _keep_steps(
     notes = await asyncio.to_thread(_plan_notes, state, chat)
     if notes is None:
         return "this chat has no workspace for its notes"
+    before: dict[str, Any] = {}
     if steps is not None:
+        # The plan it replaces (or the one an early close just ended): a step with the
+        # same id keeps its fallback unless the new plan sets one (e2e v8, GPT M2).
+        before = await asyncio.to_thread(swarm_plan.read, notes)
         # A plan after a closed goal is the new goal's: the old one is archived first.
         await reopen_goal(state, rt, chat)
     async with rt.lock(swarm_runtime.plan_lock_key(chat)):
         try:
             if steps is not None:
                 plan = {"steps": swarm_plan.parse_steps(steps)}
+                swarm_plan.keep_fallbacks(plan, before)
             else:
                 plan = await asyncio.to_thread(swarm_plan.read, notes)
                 if not plan:

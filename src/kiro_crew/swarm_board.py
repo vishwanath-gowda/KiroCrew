@@ -56,6 +56,14 @@ MAX_TITLE_CHARS: Final[int] = 120
 MAX_SOURCES: Final[int] = 10
 MAX_SOURCE_CHARS: Final[int] = 512
 MAX_CITES: Final[int] = 20
+#: A proposal's source-line citations (e2e v8, GPT M4).
+MAX_CITATIONS: Final[int] = 20
+MAX_CITATION_PATH_CHARS: Final[int] = 400
+#: ``evidence`` values: "none" (default) or "lines" (every proposal cites path and
+#: line range, read by a member other than its author before it can pass).
+EVIDENCE_NONE: Final[str] = "none"
+EVIDENCE_LINES: Final[str] = "lines"
+_LINES_RE: Final[re.Pattern[str]] = re.compile(r"^\s*(\d{1,7})\s*(?:-\s*(\d{1,7}))?\s*$")
 #: The smallest event cap a run has; it grows with members and time (``event_cap``).
 MAX_EVENTS: Final[int] = 5000
 #: Events a run's cap adds per member of its member cap per hour of its time limit.
@@ -155,7 +163,17 @@ ROLE_CHECKER: Final[str] = "checker"
 
 #: Kinds a member may post (``swarm_post``'s ``kind``).
 MEMBER_KINDS: Final[frozenset[str]] = frozenset(
-    {"post", "finding", "propose", "endorse", "challenge", "withdraw", "recruit", "ask"}
+    {
+        "post",
+        "finding",
+        "propose",
+        "endorse",
+        "challenge",
+        "withdraw",
+        "recruit",
+        "ask",
+        "cite_read",
+    }
 )
 #: The one kind a research-mode checker may post.
 CHECKER_KINDS: Final[frozenset[str]] = frozenset({"check"})
@@ -237,6 +255,8 @@ class Brief(BaseModel):
     #: A raise the person pre-approves for a real budget hold: Kiro Crew applies up to
     #: this many credits once, logged as the person's (e2e v7, Opus N25). 0 = off.
     pre_approved_raise: float = 0.0
+    #: "lines" when the goal asks for exact source lines (e2e v8, GPT M4).
+    evidence: str = EVIDENCE_NONE
     memory: str = MEMORY_NONE
     tools: str = TOOLS_READ_ONLY
     quiet_secs: int = DEFAULT_QUIET_SECS
@@ -292,6 +312,14 @@ class Brief(BaseModel):
                     "applied by Kiro Crew on a real budget hold"
                 ]
                 if self.pre_approved_raise
+                else []
+            ),
+            *(
+                [
+                    "Evidence: every proposal cites each source as a path and line range, "
+                    "and passes only once a member other than its author has read those lines"
+                ]
+                if self.evidence == EVIDENCE_LINES
                 else []
             ),
             f"Tools: {self.tools}"
@@ -389,6 +417,9 @@ def parse_brief(args: dict[str, Any]) -> Brief:
         raise SwarmError("invalid_value", f"tools must be one of {sorted(TOOLS_SETTINGS)}")
     budget = _num(args.get("budget_credits"), "budget_credits", None, 0.01)
     pre = _num(args.get("pre_approved_raise"), "pre_approved_raise", 0.0, 0.0) or 0.0
+    evidence = args.get("evidence") or EVIDENCE_NONE
+    if evidence not in (EVIDENCE_NONE, EVIDENCE_LINES):
+        raise SwarmError("invalid_value", "evidence must be none or lines")
     if pre and budget is None:
         raise SwarmError("invalid_value", "pre_approved_raise needs a budget_credits to raise")
     return Brief(
@@ -409,6 +440,7 @@ def parse_brief(args: dict[str, Any]) -> Brief:
         ),
         budget_credits=budget,
         pre_approved_raise=pre,
+        evidence=evidence,
         memory=memory,
         tools=tools,
         quiet_secs=_int(args.get("quiet_secs"), "quiet_secs", DEFAULT_QUIET_SECS, 30, 3600),
@@ -1124,6 +1156,7 @@ def evaluate_proposals(events: list[dict[str, Any]], now: float) -> dict[str, di
                 "by": ev.get("who"),
                 "text": ev.get("text", ""),
                 "cites": dict(ev.get("cites") or {}),
+                "citations": list(ev.get("citations") or []),
                 "answers": ev.get("answers"),
                 "at": ev.get("at"),
                 "voters": list(ev.get("voters") or []),
@@ -1158,6 +1191,7 @@ def evaluate_proposals(events: list[dict[str, Any]], now: float) -> dict[str, di
             out[pid]["verdict"] = (
                 "verified" if res == "pass" else "refuted" if res == "fail" else "unverified"
             )
+    lines_required = brief.get("evidence") == EVIDENCE_LINES
     for row in out.values():
         voters = [v for v in row["voters"] if v not in failed]
         row["live_voters"] = voters
@@ -1200,6 +1234,11 @@ def evaluate_proposals(events: list[dict[str, Any]], now: float) -> dict[str, di
             row["status"] = "accepted"
         else:
             row["status"] = "open"
+        row["evidence_missing"] = citation_gaps(row, events) if lines_required else []
+        if row["status"] == "accepted" and row["evidence_missing"] and not row["verdict"]:
+            # The brief requires source lines (e2e v8, GPT M4): the votes are there,
+            # the citations are not; it passes once they are.
+            row["status"] = "evidence_missing"
     return out
 
 
@@ -2179,6 +2218,71 @@ def _cites(value: Any) -> dict[str, int]:
     return out
 
 
+def line_range(value: Any) -> tuple[int, int] | None:
+    """``"12-40"`` (or ``"12"``) as ``(12, 40)``; ``None`` when it is not a range."""
+    found = _LINES_RE.match(str(value or ""))
+    if found is None:
+        return None
+    lo = int(found.group(1))
+    hi = int(found.group(2) or lo)
+    return (lo, hi) if 1 <= lo <= hi else None
+
+
+def _citations(value: Any) -> list[dict[str, str]]:
+    """A proposal's ``citations``: ``[{path, lines}]`` or ``"path:12-40"`` strings. A
+    missing range is kept (``lines: ""``) so the completion rule can name it."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > MAX_CITATIONS:
+        raise SwarmError(
+            "invalid_value", f"citations must be a list of up to {MAX_CITATIONS} sources"
+        )
+    out: list[dict[str, str]] = []
+    for entry in value:
+        if isinstance(entry, str):
+            path, _, lines = entry.rpartition(":") if ":" in entry else (entry, "", "")
+            if not line_range(lines):
+                path, lines = entry, ""
+            entry = {"path": path, "lines": lines}
+        if not isinstance(entry, dict):
+            raise SwarmError("invalid_value", "each citation is {path, lines}")
+        path = _text(entry.get("path"), "citations[].path", MAX_CITATION_PATH_CHARS)
+        lines = str(entry.get("lines") or "").strip()[:40]
+        out.append({"path": path, "lines": lines})
+    return out
+
+
+def citation_gaps(row: dict[str, Any], events: Iterable[dict[str, Any]]) -> list[str]:
+    """Why a proposal's citations do not meet ``evidence: lines``, one plain reason per
+    citation; ``[]`` when each has a path and a line range that a member other than the
+    author (or the facilitator) recorded reading (``cite_read``). No content check."""
+    cites = row.get("citations") or []
+    if not cites:
+        return ["it cites no source lines (citations: [{path, lines}])"]
+    reads = [
+        (str(e.get("path") or ""), line_range(e.get("lines")), e.get("who"))
+        for e in events
+        if e.get("kind") == "cite_read"
+        and (e.get("proposal") in (None, row["proposal"]))
+        and e.get("who") != row.get("by")
+    ]
+    gaps: list[str] = []
+    for c in cites:
+        span = line_range(c.get("lines"))
+        if span is None:
+            gaps.append(f"{c.get('path')} has no line range")
+            continue
+        covered = any(
+            path == c.get("path") and got is not None and got[0] <= span[0] and span[1] <= got[1]
+            for path, got, _ in reads
+        )
+        if not covered:
+            gaps.append(
+                f"{c.get('path')}:{c.get('lines')} was not read by a member other than its author"
+            )
+    return gaps
+
+
 def _ident(value: Any, field: str) -> str:
     if not isinstance(value, str) or not _ID_RE.match(value):
         raise SwarmError(
@@ -2228,6 +2332,9 @@ def member_event(kind: str, args: dict[str, Any]) -> dict[str, Any]:
             raise SwarmError(
                 "invalid_value", "a proposal must cite the finding versions it rests on"
             )
+        citations = _citations(args.get("citations"))
+        if citations:
+            event["citations"] = citations
         if args.get("answers") is not None:
             event["answers"] = _ident(args.get("answers"), "answers")
     elif kind in ("endorse", "challenge", "withdraw"):
@@ -2237,6 +2344,15 @@ def member_event(kind: str, args: dict[str, Any]) -> dict[str, Any]:
         )
     elif kind in ("recruit", "ask"):
         event["text"] = _text(args.get("text"), "text", MAX_TEXT_CHARS)
+    elif kind == "cite_read":
+        event["proposal"] = _ident(args.get("proposal"), "proposal")
+        event["path"] = _text(args.get("path"), "path", MAX_CITATION_PATH_CHARS)
+        if line_range(args.get("lines")) is None:
+            raise SwarmError("invalid_value", "lines must be a line range, e.g. 12-40")
+        event["lines"] = str(args.get("lines")).strip()
+        text = _text(args.get("text"), "text", MAX_TEXT_CHARS, required=False)
+        if text:
+            event["text"] = text
     elif kind == "check":
         result = args.get("result")
         if result not in ("pass", "fail"):
@@ -2348,7 +2464,7 @@ def post(
             extra["voters"] = [v for v in voters if v != slot]
             if body.get("answers") and body["answers"] not in evaluate_proposals(events, t):
                 raise SwarmError("unknown_proposal", f"no proposal {body['answers']}")
-        if kind in ("endorse", "challenge", "withdraw"):
+        if kind in ("endorse", "challenge", "withdraw", "cite_read"):
             prow = evaluate_proposals(events, t).get(body["proposal"])
             if prow is None:
                 raise SwarmError("unknown_proposal", f"no proposal {body['proposal']}")
@@ -2547,6 +2663,17 @@ def member_prompt(
         "endorsement stays counted unless someone challenges a newer version than the one you "
         "endorsed, and only a challenge on the latest version blocks. kind=withdraw on your own "
         "proposal takes it back.",
+        *(
+            [
+                "- Evidence: this brief requires exact source lines. A proposal carries "
+                'citations: [{path, lines: "12-40"}] for every source it rests on, and passes '
+                "only once a member other than its author has opened those lines and posted "
+                "kind=cite_read (proposal, path, lines). Read the cited lines yourself before "
+                "you endorse."
+            ]
+            if brief.get("evidence") == EVIDENCE_LINES
+            else []
+        ),
         "- Work the brief says must happen exactly once (a submit, a write outside your "
         "folder, a probe): post a claim in a thread first, and leave it to the member whose "
         "claim came first.",
