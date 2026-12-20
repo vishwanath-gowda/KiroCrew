@@ -226,6 +226,9 @@ def card_what(wait: dict[str, Any]) -> str:
 #: How long after a hold's stopped turns have all ended (and one settle has run)
 #: before Kiro Crew checks whether the settled spend leaves room to release it.
 HOLD_RELEASE_SETTLE_SECS: Final[float] = 20.0
+#: An orchestrator steer this soon after Kiro Crew's fallback to the same worker is
+#: a duplicate answer, recorded on the step.
+FALLBACK_DUPLICATE_SECS: Final[float] = 120.0
 #: The longest a hold's wake waits for its stopped turns to settle; past it the wake
 #: says the hold may lift by itself (e2e v7, Opus N24).
 HOLD_WAKE_WAIT_SECS: Final[float] = 60.0
@@ -614,6 +617,8 @@ class SwarmRuntime:
         #: A closed goal's worker sessions, closed once their turns have ended.
         self._goal_close_sessions: dict[str, set[str]] = {}
         self._steered: dict[str, float] = {}
+        #: Fallbacks Kiro Crew sent: worker -> (when, chat, step id).
+        self._fallback_sent: dict[str, tuple[float, str, str]] = {}
         #: Held runs whose stopped turns have all ended: when that was seen.
         self._hold_quiet: dict[str, float] = {}
         #: Holds whose orchestrator wake waits for the stopped turns to settle (when
@@ -2243,8 +2248,38 @@ class SwarmRuntime:
 
     def note_orchestrator_steer(self, worker: str) -> None:
         """The orchestrator's own message to its worker *worker* went out (the own-worker
-        send rung): a fallback Kiro Crew would send after it is not sent twice."""
-        self._steered[worker] = self.clock()
+        send rung): a fallback Kiro Crew would send after it is not sent twice, and one
+        sent just after Kiro Crew's fallback is recorded as a duplicate on the step
+        (internal 9a118d6, F2)."""
+        now = self.clock()
+        self._steered[worker] = now
+        sent = self._fallback_sent.get(worker)
+        if sent is None or now - sent[0] > FALLBACK_DUPLICATE_SECS:
+            return
+        try:
+            task = asyncio.get_running_loop().create_task(
+                self._note_duplicate(sent[1], sent[2], now)
+            )
+        except RuntimeError:
+            return
+        self._report_tasks.add(task)
+        task.add_done_callback(self._report_tasks.discard)
+
+    async def _note_duplicate(self, chat: str, step_id: str, at: float) -> None:
+        from kiro_crew import swarm_plan as sp
+        from kiro_crew.dashboard.handlers import swarm as swarm_routes
+
+        notes = await asyncio.to_thread(swarm_routes._plan_notes, self.state, chat)
+        if notes is None:
+            return
+        async with self.lock(plan_lock_key(chat)):
+            plan = await asyncio.to_thread(sp.read, notes)
+            step = sp.by_id(plan, step_id)
+            if step is None or not isinstance(step.get("fallback_applied"), dict):
+                return
+            step["fallback_applied"]["duplicate_steer_at"] = at
+            step["fallback_applied"]["duplicate_by"] = "the orchestrator"
+            await asyncio.to_thread(sp.write, notes, plan)
 
     async def _plan_item(
         self,
@@ -2284,16 +2319,33 @@ class SwarmRuntime:
                 state, status, _ = sig
                 moved = state != before[0]
                 report = sig[1:] != before[1:]
-                if (moved and state == "accepted") or (report and status == "done"):
-                    if step.get("state") not in sp.SETTLED:
-                        sp.settle(step)
-                        why = f"{name} settled {step['state']}: worker item {item_id} {state if moved else 'reported done'}"
-                elif moved and state == "abandoned":
-                    step["state"] = sp.SKIPPED
-                    why = f"{name} is skipped: worker item {item_id} was abandoned"
+                settled = step.get("state") in sp.SETTLED
+                # A step settles on its item's acceptance check, never on the worker's
+                # own "done": the goal closed before accept_eval ran, and the item it
+                # then abandoned flipped the step to skipped (internal 9a118d6, F1).
+                if moved and state == "accepted":
+                    if not settled:
+                        sp.settle(step, note=f"worker item {item_id} accepted")
+                        why = f"{name} settled {step['state']}: worker item {item_id} accepted"
                 elif moved and state == "rejected":
-                    sp.hold(step, f"worker item {item_id} was rejected")
-                    why = f"{name} is held: worker item {item_id} was rejected"
+                    if not settled:
+                        step["state"] = sp.FAILED
+                        step["held_by"] = ""
+                        step["note"] = f"worker item {item_id} failed its acceptance check"
+                        why = f"{name} failed: worker item {item_id} was rejected"
+                elif moved and state == "abandoned":
+                    if not settled:
+                        step["state"] = sp.SKIPPED
+                        why = f"{name} is skipped: worker item {item_id} was abandoned"
+                elif report and status == "done":
+                    if not settled:
+                        step["state"] = sp.RUNNING
+                        step["held_by"] = ""
+                        step["note"] = "its worker reported done; its acceptance check decides"
+                        why = (
+                            f"{name}: its worker reported done (item {item_id}); check its "
+                            "acceptance now (accept_eval): the step settles on the result"
+                        )
                 elif report and status == "question":
                     if step.get("fallback"):
                         worker = str(getattr(it, "worker_session_key", "") or "")
@@ -2340,6 +2392,7 @@ class SwarmRuntime:
             if changed:
                 await asyncio.to_thread(sp.write, notes, plan)
         if steer:
+            self._fallback_sent[steer] = (self.clock(), chat, str(step["id"]))
             await self._deliver(
                 chat,
                 steer,

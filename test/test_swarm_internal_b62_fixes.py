@@ -23,11 +23,11 @@ from test_swarm_routes import app as routes_app  # noqa: F401
 from kiro_crew import session_ledger, swarm_plan
 
 
-def _report(item_id: str, title: str, status: str, at: str) -> Any:
+def _report(item_id: str, title: str, status: str, at: str, state: str = "open") -> Any:
     return SimpleNamespace(
         item_id=item_id,
         title=title,
-        state="open",
+        state=state,
         status=status,
         last_report_at=at,
         summary="Which folder should I count: notes or the chat root?",
@@ -66,6 +66,8 @@ def test_a_question_shorter_than_one_poll_gets_the_goal_fallback_from_kiro_crew(
     asyncio.run(rt._ledger_item_seen(chat, _report("i1", "S1: count files", "progress", "t2")))
     assert len([t for k, t in pe["sent"] if k == "w-i1"]) == 1
     asyncio.run(_reported(rt, chat, _report("i1", "S1: count files", "done", "t3"), "w-i1"))
+    seen = _report("i1", "S1: count files", "done", "t3", "accepted")
+    asyncio.run(rt._ledger_item_seen(chat, seen))
     assert _steps(pe)["S1"]["state"] == swarm_plan.PARTIAL
 
 
@@ -83,6 +85,8 @@ def test_a_fallback_the_orchestrator_already_sent_is_not_sent_again_but_is_recor
     s1 = _steps(pe)["S1"]
     assert s1["partial"] is True and s1["fallback_applied"]["by"] == "the orchestrator"
     asyncio.run(_reported(rt, chat, _report("i1", "S1: count files", "done", "t2"), "w-i1"))
+    seen = _report("i1", "S1: count files", "done", "t2", "accepted")
+    asyncio.run(rt._ledger_item_seen(chat, seen))
     assert _steps(pe)["S1"]["state"] == swarm_plan.PARTIAL
 
 
@@ -120,6 +124,9 @@ def test_swarm_status_with_no_run_stores_steps_and_reads_the_plan(
     )
     assert status == 200 and body["exists"] is False
     assert body["plan_steps"][1]["waits_on"] == ["S1"] and "goal" in body
+    # The chat's real folders, for a worker's acceptance (internal 9a118d6).
+    assert body["notes_folder"] == str(run_root.parent / "notes")
+    assert body["chat_runs_folder"] == str(run_root.parent)
     status, body = _call(
         routes.api_swarm_facilitator,
         _req(routes_app["app"], "POST", "/f", {"op": "status", "note": "hello"}),

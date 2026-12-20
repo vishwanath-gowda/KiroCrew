@@ -34,6 +34,7 @@ import json
 import functools
 import logging
 import re
+import time
 import weakref
 from collections.abc import AsyncIterator, Awaitable
 from pathlib import Path
@@ -1281,6 +1282,7 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
                         "ok": True,
                         "exists": False,
                         "state": "",
+                        **(await _folders(state, root, run=False)),
                         "next": "No swarm run in this chat yet; the goal's plan steps, "
                         "goal state, requests, workers and chat spend are below.",
                         **{
@@ -1337,6 +1339,8 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             # is named as the cause (e2e v6, Opus N23).
             view["approval_waits"] = full.get("approval_waits") or []
             view["requests"] = full.get("requests") or []
+            view["plan_steps"] = full.get("plan_steps") or []
+            view.update(await _folders(state, root, run=True))
             if decision:
                 await _note_decision(state, chat, f"{decision} [{_chat_total_text(chat_spend)}]")
             return _json(view)
@@ -2163,6 +2167,28 @@ async def _keep_plan(state: Any, rt: swarm_runtime.SwarmRuntime, chat: str, plan
     await reopen_goal(state, rt, chat)
 
 
+async def _folders(state: Any, key: str, *, run: bool) -> dict[str, str]:
+    """The chat's folders for ``swarm_status``: the run's folder (when a run exists),
+    the chat's notes folder and the folder every run of the chat goes in, so the
+    orchestrator names real paths in a worker's acceptance (internal 9a118d6)."""
+    files = await asyncio.to_thread(_run_files_root, state, key)
+    if not files:
+        return {}
+    out = {
+        "chat_runs_folder": str(Path(files).parent),
+        "notes_folder": str(_notes_of(files)),
+    }
+    if run:
+        out["run_folder"] = files
+    return out
+
+
+def _notes_of(files: str) -> Path:
+    from kiro_crew import swarm_files
+
+    return swarm_files.notes_dir(files)
+
+
 def _plan_notes(state: Any, chat: str) -> Path | None:
     """The chat's notes folder, ``None`` when it has no workspace. Blocking."""
     from kiro_crew import swarm_files
@@ -2194,6 +2220,9 @@ async def _keep_steps(
     notes = await asyncio.to_thread(_plan_notes, state, chat)
     if notes is None:
         return "this chat has no workspace for its notes"
+    if steps is not None:
+        # A plan after a closed goal is the new goal's: the old one is archived first.
+        await reopen_goal(state, rt, chat)
     async with rt.lock(swarm_runtime.plan_lock_key(chat)):
         try:
             if steps is not None:
@@ -2207,15 +2236,17 @@ async def _keep_steps(
             return str(exc)
         await asyncio.to_thread(swarm_plan.write, notes, plan)
     if steps is not None:
-        await reopen_goal(state, rt, chat)
         await _note_decision(
             state,
             chat,
             "plan: "
-            + "; ".join(
-                f"{s['id']} {s['title']}"
-                + (f" (after {', '.join(s['after'])})" if s["after"] else "")
-                for s in plan["steps"]
+            + (
+                "; ".join(
+                    f"{s['id']} {s['title']}"
+                    + (f" (after {', '.join(s['after'])})" if s["after"] else "")
+                    for s in plan["steps"]
+                )
+                or "cleared (no plan steps)"
             ),
         )
     await rt.plan_changed(chat, "the plan changed")
@@ -2225,13 +2256,22 @@ async def _keep_steps(
 async def _plan_gate(
     state: Any, chat: str, step: dict[str, Any] | None, plan: dict[str, Any]
 ) -> str:
-    if step is None:
-        return (
-            "this goal has plan steps: name the step this is for ("
-            + swarm_plan.ready_text(plan)
-            + ")"
-        )
+    """Why a dispatch or run for *step* waits, ``""`` when it may go. Work that names
+    no step is outside the plan (a mail reader the goal did not list) and goes; so
+    does everything after the plan's goal has closed (internal 9a118d6, F3)."""
+    if step is None or plan.get("closed") or await _goal_closed(state, chat):
+        return ""
     return swarm_plan.wait_text(plan, step)
+
+
+async def _goal_closed(state: Any, chat: str) -> bool:
+    from kiro_crew import swarm_files
+
+    files = await asyncio.to_thread(_run_files_root, state, chat)
+    if not files:
+        return False
+    goal = await asyncio.to_thread(swarm_files.read_goal, files)
+    return goal.get("state") == "closed"
 
 
 async def dispatch_plan_refusal(state: Any, caller_key: str, title: str) -> web.Response | None:
@@ -2292,9 +2332,24 @@ async def reopen_goal(state: Any, rt: swarm_runtime.SwarmRuntime, chat: str) -> 
     files = await asyncio.to_thread(_run_files_root, state, chat)
     if not files:
         return
+    raw_at = swarm_files.read_goal(files).get("at")
+    closed_at = float(raw_at) if isinstance(raw_at, (int, float)) else rt.clock()
     reopened = await asyncio.to_thread(swarm_files.reopen_goal_after_close, files, rt.clock())
     if reopened:
-        await _note_decision(state, chat, "a new goal starts after the closed one")
+        # Plan steps belong to one goal: the closed goal's plan is archived beside its
+        # notes, and the new goal starts with none (internal 9a118d6, F3).
+        notes = swarm_files.notes_dir(files)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(closed_at))
+        async with rt.lock(swarm_runtime.plan_lock_key(chat)):
+            kept = await asyncio.to_thread(
+                swarm_plan.archive, notes, notes / "goals" / f"goal-closed-{stamp}"
+            )
+        await _note_decision(
+            state,
+            chat,
+            "a new goal starts after the closed one"
+            + (f"; the closed goal's plan is kept at {kept}" if kept else ""),
+        )
 
 
 async def close_goal(

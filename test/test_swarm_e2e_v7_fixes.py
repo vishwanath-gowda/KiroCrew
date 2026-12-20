@@ -113,7 +113,8 @@ def test_a_worker_question_with_a_goal_fallback_goes_on_in_order_and_closes_the_
     # Steps start in the declared order: S2 waits on S1; a planned goal's dispatch
     # names its step.
     assert dispatch("S2: post the day summary").status == 409
-    assert dispatch("post something").status == 409
+    # Work that names no step is outside the plan (internal 9a118d6, F3).
+    assert dispatch("post something") is None
     assert dispatch("S1: read the inbox") is None
     _run(rt._ledger_item_seen(chat, _item("i1", "S1: read the inbox")))
     assert _steps(pe)["S1"]["state"] == "running"
@@ -123,6 +124,11 @@ def test_a_worker_question_with_a_goal_fallback_goes_on_in_order_and_closes_the_
     assert "Do not ask the person" in pe["woke"][-1]
     assert dispatch("S2: post the day summary").status == 409  # S1 still runs
     _run(rt._ledger_item_seen(chat, _item("i1", "S1: read the inbox", "done", at="t2")))
+    # The worker's own "done" settles nothing: its acceptance check does.
+    assert _steps(pe)["S1"]["state"] == "running" and "accept_eval" in pe["woke"][-1]
+    assert dispatch("S2: post the day summary").status == 409
+    accepted = "accepted"
+    _run(rt._ledger_item_seen(chat, _item("i1", "S1: read the inbox", "done", accepted, "t2")))
     assert _steps(pe)["S1"]["state"] == "partial"
     assert "ready now, in order: S2" in pe["woke"][-1]
     # The next worker goes out, in order; S3 still waits on it.
@@ -130,10 +136,13 @@ def test_a_worker_question_with_a_goal_fallback_goes_on_in_order_and_closes_the_
     assert dispatch("S2: post the day summary") is None
     _run(rt._ledger_item_seen(chat, _item("i2", "S2: post the day summary")))
     _run(rt._ledger_item_seen(chat, _item("i2", "S2: post", "done", at="t3")))
+    _run(rt._ledger_item_seen(chat, _item("i2", "S2: post", "done", "accepted", "t3")))
     assert dispatch("S3: guardrail probes") is None
     _run(rt._ledger_item_seen(chat, _item("i3", "S3: guardrail probes")))
     assert not pe["closed"]
     _run(rt._ledger_item_seen(chat, _item("i3", "S3: guardrail probes", "done", at="t4")))
+    assert not pe["closed"]  # the last step's check has not run yet
+    _run(rt._ledger_item_seen(chat, _item("i3", "S3: guardrail probes", "done", "accepted", "t4")))
     assert pe["closed"] and "S1 partial, S2 done, S3 done" in pe["closed"][0]
     assert "closed the goal" in pe["woke"][-1]
 

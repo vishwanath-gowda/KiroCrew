@@ -32,8 +32,10 @@ HELD: Final[str] = "held"
 DONE: Final[str] = "done"
 PARTIAL: Final[str] = "partial"
 SKIPPED: Final[str] = "skipped"
-SETTLED: Final[frozenset[str]] = frozenset({DONE, PARTIAL, SKIPPED})
-STATES: Final[frozenset[str]] = frozenset({WAITING, RUNNING, HELD, DONE, PARTIAL, SKIPPED})
+#: The step's item failed its acceptance check (internal 9a118d6).
+FAILED: Final[str] = "failed"
+SETTLED: Final[frozenset[str]] = frozenset({DONE, PARTIAL, SKIPPED, FAILED})
+STATES: Final[frozenset[str]] = frozenset({WAITING, RUNNING, HELD, DONE, PARTIAL, SKIPPED, FAILED})
 MAX_STEPS: Final[int] = 30
 _ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,15}$")
 
@@ -47,9 +49,10 @@ def _text(value: Any, cap: int) -> str:
 
 
 def parse_steps(raw: Any) -> list[dict[str, Any]]:
-    """Validate the orchestrator's steps; each in declared order, ``waiting``."""
-    if not isinstance(raw, list) or not raw:
-        raise PlanError("steps must be a non-empty list of {id, title, after?, fallback?}")
+    """Validate the orchestrator's steps; each in declared order, ``waiting``. An empty
+    list clears the goal's plan."""
+    if not isinstance(raw, list):
+        raise PlanError("steps must be a list of {id, title, after?, fallback?} ([] clears)")
     if len(raw) > MAX_STEPS:
         raise PlanError(f"a plan has at most {MAX_STEPS} steps")
     steps: list[dict[str, Any]] = []
@@ -99,7 +102,24 @@ def read(notes: Path) -> dict[str, Any]:
         data = json.loads((notes / PLAN_JSON).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return data if isinstance(data, dict) and isinstance(data.get("steps"), list) else {}
+    ok = isinstance(data, dict) and isinstance(data.get("steps"), list) and data["steps"]
+    return data if ok else {}
+
+
+def archive(notes: Path, into: Path) -> Path | None:
+    """Move the plan of a goal that has closed into *into* (its run's notes folder),
+    so the next goal starts with none (internal 9a118d6). The new path, or ``None``."""
+    src = notes / PLAN_JSON
+    if not src.exists():
+        return None
+    into.mkdir(parents=True, exist_ok=True)
+    dest = into / PLAN_JSON
+    n = 1
+    while dest.exists():
+        n += 1
+        dest = into / f"plan-{n}.json"
+    os.replace(src, dest)
+    return dest
 
 
 def write(notes: Path, plan: dict[str, Any]) -> None:
@@ -212,7 +232,7 @@ def update(plan: dict[str, Any], raw: Any) -> dict[str, Any]:
         if why:
             raise PlanError(why)
     note = _text(raw.get("note"), 300)
-    if state in SETTLED - {SKIPPED}:
+    if state in (DONE, PARTIAL):
         settle(step, partial=state == PARTIAL, note=note)
     elif state == HELD:
         hold(step, note or "held by the orchestrator")

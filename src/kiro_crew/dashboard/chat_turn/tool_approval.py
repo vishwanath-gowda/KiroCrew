@@ -540,13 +540,13 @@ _SWARM_ORCHESTRATOR_SKILLS: Final[frozenset[str]] = frozenset(
 )
 
 
-def _swarm_own_worker_send(state: Any, slot: Any, event: Any) -> bool:
+def _swarm_own_worker_send(state: Any, slot: Any, event: Any, verb: str = "session_send") -> bool:
     """A Swarm mode orchestrator's own ``session_send`` (plain or steer) to a worker it
     created that is bound to an open item on its own ledger (e2e v6, GPT M1). The
     identity, the target and the vouched creator are checked as Conductor mode's
     own-child send is; any other target, a closed item, or an operator confirm
     pattern keeps the card."""
-    if not _targets_own_child(state, slot, event, frozenset({"session_send"})):
+    if not _targets_own_child(state, slot, event, frozenset({verb})):
         return False
     if _operator_confirms_call(state, event):
         return False
@@ -555,7 +555,7 @@ def _swarm_own_worker_send(state: Any, slot: Any, event: Any) -> bool:
 
     target = mcp_call_arguments(event, event.mcp_server_name, event.tool_name).get("target")
     own = isinstance(target, str) and swarm_routes.worker_bound_to_open_item(slot.key, target)
-    if own:
+    if own and verb == "session_send":
         from kiro_crew.dashboard import swarm_runtime
 
         if swarm_runtime._RUNTIME is not None:
@@ -606,9 +606,13 @@ def _swarm_orchestrator_cleanup(state: Any, slot: Any, event: Any) -> bool:
             str(getattr(event, "mcp_server_name", "") or ""),
             str(getattr(event, "tool_name", "") or ""),
         )
-        if pair == ("kirocrew-dashboard", "session_send"):
+        if pair in (
+            ("kirocrew-dashboard", "session_send"),
+            ("kirocrew-dashboard", "session_read_message"),
+        ):
+            # Its own worker's messages, read or sent (e2e v6 M1; internal 9a118d6).
             return swarm_mode.slot_is_swarm_root(slot) and _swarm_own_worker_send(
-                state, slot, event
+                state, slot, event, pair[1]
             )
         if "outlook" in pair[0].lower() and pair[1] in swarm_mode.MAIL_READ_TOOLS:
             # The mail reader's own metadata-only reads (the relay holds them to

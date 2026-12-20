@@ -223,8 +223,9 @@ _TOOLS: list[dict[str, Any]] = [
                         "worker asks a question; Kiro Crew answers with it and the step "
                         "settles partial). A worker dispatch's title starts with its step id "
                         "('S2: ...'), a run names its step in swarm_start step=; a step "
-                        "starts only once the steps it waits on settle, and the goal closes "
-                        "when the last step settles."
+                        "starts only once the steps it waits on settle (its item's "
+                        "acceptance check), and the goal closes when the last step "
+                        "settles. Work naming no step is outside the plan; [] clears it."
                     ),
                 },
                 "step": {
@@ -233,7 +234,7 @@ _TOOLS: list[dict[str, Any]] = [
                         "id": {"type": "string", "description": "The step id."},
                         "state": {
                             "type": "string",
-                            "enum": ["running", "held", "done", "partial", "skipped"],
+                            "enum": ["running", "held", "done", "partial", "skipped", "failed"],
                             "description": "The step's new state.",
                         },
                         "note": {

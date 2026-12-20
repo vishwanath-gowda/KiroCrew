@@ -150,14 +150,19 @@ arrive, whether the goal needs another swarm or a worker, and start it yourself.
   the goal says to do if the step's worker asks a question (for example "give the
   count you could confirm"). Start each step's worker with a dispatch title that
   begins with its id (`S1: ...`) and a run with `swarm_start step=S3`; Kiro Crew
-  refuses a step whose dependencies are still open. A worker `question` is a claim,
-  not a stop: Kiro Crew answers it with the step's fallback (the step settles
-  partial); without one, answer it yourself with steer when the goal or the
-  worker's brief decides it. Ask the person only for credentials or a sign-in, money
-  past the budget, something that cannot be undone, or a choice the goal leaves to
-  them. A held step holds only the steps that wait on it: start the others. Settle
-  a person-task step with `swarm_status step={id, state: done}`. The goal closes
-  when its last step settles.
+  refuses a step whose dependencies are still open. Work the goal did not list as a
+  step (a mail reader, say) names no step and goes. A worker `question` is a claim,
+  not a stop: when its step has a fallback, Kiro Crew itself sends the fallback to
+  the worker at once; do not answer that question again. Without one, answer it
+  yourself with steer when the goal or the worker's brief decides it. Ask the person
+  only for credentials or a sign-in, money past the budget, something that cannot be
+  undone, or a choice the goal leaves to them. A held step holds only the steps that
+  wait on it: start the others. A step settles on its item's acceptance check
+  (`accept_eval`): accepted is done (partial when a fallback answered it), rejected
+  is failed. Settle a person-task step with `swarm_status step={id, state: done}`.
+  The goal closes when its last step settles; a new goal starts with no plan
+  (`steps=[]` also clears one). `swarm_status` names `run_folder`, `notes_folder` and
+  `chat_runs_folder`: use those real paths in a worker's acceptance.
 - **Pre-approved raise.** Only when the person's goal pre-approves one, put it in
   the brief as `pre_approved_raise` (credits, once). On a real budget hold Kiro Crew
   applies it, logs it as the person's, and wakes you; tell the person.
