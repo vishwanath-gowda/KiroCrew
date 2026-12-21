@@ -420,6 +420,16 @@ def test_view_shape(tmp_path: Path) -> None:
     assert view["findings"][0]["latest"]["version"] == 1
 
 
+def test_view_messages_carry_writer_slot_and_time(tmp_path: Path) -> None:
+    _running(tmp_path, 2)
+    sb.post(ROOT, "m1", "post", {"thread": "t", "text": "x"}, home=tmp_path, now=T0 + 20)
+    sb.post(ROOT, "m1", "ask", {"text": "why?"}, home=tmp_path, now=T0 + 21)
+    view = sb.board_view(_events(tmp_path), T0 + 50)
+    post = view["threads"][0]["posts"][0]
+    assert post["slot"] == "m1" and post["at"] == T0 + 20
+    assert view["asks"][0]["slot"] == "m1" and view["asks"][0]["at"] == T0 + 21
+
+
 # ── many runs per chat ────────────────────────────────────────────────────
 
 

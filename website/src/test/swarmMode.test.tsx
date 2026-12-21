@@ -14,6 +14,7 @@ import { setCrewModeCatalog, resetCrewModeCatalog, withoutConductors, crewModeVi
 import { SwarmModeChip } from '../components/SwarmModeChip'
 import SwarmPanel from '../pages/chat/command-center/SwarmPanel'
 import type { SwarmBoard } from '../types/swarm'
+import { AUTHOR_ACCENTS, accentFor, groupByAuthor, roleOf } from '../pages/chat/command-center/swarmAttribution'
 
 const AGENTS = ['kirocrew-swarm', 'kirocrew-swarm-member-open', 'kirocrew-swarm-member-read']
 
@@ -170,6 +171,34 @@ describe('SwarmPanel', () => {
     fireEvent.change(screen.getByTestId('swarm-new-thread-input'), { target: { value: 'Everyone: cost first' } })
     fireEvent.click(screen.getByTestId('swarm-new-thread-send'))
     await waitFor(() => expect(action).toHaveBeenCalledWith('root-1', 'post', { thread: 'everyone-cost-first', title: 'Everyone: cost first', text: 'Everyone: cost first' }))
+  })
+
+  it('renders each queue as a collapsed card and attributes every message', async () => {
+    renderPanel({
+      exists: true, state: 'running', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 },
+      slots: [{ slot: 'm1', name: 'ada', role: 'member', state: 'bound', session: 's1', attempts: 1, replaced: false, reason: '', interrupted: [] },
+        { slot: 'c1', role: 'checker', state: 'bound', session: 's2', attempts: 1, replaced: false, reason: '', interrupted: [] }],
+      threads: [{ thread: 'plan', title: 'Plan', posts: [
+        { seq: 1, who: 'ada', slot: 'm1', text: 'first', at: 1000 }, { seq: 2, who: 'ada', slot: 'm1', text: 'second' },
+        { seq: 3, who: 'c1', slot: 'c1', text: 'checked' }, { seq: 4, who: 'person', slot: 'person', text: 'thanks' },
+        { seq: 5, who: 'facilitator', slot: 'facilitator', text: 'noted' }] }],
+      asks: [{ seq: 6, who: 'ada', slot: 'm1', text: 'mobile too?' }], notes: [],
+    })
+    fireEvent.click(await screen.findByTestId('swarm-tab-activity'))
+    const card = screen.getByTestId('swarm-queue-t-plan')
+    expect(screen.queryByTestId('swarm-queue-posts-t-plan')).toBeNull()
+    expect(within(card).getByTestId('swarm-queue-count-t-plan')).toHaveTextContent('5')
+    expect(within(card).getByTestId('swarm-queue-people-t-plan')).toHaveTextContent('ada, c1, you, facilitator')
+    expect(within(card).getByTestId('swarm-queue-preview-t-plan')).toHaveTextContent('noted')
+    fireEvent.click(screen.getByTestId('swarm-queue-toggle-t-plan'))
+    const posts = screen.getByTestId('swarm-queue-posts-t-plan')
+    expect(within(posts).getAllByTestId('swarm-msg-author').map(e => e.textContent)).toEqual(['ada', 'c1', 'you', 'facilitator'])
+    expect(within(posts).getAllByTestId('swarm-msg-role').map(e => e.textContent)).toEqual(['member', 'checker', 'person', 'facilitator'])
+    expect(within(screen.getByTestId('swarm-msg-group-m1')).getByTestId('swarm-msg-1')).toHaveTextContent('first')
+    expect(within(screen.getByTestId('swarm-msg-group-m1')).getByTestId('swarm-msg-2')).toHaveTextContent('second')
+    expect(screen.getByTestId('swarm-msg-group-person').className).toContain('bg-accent-subtle')
+    fireEvent.click(screen.getByTestId('swarm-queue-toggle-notes'))
+    expect(within(screen.getByTestId('swarm-queue-posts-notes')).getByTestId('swarm-msg-tag')).toHaveTextContent('ask')
   })
 
   it('lists runs and opens an earlier one read-only', async () => {
@@ -430,5 +459,36 @@ describe('SwarmPanel v1 review fixes', () => {
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete their folders' }))
     await waitFor(() => expect(action).toHaveBeenCalled())
     expect(action.mock.calls[0][1]).toBe('purge')
+  })
+})
+
+describe('swarm message attribution', () => {
+  const b = {
+    slots: [{ slot: 'm1', name: 'ada', role: 'member' as const, state: 'bound', session: '', attempts: 1, replaced: false, reason: '', interrupted: [] },
+      { slot: 'c1', role: 'checker' as const, state: 'bound', session: '', attempts: 1, replaced: false, reason: '', interrupted: [] }],
+    runs: [{ run: 1, state: 'stopped', members: [{ slot: 'm9', state: 'closed', session: '', role: 'member' }] }],
+  }
+  it('labels each writer by its role', () => {
+    expect(roleOf('m1', b)).toBe('member')
+    expect(roleOf('ada', b)).toBe('member')
+    expect(roleOf('c1', b)).toBe('checker')
+    expect(roleOf('m9', b)).toBe('member')
+    expect(roleOf('facilitator', b)).toBe('facilitator')
+    expect(roleOf('orchestrator', b)).toBe('facilitator')
+    expect(roleOf('person', b)).toBe('person')
+    expect(roleOf('w-acme', b)).toBe('worker')
+  })
+  it('gives one slot the same theme color every time and distinct members distinct ones', () => {
+    expect(accentFor('m1')).toBe(accentFor('m1'))
+    expect(accentFor('w-acme')).toBe(accentFor('w-acme'))
+    const members = ['m1', 'm2', 'm3', 'm4', 'm5'].map(accentFor)
+    expect(new Set(members).size).toBe(5)
+    for (const id of ['m1', 'c2', 'w-acme', 'zz']) expect(AUTHOR_ACCENTS).toContain(accentFor(id))
+    expect(accentFor('person')).toBe('--accent')
+    expect(accentFor('m1').startsWith('--')).toBe(true)
+  })
+  it('groups consecutive messages from one author', () => {
+    const g = groupByAuthor([{ who: 'ada', slot: 'm1' }, { who: 'ada', slot: 'm1' }, { who: 'c1' }, { who: 'ada', slot: 'm1' }])
+    expect(g.map(x => [x.id, x.posts.length])).toEqual([['m1', 2], ['c1', 1], ['m1', 1]])
   })
 })

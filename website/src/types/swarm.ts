@@ -25,7 +25,8 @@ export interface SwarmSlot {
   last_at?: number
   last_kind?: string
 }
-export interface SwarmPost { seq: number; who: string; text: string; at?: number }
+/** One board message: `who` is the display name, `slot` the writer id it was posted as. */
+export interface SwarmPost { seq: number; who: string; text: string; at?: number | null; slot?: string }
 export interface SwarmThread { thread: string; title: string; posts: SwarmPost[] }
 export interface SwarmFindingVersion { version: number; who: string; text: string; sources: string[]; seq: number }
 export interface SwarmFinding { finding: string; versions: SwarmFindingVersion[]; latest: SwarmFindingVersion | null }
@@ -72,8 +73,8 @@ export interface SwarmBoard {
   findings?: SwarmFinding[]
   proposals?: SwarmProposal[]
   recruits?: { seq: number; who: string; reason: string; outcome: string; slot: string }[]
-  asks?: { seq: number; who: string; text: string }[]
-  notes?: { seq: number; who: string; text: string }[]
+  asks?: SwarmPost[]
+  notes?: SwarmPost[]
   refusals?: { seq: number; what: string; reason: string }[]
   checks?: { seq: number; proposal: string; slot: string; result: string; evidence: string }[]
   check?: { proposal: string; slot: string; verification: number; deadline: number | null } | null

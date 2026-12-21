@@ -1600,7 +1600,13 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
                 tid, {"thread": tid, "title": ev.get("title") or tid, "posts": []}
             )
             row["posts"].append(
-                {"seq": ev.get("seq"), "who": who, "text": ev.get("text", ""), "at": ev.get("at")}
+                {
+                    "seq": ev.get("seq"),
+                    "who": who,
+                    "slot": raw_who,
+                    "text": ev.get("text", ""),
+                    "at": ev.get("at"),
+                }
             )
         elif kind == "finding":
             fid = str(ev.get("finding"))
@@ -1630,9 +1636,25 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
                     r["outcome"] = ev.get("outcome", "")
                     r["slot"] = ev.get("added_slot", "")
         elif kind == "ask":
-            asks.append({"seq": ev.get("seq"), "who": who, "text": ev.get("text", "")})
+            asks.append(
+                {
+                    "seq": ev.get("seq"),
+                    "who": who,
+                    "slot": raw_who,
+                    "text": ev.get("text", ""),
+                    "at": ev.get("at"),
+                }
+            )
         elif kind == "note":
-            notes.append({"seq": ev.get("seq"), "who": who, "text": ev.get("text", "")})
+            notes.append(
+                {
+                    "seq": ev.get("seq"),
+                    "who": who,
+                    "slot": raw_who,
+                    "text": ev.get("text", ""),
+                    "at": ev.get("at"),
+                }
+            )
         elif kind == "refused":
             refusals.append(
                 {"seq": ev.get("seq"), "what": ev.get("what", ""), "reason": ev.get("reason", "")}

@@ -25,7 +25,9 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../../api/client'
-import type { SwarmBoard, SwarmBrief, SwarmProposal, SwarmRun, SwarmSlot, SwarmWorker } from '../../../types/swarm'
+import type { SwarmBoard, SwarmBrief, SwarmPost, SwarmProposal, SwarmRun, SwarmSlot, SwarmWorker } from '../../../types/swarm'
+import { accentFor, groupByAuthor, roleOf } from './swarmAttribution'
+import type { SwarmAuthorRole } from './swarmAttribution'
 import { useAppDispatch, useAppStore } from '../../../store'
 import { i18nT } from '../../../i18n/t'
 import ErrorNotice from '../../../components/ErrorNotice'
@@ -437,30 +439,85 @@ function AgentsTab({ b, root, onOpen, onReopen }: { b: SwarmBoard; root: string;
   )
 }
 
-interface Queue { id: string; title: string; posts: { seq: number; who: string; text: string; tag?: string }[]; note?: boolean }
+interface Queue { id: string; title: string; posts: SwarmPost[]; note?: boolean }
+type Post = SwarmPost & { tag?: string }
+type Roles = Pick<SwarmBoard, 'slots' | 'runs'>
 
-function QueueView({ q, open, onToggle, canPost, onPost, posting }: {
-  q: Queue; open: boolean; onToggle: () => void; canPost: boolean; onPost: (text: string) => Promise<void>; posting: boolean
+const roleLabel: Record<SwarmAuthorRole, () => string> = {
+  facilitator: () => i18nT('components.swarmMode.role_facilitator'),
+  member: () => i18nT('components.swarmMode.role_member'),
+  checker: () => i18nT('components.swarmMode.role_checker'),
+  worker: () => i18nT('components.swarmMode.role_worker'),
+  person: () => i18nT('components.swarmMode.role_person'),
+}
+
+function RoleChip({ id, roles }: { id: string; roles: Roles }) {
+  return <span className="rounded border border-border px-1 text-[10px] leading-4 text-muted shrink-0" data-testid="swarm-msg-role">{roleLabel[roleOf(id, roles)]()}</span>
+}
+
+/** One author's run of consecutive messages: one header, then a row per message. */
+function MessageGroup({ id, posts, roles }: { id: string; posts: Post[]; roles: Roles }) {
+  const person = id === 'person'
+  const accent = `var(${accentFor(id)})`
+  return (
+    <li className={`rounded border-l-[3px] px-2 py-1 ${person ? 'bg-accent-subtle ml-4' : 'bg-bg'}`} style={{ borderLeftColor: accent }}
+      data-testid={`swarm-msg-group-${id}`} data-author-role={roleOf(id, roles)}>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span aria-hidden="true" className="inline-block h-2 w-2 rounded-full shrink-0" style={{ background: accent }} />
+        <span className="font-semibold text-text-strong break-all" data-testid="swarm-msg-author">{who(posts[0].who)}</span>
+        <RoleChip id={id} roles={roles} />
+      </div>
+      <ol className="mt-0.5 space-y-1">
+        {posts.map(p => (
+          <li key={p.seq} className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]" data-testid={`swarm-msg-${p.seq}`}>
+            {(p.tag || p.at) && (
+              <span className="mr-1.5 inline-flex items-center gap-1 align-middle">
+                {p.tag && <span className="rounded bg-bg-hover px-1 text-[10px] leading-4 text-muted" data-testid="swarm-msg-tag">{p.tag}</span>}
+                {p.at ? <time className="text-[10px] text-muted" dateTime={new Date(p.at * 1000).toISOString()} title={new Date(p.at * 1000).toLocaleString()}>{timeAgo(p.at)}</time> : null}
+              </span>
+            )}
+            {p.text}
+          </li>
+        ))}
+      </ol>
+    </li>
+  )
+}
+
+function QueueView({ q, open, onToggle, canPost, onPost, posting, roles }: {
+  q: Queue; open: boolean; onToggle: () => void; canPost: boolean; onPost: (text: string) => Promise<void>; posting: boolean; roles: Roles
 }) {
   const [text, setText] = useState('')
   const [sent, setSent] = useState(false)
   const last = q.posts[q.posts.length - 1]
   const people = [...new Set(q.posts.map(p => who(p.who)))]
+  const lastAt = q.posts.reduce((m, p) => Math.max(m, p.at ?? 0), 0)
   return (
-    <li className="border-b border-border last:border-0" data-testid={`swarm-queue-${q.id}`}>
-      <button type="button" className="w-full text-left py-1.5 cursor-pointer hover:bg-bg-hover" onClick={onToggle} aria-expanded={open} data-testid={`swarm-queue-toggle-${q.id}`}>
-        <div className="flex items-center gap-2"><span className="font-semibold truncate">{q.title}</span>
-          <span className="ml-auto text-[11px] text-muted shrink-0">{q.posts.length} {i18nT('components.swarmMode.messages')}</span></div>
-        <div className="text-[11px] text-muted truncate">{people.join(', ')}{last ? ` | ${who(last.who)}: ${last.text}` : ''}</div>
+    <li className="rounded-md border border-border bg-card text-card-fg shadow-sm" data-testid={`swarm-queue-${q.id}`}>
+      <button type="button" className="w-full rounded-md text-left px-2.5 py-2 cursor-pointer hover:bg-bg-hover" onClick={onToggle} aria-expanded={open} data-testid={`swarm-queue-toggle-${q.id}`}>
+        <div className="flex items-start gap-2">
+          <svg aria-hidden="true" viewBox="0 0 10 10" className={`mt-1 h-2.5 w-2.5 shrink-0 fill-current text-muted ${open ? 'rotate-90' : ''}`}><path d="M3 1l5 4-5 4z" /></svg>
+          <span className="font-semibold break-words [overflow-wrap:anywhere] min-w-0" data-testid={`swarm-queue-title-${q.id}`}>{q.title}</span>
+          <span className="ml-auto text-[11px] text-muted shrink-0" data-testid={`swarm-queue-count-${q.id}`}>{q.posts.length} {i18nT('components.swarmMode.messages')}</span>
+        </div>
+        <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-muted">
+          {people.length > 0 && <span className="break-words min-w-0" data-testid={`swarm-queue-people-${q.id}`}>{people.join(', ')}</span>}
+          {lastAt > 0 && <span className="shrink-0">{i18nT('components.swarmMode.last_activity')}: {timeAgo(lastAt)}</span>}
+        </div>
+        {!open && last && (
+          <div className="mt-0.5 text-[11px] truncate" data-testid={`swarm-queue-preview-${q.id}`}>
+            <span className="font-semibold">{who(last.who)}</span>: <span className="text-muted">{last.text}</span>
+          </div>
+        )}
       </button>
       {open && (
-        <div className="pb-2" data-testid={`swarm-queue-posts-${q.id}`}>
-          <ol className="pl-2 border-l border-border space-y-0.5">
-            {q.posts.map(p => <li key={p.seq}><span className={`font-mono ${p.who === 'person' ? 'text-accent' : ''}`}>{who(p.who)}</span>{p.tag ? <span className="text-muted"> {p.tag}</span> : null}: {p.text}</li>)}
+        <div className="border-t border-border px-2.5 pt-2 pb-2" data-testid={`swarm-queue-posts-${q.id}`}>
+          <ol className="space-y-1.5">
+            {groupByAuthor(q.posts as Post[]).map(g => <MessageGroup key={g.posts[0].seq} id={g.id} posts={g.posts} roles={roles} />)}
           </ol>
           {canPost && (
-            <form className="mt-1 flex gap-1" onSubmit={e => { e.preventDefault(); if (!text.trim()) return; void onPost(text.trim()).then(() => { setText(''); setSent(true) }) }}>
-              <input className="flex-1 rounded border border-border bg-bg px-1.5 py-0.5 text-[12px]" value={text} onChange={e => { setText(e.target.value); setSent(false) }}
+            <form className="mt-2 flex gap-1" onSubmit={e => { e.preventDefault(); if (!text.trim()) return; void onPost(text.trim()).then(() => { setText(''); setSent(true) }) }}>
+              <input className="min-w-0 flex-1 rounded border border-border bg-bg px-1.5 py-0.5 text-[12px]" value={text} onChange={e => { setText(e.target.value); setSent(false) }}
                 placeholder={q.note ? i18nT('components.swarmMode.note_placeholder') : i18nT('components.swarmMode.reply_placeholder')} data-testid={`swarm-queue-input-${q.id}`} />
               <button type="submit" disabled={posting} className="rounded border border-border px-2 text-[12px] cursor-pointer hover:bg-bg-hover disabled:opacity-50" data-testid={`swarm-queue-send-${q.id}`}>{i18nT('components.swarmMode.send')}</button>
             </form>
@@ -478,8 +535,8 @@ function ActivityTab({ b, act, viewingOld }: { b: SwarmBoard; act: ReturnType<ty
   const canPost = ['running', 'verifying'].includes(b.state) && !viewingOld
   const queues: Queue[] = (b.threads ?? []).map(t => ({ id: `t-${t.thread}`, title: t.title, posts: t.posts }))
   const notes = [
-    ...(b.asks ?? []).map(a => ({ seq: a.seq, who: a.who, text: a.text, tag: i18nT('components.swarmMode.asks') })),
-    ...(b.notes ?? []).map(x => ({ seq: x.seq, who: x.who, text: x.text, tag: i18nT('components.swarmMode.note') })),
+    ...(b.asks ?? []).map(a => ({ ...a, tag: i18nT('components.swarmMode.tag_ask') })),
+    ...(b.notes ?? []).map(x => ({ ...x, tag: i18nT('components.swarmMode.tag_note') })),
   ].sort((x, y) => x.seq - y.seq)
   queues.push({ id: 'notes', title: i18nT('components.swarmMode.queue_notes'), posts: notes, note: true })
   const post = async (q: Queue, text: string) => {
@@ -490,9 +547,9 @@ function ActivityTab({ b, act, viewingOld }: { b: SwarmBoard; act: ReturnType<ty
   return (
     <div className="px-3 py-2 text-[12px]" data-testid="swarm-threads">
       {act.isError && <ErrorNotice variant="inline" message={errMessage(act.error)} />}
-      <ul data-testid="swarm-asks">
+      <ul className="space-y-2" data-testid="swarm-asks">
         {queues.map(q => <QueueView key={q.id} q={q} open={openId === q.id} onToggle={() => setOpenId(openId === q.id ? null : q.id)}
-          canPost={canPost} posting={act.isPending} onPost={text => post(q, text)} />)}
+          canPost={canPost} posting={act.isPending} onPost={text => post(q, text)} roles={b} />)}
       </ul>
       {canPost && (
         <form className="mt-2 flex gap-1" onSubmit={e => {
@@ -502,7 +559,7 @@ function ActivityTab({ b, act, viewingOld }: { b: SwarmBoard; act: ReturnType<ty
           const id = threadId(text.split(/\s+/).slice(0, 5).join(' '), taken)
           void act.mutateAsync({ action: 'post', body: { thread: id, title: text.slice(0, 80), text } }).then(() => { setDraft(''); setOpenId(`t-${id}`) })
         }}>
-          <input className="flex-1 rounded border border-border bg-bg px-1.5 py-0.5 text-[12px]" value={draft} onChange={e => setDraft(e.target.value)}
+          <input className="min-w-0 flex-1 rounded border border-border bg-bg px-1.5 py-0.5 text-[12px]" value={draft} onChange={e => setDraft(e.target.value)}
             placeholder={i18nT('components.swarmMode.new_thread_placeholder')} data-testid="swarm-new-thread-input" />
           <button type="submit" disabled={act.isPending} className="rounded border border-border px-2 text-[12px] cursor-pointer hover:bg-bg-hover disabled:opacity-50" data-testid="swarm-new-thread-send">{i18nT('components.swarmMode.send')}</button>
         </form>
