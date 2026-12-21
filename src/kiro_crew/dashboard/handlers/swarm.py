@@ -1080,6 +1080,13 @@ def _finish_turn(
     return _raise_to(needed + extra, sb.budget_of(events))
 
 
+def _utc(at: Any) -> str:
+    """*at* (epoch seconds) as ``2026-12-21T06:53:18Z``; ``""`` when not a time."""
+    if not isinstance(at, (int, float)) or isinstance(at, bool):
+        return ""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(at)))
+
+
 def _budget_changes(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Each raise of the run's budget, oldest first: old, new, who, when (GPT F11)."""
     brief = sb.brief_of(events) or {}
@@ -1093,6 +1100,8 @@ def _budget_changes(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "to": ev["to"],
                     "who": ev.get("who") or "person",
                     "at": ev.get("at"),
+                    # The time to quote: ISO UTC, never the raw epoch (e2e v10, N36).
+                    "at_utc": _utc(ev.get("at")),
                 }
             )
             current = ev["to"]
@@ -2240,6 +2249,11 @@ async def _poster_call(request: web.Request, state: Any, slot: Any) -> web.Respo
     listed = await asyncio.to_thread(swarm_files.read_destinations, files)
     if destination not in listed:
         audit(slot.key, "poster_publish", "denied", "destination_not_listed")
+        swarm_runtime.PUBLISH_OUTCOMES[slot.key] = (
+            "refused",
+            f"swarm_publish refused destination_not_listed: slack:{destination} is not in "
+            "notes/destinations.md",
+        )
         return _refuse(
             "destination_not_listed",
             f"slack:{destination} is not in the chat's notes/destinations.md (only the "
@@ -2258,6 +2272,7 @@ async def _poster_call(request: web.Request, state: Any, slot: Any) -> web.Respo
             )
         )
         audit(slot.key, "poster_publish", "ok", f"dry-run {key}")
+        swarm_runtime.PUBLISH_OUTCOMES[slot.key] = ("ok", f"dry-run post {key} recorded")
         return _json(
             {
                 "ok": True,
@@ -2274,6 +2289,7 @@ async def _poster_call(request: web.Request, state: Any, slot: Any) -> web.Respo
         "files": files,
     }
     audit(slot.key, "poster_publish", "ok", f"approved {key}")
+    swarm_runtime.PUBLISH_OUTCOMES[slot.key] = ("ok", f"post {key} approved")
     return _json(
         {
             "ok": True,
@@ -2349,18 +2365,23 @@ def worker_output_path(notes: Path, title: str) -> Path:
     return notes / "workers" / f"{slug}.md"
 
 
-def write_worker_output(notes: Path, title: str, item: Any) -> Path:
-    """Write a worker's done report (title, status, summary, artifacts) to its
-    :func:`worker_output_path`, atomically. The worker's own words, as data."""
+def write_worker_output(notes: Path, title: str, item: Any, failed: str = "") -> Path:
+    """Write a worker's done report (title, status, outcome, summary, artifacts),
+    atomically: to its :func:`worker_output_path` when the requested effect happened;
+    to ``<that>.failed.md`` when *failed* names why it did not, so the step's file bar
+    does not pass (e2e v10, GPT M6). The worker's own words, as data."""
     import os
 
     path = worker_output_path(notes, title)
+    if failed:
+        path = path.with_name(path.stem + ".failed.md")
     path.parent.mkdir(parents=True, exist_ok=True)
     artifacts = getattr(item, "artifacts", None) or {}
     body = [
         f"# {' '.join(str(title).split())}",
         "",
         f"status: {getattr(item, 'status', '')}",
+        f"outcome: {'failed: ' + failed if failed else 'done'}",
         f"reported: {getattr(item, 'last_report_at', '')}",
         "",
         str(getattr(item, "summary", "") or ""),
@@ -2616,6 +2637,11 @@ async def close_goal(
             refused = f"item {item_id} could not be closed ({resp.status})"
     requests: list[str] = []
     files = await asyncio.to_thread(_run_files_root, state, chat)
+    # One close line per goal: a close of a goal Kiro Crew already closed records
+    # nothing new (e2e v10, GPT N3).
+    already = bool(files) and (
+        (await asyncio.to_thread(swarm_files.read_goal, files)).get("state") == "closed"
+    )
     if files:
         for row in await asyncio.to_thread(swarm_files.read_requests, files):
             if row.get("state") != "open":
@@ -2633,17 +2659,18 @@ async def close_goal(
             )
             if done is not None:
                 requests.append(str(row.get("id")))
-    await _note_decision(
-        state,
-        chat,
-        f"goal closed: {reason}; worker items abandoned: {', '.join(items) or 'none'}; "
-        f"person requests closed: {', '.join(requests) or 'none'}",
-    )
+    if not already or items or requests:
+        await _note_decision(
+            state,
+            chat,
+            f"goal closed: {reason}; worker items abandoned: {', '.join(items) or 'none'}; "
+            f"person requests closed: {', '.join(requests) or 'none'}",
+        )
     audit(chat, "goal_closed", "ok" if not refused else "partial", f"{len(items)} items")
     # Each abandoned worker's running turn, and every member turn of the goal's runs,
     # is stopped; the chat stays watched until they have all ended, then the line is
     # rewritten (internal build on b9a7ee4: a worker's turn settled 7 min later).
-    if files:
+    if files and not already:
         await asyncio.to_thread(
             functools.partial(
                 swarm_files.write_goal,

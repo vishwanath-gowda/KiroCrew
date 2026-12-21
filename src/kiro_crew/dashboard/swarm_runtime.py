@@ -1045,6 +1045,10 @@ class SwarmRuntime:
             await asyncio.to_thread(seed_model_turns, self.budgets[root].model)
             await self._settle(root, events, force=True)
             await self._write_manifest(root)
+        # A proposal that already passes ends the run before a hold or the time limit
+        # can (e2e v10, Opus N35).
+        if await self._accept_if_passing(root, events, now):
+            return
         deadline = sb.deadline_of(events)
         if deadline is not None and now >= deadline:
             await self.expire(root)
@@ -1060,6 +1064,8 @@ class SwarmRuntime:
             await self._completion(root, events, now)
             events = await self.events(root)
             await self._idle_wake(root, events, now)
+        elif await self._accept_if_passing(root, events, now):
+            return
         if sb.run_state(events) == sb.STATE_VERIFYING:
             await self._verification(root, events, now)
             events = await self.events(root)
@@ -1148,6 +1154,27 @@ class SwarmRuntime:
         )
 
     # ── completion (5.5, 5.13) ────────────────────────────────────────────
+
+    async def _accept_if_passing(self, root: str, events: list[dict[str, Any]], now: float) -> bool:
+        """End a free-mode run ``accepted`` when a proposal passes the completion rule
+        while the run is live but not running (a budget hold): the endorsement is often
+        the last turn, and the hold must not turn it into an expiry (e2e v10, Opus N35).
+        Owed turns are dropped with the run. Research mode keeps its check, which needs
+        a running run. ``True`` when the run ended."""
+        state = sb.run_state(events)
+        if state not in sb.LIVE_STATES or state in (sb.STATE_RUNNING, sb.STATE_VERIFYING):
+            return False
+        if (sb.brief_of(events) or {}).get("style") == sb.STYLE_RESEARCH:
+            return False
+        pid = sb.passing_proposal(events, now)
+        if not pid:
+            return False
+        return await self.finish(
+            root,
+            sb.STATE_ACCEPTED,
+            f"proposal {pid} passed the completion rule (while the run was {state})",
+            proposal=pid,
+        )
 
     async def _completion(self, root: str, events: list[dict[str, Any]], now: float) -> None:
         pid = sb.passing_proposal(events, now)
@@ -2210,6 +2237,15 @@ class SwarmRuntime:
                 f"member {written.get('who')} asks the person a question (#{written.get('seq')})",
             )
         await self._flush_wakes(root)
+        if written.get("kind") in ("endorse", "cite_read"):
+            # The write that passes a proposal ends the run at once, whatever a budget
+            # hold the same turn brought (e2e v10, Opus N35).
+            now = self.clock()
+            if sb.run_state(events) == sb.STATE_RUNNING:
+                if sb.passing_proposal(events, now):
+                    await self._completion(root, events, now)
+            else:
+                await self._accept_if_passing(root, events, now)
 
     async def _wake_all(self, root: str, reason: str, *, exempt: bool) -> None:
         events = await self.events(root)
@@ -2361,6 +2397,7 @@ class SwarmRuntime:
             summary=str(getattr(item, "summary", "") or ""),
             worker_session_key=str(getattr(item, "worker_session_key", "") or worker),
             artifacts=dict(getattr(item, "artifacts", None) or {}),
+            failed_outcome="",
         )
         task = asyncio.get_running_loop().create_task(self._report_seen(chat, seen))
         self._report_tasks.add(task)
@@ -2373,19 +2410,42 @@ class SwarmRuntime:
             self._ledger_seen[mark] = (it.state, "", "")
         if it.status == "done":
             # The worker's done report as a file in the notes folder, so its item can
-            # carry a machine-checkable bar (internal e2e v9, GPT M5).
+            # carry a machine-checkable bar (internal e2e v9, GPT M5); a report whose
+            # requested effect did not happen is kept apart (e2e v10, GPT M6).
+            it.failed_outcome = self.worker_failure(it)
             try:
                 from kiro_crew.dashboard.handlers import swarm as swarm_routes
 
                 notes = await asyncio.to_thread(swarm_routes._plan_notes, self.state, chat)
                 if notes is not None:
-                    await asyncio.to_thread(swarm_routes.write_worker_output, notes, it.title, it)
+                    await asyncio.to_thread(
+                        swarm_routes.write_worker_output, notes, it.title, it, it.failed_outcome
+                    )
             except Exception:
                 logger.warning("swarm: report of %s not written", it.item_id, exc_info=True)
         try:
             await self._ledger_item_seen(chat, it)
         except Exception:
             logger.warning("swarm: report on %s not handled", it.item_id, exc_info=True)
+
+    def worker_failure(self, it: Any) -> str:
+        """Why a worker's done report did not do what its item asked, ``""`` when it did:
+        its own ``artifacts.outcome`` says refused or failed, or (a poster) its last
+        ``swarm_publish`` was refused or never made (e2e v10, GPT M6)."""
+        artifacts = getattr(it, "artifacts", None) or {}
+        outcome = str(artifacts.get("outcome") or "").strip().lower()
+        if outcome in FAILED_OUTCOMES:
+            return f"the worker reported outcome {outcome}"
+        worker = str(getattr(it, "worker_session_key", "") or "")
+        slot = self.state.get_slot(worker) if worker else None
+        if getattr(slot, "agent", "") != swarm_mode.SWARM_POSTER_AGENT:
+            return ""
+        last = PUBLISH_OUTCOMES.get(worker) or PUBLISH_OUTCOMES.get(
+            str(getattr(slot, "key", "") or "")
+        )
+        if last is None:
+            return "the poster reported done without a recorded swarm_publish"
+        return last[1] if last[0] != "ok" else ""
 
     def note_orchestrator_steer(self, worker: str) -> None:
         """The orchestrator's own message to its worker *worker* went out (the own-worker
@@ -2468,6 +2528,15 @@ class SwarmRuntime:
                     if not settled:
                         sp.settle(step, note=f"worker item {item_id} accepted")
                         why = f"{name} settled {step['state']}: worker item {item_id} accepted"
+                elif moved and state == "rejected" and step.get("outcome_failed"):
+                    # Its requested effect did not happen: the step stays blocked, so the
+                    # goal does not close on it (e2e v10, GPT M6).
+                    if not settled:
+                        sp.hold(step, f"its item was rejected: {step['outcome_failed']}")
+                        why = (
+                            f"{name} stays blocked: {step['outcome_failed']}; tell the "
+                            "person, or skip the step with swarm_status step="
+                        )
                 elif moved and state == "rejected":
                     if not settled:
                         step["state"] = sp.FAILED
@@ -2478,6 +2547,22 @@ class SwarmRuntime:
                     if not settled:
                         step["state"] = sp.SKIPPED
                         why = f"{name} is skipped: worker item {item_id} was abandoned"
+                elif (
+                    report
+                    and status == "done"
+                    and bool(str(getattr(it, "failed_outcome", None) or ""))
+                ):
+                    failed = str(it.failed_outcome)
+                    step["outcome_failed"] = failed
+                    if not settled:
+                        sp.hold(step, f"its worker reported done, but {failed}")
+                        why = (
+                            f"{name} is blocked: its worker reported done, but {failed}. "
+                            "The step is not done and its file bar does not pass (the "
+                            "report is kept as a .failed.md file). Only the person edits "
+                            "notes/destinations.md: tell them what it needs, or close the "
+                            "step as skipped with swarm_status step="
+                        )
                 elif report and status == "done":
                     if not settled:
                         step["state"] = sp.RUNNING
@@ -2976,6 +3061,17 @@ class SwarmRuntime:
         needed = self.release_figure(root, events)
         raise_to = swarm_routes._shown_needed(needed, budget, ledger.reserve())
         head = f"settled {ledger.settled:g} of {budget:g} credits"
+        passing = [
+            pid
+            for pid, r in sb.evaluate_proposals(events, self.clock()).items()
+            if r["status"] == "accepted" and not r["verdict"]
+        ]
+        if passing:
+            # Never let a hold read as "nothing accepted" (e2e v10, Opus N36).
+            head = (
+                f"proposal {', '.join(passing)} meets the completion rule, so the run "
+                "ends accepted at once; " + head
+            )
         if raise_to is None:
             return head + "; no raise is needed, the hold lifts by itself"
         finish = swarm_routes._finish_turn(self, root, events, ledger)
@@ -3903,6 +3999,13 @@ _SHELL_TOOLS: Final[frozenset[str]] = frozenset(
 #: Posts ``swarm_publish`` approved and not yet sent: ``{poster session: intent}``.
 #: One at a time per poster; the gate consumes it on the matching Slack call.
 POST_INTENTS: dict[str, dict[str, str]] = {}
+#: Each poster session's last ``swarm_publish`` outcome: ``("ok"|"refused", what)``. A
+#: done report after a refusal did not post (e2e v10, GPT M6).
+PUBLISH_OUTCOMES: dict[str, tuple[str, str]] = {}
+#: ``artifacts.outcome`` values a worker uses to say the requested effect did not happen.
+FAILED_OUTCOMES: Final[frozenset[str]] = frozenset(
+    {"refused", "failed", "not_done", "blocked", "skipped"}
+)
 #: The Swarm mode agents whose sessions may not write the person's destinations.md
 #: and may not post except through a poster's approved intent.
 _SWARM_SESSION_AGENTS: Final[frozenset[str]] = frozenset(

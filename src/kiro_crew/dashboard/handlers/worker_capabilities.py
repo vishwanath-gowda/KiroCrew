@@ -281,9 +281,31 @@ def scoped_tools_answer(agent: str, spec: dict[str, Any], query: str) -> dict[st
     needle = query.strip().lower()
     if needle:
         matches = [r for r in refs if needle in r.lower()]
+        # The words an orchestrator asks with name the worker's own job: "post" finds
+        # the poster's swarm_publish, "mail" the reader's tools (e2e v10, Grok minor).
+        words = _SCOPED_SYNONYMS.get(agent, {})
+        for word, needles in words.items():
+            if word in needle.split() or needle == word:
+                matches += [r for r in refs if any(n in r.lower() for n in needles)]
+        matches = sorted(set(matches))
         out["worker_has"] = bool(matches)
         out["matches"] = matches
     return out
+
+
+#: Per scoped worker: query word -> tool-ref substrings it means.
+_SCOPED_SYNONYMS: dict[str, dict[str, tuple[str, ...]]] = {
+    "kirocrew-swarm-poster": {
+        w: ("swarm_publish", "post_message")
+        for w in ("post", "posting", "publish", "slack", "send", "message")
+    },
+    "kirocrew-swarm-mail-reader": {
+        **{w: ("email_",) for w in ("mail", "email", "outlook")},
+        "search": ("email_search", "email_subject_search"),
+        "subject": ("email_subject_search",),
+        "inbox": ("email_inbox",),
+    },
+}
 
 
 @_counted("other")

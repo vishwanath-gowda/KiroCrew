@@ -578,7 +578,9 @@ SWARM_WORKER_REPORT_RULE: Final[str] = (
     "acceptance is a file under the chat's notes/workers/ folder, Kiro Crew writes that "
     "file itself from your done report (summary and artifacts): do not write it, do not "
     "wait for it, and do not read a seed's 'write no file' as a conflict; put the result "
-    "in your done report."
+    "in your done report. When the effect your item asked for did not happen (a refusal, "
+    "a failure), report blocked with the reason, or done with artifacts outcome=refused; "
+    "Kiro Crew then keeps the step open."
 )
 
 

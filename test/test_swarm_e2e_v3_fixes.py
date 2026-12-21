@@ -249,5 +249,12 @@ def test_status_shows_both_raise_figures_and_the_raise_log(
     assert _run(rt.raise_budget(ROOT, spend["needed"]))["ok"]
     changes = routes._view(rt, ROOT, _events())["budget_changes"]
     assert changes == [
-        {"from": 10, "to": spend["needed"], "who": sb.PERSON, "at": changes[0]["at"]}
+        {
+            "from": 10,
+            "to": spend["needed"],
+            "who": sb.PERSON,
+            "at": changes[0]["at"],
+            "at_utc": changes[0]["at_utc"],
+        }
     ]
+    assert changes[0]["at_utc"].endswith("Z")
