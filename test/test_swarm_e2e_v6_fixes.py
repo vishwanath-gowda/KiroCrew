@@ -157,7 +157,7 @@ def test_the_orchestrators_disclose_context_skill_load_needs_no_card(
         )
 
     assert ta._swarm_orchestrator_cleanup(None, root, ev(id="skill::swarm-facilitator"))
-    assert ta._swarm_orchestrator_cleanup(None, root, ev(id="skill::goal-conductor"))
+    assert not ta._swarm_orchestrator_cleanup(None, root, ev(id="skill::goal-conductor"))
     assert not ta._swarm_orchestrator_cleanup(None, root, ev(id="skill::other"))
     assert not ta._swarm_orchestrator_cleanup(None, root, ev(id="file::swarm-facilitator"))
     assert not ta._swarm_orchestrator_cleanup(

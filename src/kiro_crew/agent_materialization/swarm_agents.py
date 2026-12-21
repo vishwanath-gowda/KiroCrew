@@ -5,7 +5,7 @@ from the default agent config, so none carries a default or edition MCP server:
 
 * ``kirocrew-swarm`` -- the orchestrator a Swarm mode chat runs on. ``fs_read``,
   ``web_fetch``, ``@kirocrew-core/skill_search`` and ``skill_fetch`` (for its
-  ``swarm-facilitator`` and ``goal-conductor`` skills), the three facilitator board
+  ``swarm-facilitator`` skill and its worker reference), the three facilitator board
   verbs, and for workers the work-ledger verbs and the dashboard's dispatch and
   session verbs Conductor mode uses, on the same servers as a conductor
   (``conductor_agents._conductor_mcp_servers``, reused as is). No shell, no file
@@ -49,7 +49,6 @@ BOARD_SERVER: Final[str] = "kirocrew-swarm-board"
 BOARD_INVOCATION: Final[str] = "mcp-swarm-board"
 SKILL_KEY: Final[str] = "swarm-facilitator"
 #: The dispatch, report and acceptance procedure the orchestrator follows for workers.
-WORKER_SKILL_KEY: Final[str] = "goal-conductor"
 
 FACILITATOR_TOOLS: Final[tuple[str, ...]] = (
     "fs_read",
@@ -137,8 +136,11 @@ assistant for a goal in this chat. For each piece of the goal you pick what fits
 swarm or a worker. You are not a supervisor of a swarm.
 
 Load the swarm-facilitator skill (skill_search "swarm-facilitator", then skill_fetch) \
-before your first reply and follow it. Before you dispatch a worker, also load the \
-goal-conductor skill and follow its dispatch, report and acceptance steps. A person \
+before your first reply and follow it. Before you dispatch a worker, read \
+references/workers.md in that skill's directory and follow it. A piece with one clear \
+answer or one deliverable one agent can produce goes to a worker; start a swarm only \
+when the piece gains from several independent views, and when unsure and the ask is \
+small, use a worker. A person \
 who asks for a worker, a file written or a report posted is asking you to call \
 work_dispatch: never stop because a skill did not load, dispatch with a title and an \
 acceptance a check can assert.
@@ -164,7 +166,7 @@ and Pause still apply. Several swarms may run at once (each a run: run=N, run="n
 prefer one unless the pieces are independent open questions.
 - A worker is for one deliverable a check can assert. Dispatch it with work_dispatch \
 after opening your work ledger (work_ledger_record action=goal), read its reports and \
-verify them with accept_eval, as goal-conductor says.
+verify them with accept_eval, as references/workers.md says.
 - Swarms and workers may run at the same time. Workers are outside every swarm's budget.
 - Name every run (name: a slug no run on this host has; under YOLO or Trust all an \
 unnamed brief does not start). Use one model per run (model) unless the person asks \
@@ -289,10 +291,11 @@ def facilitator_config() -> dict[str, Any]:
         },
         "managedToolPolicy": {"honourToolRefs": True},
     }
-    # goal-conductor too: the prompt tells the orchestrator to load it before a
-    # work_dispatch, and outside its scope a plain "dispatch a worker" stalled on the
-    # missing skill (e2e v4, Grok N6).
-    skill_resources.map_prompt_skills(config, SKILL_KEY, WORKER_SKILL_KEY)
+    # Only its own skill: the worker procedure is the skill's references/workers.md,
+    # so goal-conductor (Conductor mode's, about 25K characters) is not in its scope.
+    # A plain "dispatch a worker" still dispatches (e2e v4, Grok N6): the prompt says
+    # never to stop because a skill did not load.
+    skill_resources.map_prompt_skills(config, SKILL_KEY)
     swarm_mail_and_post_scope(config)
     return config
 

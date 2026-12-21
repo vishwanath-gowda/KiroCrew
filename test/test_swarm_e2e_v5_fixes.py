@@ -216,11 +216,15 @@ def test_the_orchestrators_own_skill_loads_need_no_card(monkeypatch: pytest.Monk
         ev("kirocrew-core", "skill_fetch", key="swarm-facilitator"),
         ev("kirocrew-core", "skill_search", query="swarm-facilitator"),
         ev("", "skill", name="swarm-facilitator"),
-        ev("", "use_skill", name="goal-conductor"),
+        ev("", "use_skill", name="swarm-facilitator"),
     ):
         assert ta._swarm_orchestrator_cleanup(None, root, call)
         assert not ta._swarm_orchestrator_cleanup(None, member, call)  # members still ask
     assert not ta._swarm_orchestrator_cleanup(None, root, ev("", "skill", name="other-skill"))
+    # goal-conductor is Conductor mode's: its load takes the normal approval rule.
+    assert not ta._swarm_orchestrator_cleanup(
+        None, root, ev("", "use_skill", name="goal-conductor")
+    )
 
 
 # ── 5: idle members wake the orchestrator before expiry ──────────────────

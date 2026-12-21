@@ -529,15 +529,15 @@ _SWARM_ORCHESTRATOR_CLEANUP: Final[frozenset[tuple[str, str]]] = frozenset(
     }
 )
 #: A backend's own skill-load tool (titled "Load skill: <name>"), answered only for
-#: the orchestrator's two mapped skills.
+#: the orchestrator's mapped skill.
 _NATIVE_SKILL_TOOLS: Final[frozenset[str]] = frozenset(
     # disclose_context is the 6790 backend's ("Load skill: swarm-facilitator", e2e v6
     # Opus N21); its ``id`` reads ``skill::<name>``.
     {"skill", "use_skill", "load_skill", "disclose_context"}
 )
-_SWARM_ORCHESTRATOR_SKILLS: Final[frozenset[str]] = frozenset(
-    {"swarm-facilitator", "goal-conductor"}
-)
+#: Only its own skill; any other load (goal-conductor included) takes the normal
+#: approval rule.
+_SWARM_ORCHESTRATOR_SKILLS: Final[frozenset[str]] = frozenset({"swarm-facilitator"})
 
 
 def _swarm_own_worker_send(state: Any, slot: Any, event: Any, verb: str = "session_send") -> bool:

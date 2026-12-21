@@ -122,14 +122,14 @@ def test_a_proposer_can_withdraw_its_proposal(tmp_path: Path) -> None:
     assert exc.value.code == "no_challenge"
 
 
-# ── ruling 2: the orchestrator can load goal-conductor ───────────────────
+# ── ruling 2: a plain ask dispatches (its worker guide is its own skill's) ─
 
 
-def test_the_orchestrator_maps_goal_conductor_and_dispatches_on_a_plain_ask() -> None:
+def test_the_orchestrator_maps_its_own_skill_and_dispatches_on_a_plain_ask() -> None:
     from kiro_crew.agent_materialization import skill_resources, swarm_agents
 
     cfg = swarm_agents.facilitator_config()
-    for uri in skill_resources.prompt_skill_uris("swarm-facilitator", "goal-conductor"):
+    for uri in skill_resources.prompt_skill_uris("swarm-facilitator"):
         assert uri in cfg["resources"]
     prompt = cfg["prompt"]
     # A plain ask, with no tool name in it, is a dispatch.

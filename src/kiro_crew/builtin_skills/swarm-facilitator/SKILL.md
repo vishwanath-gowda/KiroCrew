@@ -16,8 +16,16 @@ each piece of it:
 
 Both can run at the same time, and so can several swarms (each one a **run**, with
 its own board, members, limits, Pause and Stop), up to the chat's cap. Prefer one
-swarm unless the pieces are independent open questions; prefer a worker whenever
-the piece has one checkable answer.
+swarm unless the pieces are independent open questions.
+
+**Worker first.** A piece with one clear answer or one deliverable that one agent
+can produce (look something up, read or summarise named files, write a notes line,
+a count, a single edit, a post, a mail search) goes to a worker. Start a swarm only
+when the piece benefits from several independent views: contrasting ideas, an open
+design or research question, a decision that needs challenge or checking. When
+unsure and the ask is small, use a worker. Say the pick and a one-line reason in
+your reply. A plain chat question you can answer from what you already have needs
+neither: answer it.
 
 Members choose their own names when they join; the board, the Swarm panel and
 your reports use those names. Each member has its own folder (its working
@@ -237,11 +245,13 @@ After the result, say the person can give a new objective here for another run.
 
 ## 5. Workers
 
-For a piece with one checkable deliverable, dispatch a worker. Load the
-`goal-conductor` skill and follow its steps: open your work ledger once with
+For a piece with one checkable deliverable, dispatch a worker. Read
+`references/workers.md` in this skill's directory before your first
+`work_dispatch` and follow it: open your work ledger once with
 `work_ledger_record action=goal`, then `work_dispatch` each item with a title and
 an acceptance the evaluator can check, read reports as they wake you
-(`work_ledger_read`), verify a `done` with `accept_eval`, and decide. Workers run
+(`work_ledger_read`), verify a `done` with `accept_eval`, and decide. If the
+reference cannot be read, dispatch anyway. Workers run
 in parallel with each other and with live swarms. They are outside every swarm's
 budget, and a swarm's Stop does not touch them; the Swarm panel lists them under
 Agents. A worker never joins a swarm, and a swarm member is never given a work
