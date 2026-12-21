@@ -80,6 +80,8 @@ def test_facilitator_spec_is_the_exact_allowlist() -> None:
         "@kirocrew-core/skill_search",
         "@kirocrew-core/skill_fetch",
         "@kirocrew-core/autonudge_stop",
+        # The quiet end of a wake that asks for no message (e2e v11, Opus N38).
+        "@kirocrew-core/nothing_to_do",
         "@kirocrew-swarm-board/swarm_start",
         "@kirocrew-swarm-board/swarm_status",
         "@kirocrew-swarm-board/swarm_stop",
@@ -274,7 +276,12 @@ def test_managed_servers_serve_exactly_the_allowlists() -> None:
         return {k: sorted(v) for k, v in (ans.get("include") or {}).items()}
 
     fac = include(swarm_agents.facilitator_config())
-    assert fac["kirocrew-core"] == ["autonudge_stop", "skill_fetch", "skill_search"]
+    assert fac["kirocrew-core"] == [
+        "autonudge_stop",
+        "nothing_to_do",
+        "skill_fetch",
+        "skill_search",
+    ]
     assert fac["kirocrew-swarm-board"] == [
         "swarm_request",
         "swarm_start",

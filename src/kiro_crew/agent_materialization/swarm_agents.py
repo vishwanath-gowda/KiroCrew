@@ -58,6 +58,9 @@ FACILITATOR_TOOLS: Final[tuple[str, ...]] = (
     "@kirocrew-core/skill_fetch",
     # Stops this chat's own patrol loop (the session-bound directive; never another's).
     "@kirocrew-core/autonudge_stop",
+    # The quiet end of a wake that asks for no message (e2e v11, Opus N38): applied,
+    # it ends the turn with no reply and no empty-response recovery.
+    "@kirocrew-core/nothing_to_do",
     f"@{BOARD_SERVER}/swarm_start",
     f"@{BOARD_SERVER}/swarm_status",
     f"@{BOARD_SERVER}/swarm_stop",

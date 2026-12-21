@@ -1702,7 +1702,7 @@ class SwarmRuntime:
 
     async def _set_member_cwd(self, key: str, path: str) -> bool:
         """Start member *key*'s chat in its own folder (its project directory); ``True`` when set."""
-        from kiro_crew.dashboard.session_directive_apply_slot import _set_project
+        from kiro_crew.dashboard.session_directive_apply import _set_project
 
         slot = self.state.get_slot(key)
         if slot is None:
@@ -3152,7 +3152,8 @@ class SwarmRuntime:
             + self._hold_figures(root, events, ledger)
             + f"; with no raise it ends as expired in {int(HOLD_END_SECS // 60)} min. "
             'If the goal limits how often the person is told ("tell me once"), that '
-            "limit wins and you say nothing now; otherwise tell the person once more.",
+            "limit wins: call nothing_to_do and write no text, so the person gets no "
+            "message; otherwise tell the person once more.",
         )
 
     async def _apply_pre_approved(

@@ -63,6 +63,13 @@ MAX_CITATION_PATH_CHARS: Final[int] = 400
 #: line range, read by a member other than its author before it can pass).
 EVIDENCE_NONE: Final[str] = "none"
 EVIDENCE_LINES: Final[str] = "lines"
+#: Words an endorser uses to say a number in the proposal has no cited lines; under
+#: ``evidence: lines`` such an endorsement does not count (e2e v11, GPT N4).
+_UNCITED_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b(uncited|not cited|no citation|not in the cited|outside the cited|"
+    r"not covered by the cit|not in (?:any|the) cited range|not in the cite_read)",
+    re.IGNORECASE,
+)
 _LINES_RE: Final[re.Pattern[str]] = re.compile(r"^\s*(\d{1,7})\s*(?:-\s*(\d{1,7}))?\s*$")
 #: The smallest event cap a run has; it grows with members and time (``event_cap``).
 MAX_EVENTS: Final[int] = 5000
@@ -1132,6 +1139,7 @@ def evaluate_proposals(events: list[dict[str, Any]], now: float) -> dict[str, di
     """
     brief = brief_of(events) or {}
     quiet = int(brief.get("quiet_secs", DEFAULT_QUIET_SECS))
+    lines_flag = brief.get("evidence") == EVIDENCE_LINES
     newest = finding_versions(events)
     slots = slots_of(events)
     # Only a failed member leaves the denominator; a member Kiro Crew closed at the
@@ -1170,6 +1178,14 @@ def evaluate_proposals(events: list[dict[str, Any]], now: float) -> dict[str, di
         elif kind == "endorse" and pid in out:
             who = ev.get("who")
             row = out[pid]
+            if lines_flag and _UNCITED_RE.search(str(ev.get("text") or "")):
+                # It names an uncited number: a challenge in all but name, not a vote.
+                row.setdefault("uncited_endorsements", []).append(
+                    {"by": who, "text": str(ev.get("text") or "")[:300]}
+                )
+                if who in row["endorsed_by"]:
+                    row["endorsed_by"].remove(who)
+                continue
             if who != row["by"]:
                 if who not in row["endorsed_by"]:
                     row["endorsed_by"].append(who)
@@ -2683,7 +2699,10 @@ def member_prompt(
                 'citations: [{path, lines: "12-40"}] for every source it rests on, and passes '
                 "only once a member other than its author has opened those lines and posted "
                 "kind=cite_read (proposal, path, lines). Read the cited lines yourself before "
-                "you endorse."
+                "you endorse. If a material number in the proposal is not in its cited lines, "
+                "challenge it (naming the number) instead of endorsing: an endorsement that "
+                "calls a number uncited does not count. As the author, answer such a "
+                "challenge by adding the citation."
             ]
             if brief.get("evidence") == EVIDENCE_LINES
             else []

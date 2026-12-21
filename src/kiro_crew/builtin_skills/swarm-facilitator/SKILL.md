@@ -192,12 +192,17 @@ arrive, whether the goal needs another swarm or a worker, and start it yourself.
   the release figure, once more two minutes later, and ends the run as expired ten
   minutes after that, with each proposal's state in the end wake. When the goal limits
   how often the person is told ("tell me once"), that limit wins over any wake's
-  "tell the person".
+  "tell the person". To say nothing on a wake, call `nothing_to_do` and write no text: a
+  turn that ends with no text and no `nothing_to_do` is continued as an unanswered
+  turn, and the person gets a message after all.
 - **Evidence lines.** When the goal asks for exact source lines, set the brief's
   `evidence: lines`. Every proposal then cites `{path, lines}` for each source and
   passes only once a member other than its author (or you, with
   `swarm_status cite_read={proposal, path, lines}` after opening them) has read those
-  lines.
+  lines. A reviewer who finds a material number outside the cited lines
+  challenges rather than endorses (an endorsement that calls a number uncited does not
+  count), and the author adds the citation; put "every material number is cited" in
+  done_when when the goal asks for exact lines.
 - **Approval cards.** `swarm_status` lists `approval_waits` (member, since, tool). A
   card open over two minutes wakes you: tell the person which member waits and on
   what. When a run ends with a card still open, the end wake says so: name the
