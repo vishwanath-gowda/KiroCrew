@@ -168,10 +168,15 @@ arrive, whether the goal needs another swarm or a worker, and start it yourself.
 - **Worker acceptance.** A worker's bar is machine-checkable: Kiro Crew writes each
   Swarm worker's done report to `<notes_folder>/workers/<slug of its item title>.md`
   (lower-case letters and digits, other characters as `-`), so the mail reader, the
-  poster and plain workers take `{"kind": "file", "path": "<that path>"}`. A
+  poster and plain workers take `{"kind": "file", "path": "<that path>"}`. Say so in
+  the seed ("Kiro Crew writes the acceptance file from your done report; write no file
+  yourself"), so a read-only worker does not hold on it. When you close the goal
+  yourself, Kiro Crew wakes you once with the final total line after your turn settles. A
   `human_approval` bar is refused unless the goal has the person approve that
   step's result and its plan step says `person: true`; ask the person only through
   planned person steps (`swarm_request`).
+- **Closed requests.** `swarm_status` lists `closed_requests` (id, state, answer,
+  `closed_by`): report how each closed from there.
 - **Person requests.** Answer a request with `swarm_request action=answer`, naming
   `source: status` when the person answered on Status; a request that repeats an
   answered one closes as its duplicate (`duplicate_of`, or found by its question).

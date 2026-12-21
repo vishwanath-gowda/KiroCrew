@@ -682,6 +682,9 @@ class SwarmRuntime:
         self._report_tasks: set[asyncio.Task[None]] = set()
         #: A closed goal's worker sessions, closed once their turns have ended.
         self._goal_close_sessions: dict[str, set[str]] = {}
+        #: Chats whose orchestrator closed its goal itself, owed one wake with the
+        #: final total once it is written (internal ac4bbd4, F2).
+        self._own_close: set[str] = set()
         self._steered: dict[str, float] = {}
         #: Fallbacks Kiro Crew sent: worker -> (when, chat, step id).
         self._fallback_sent: dict[str, tuple[float, str, str]] = {}
@@ -954,7 +957,28 @@ class SwarmRuntime:
             self._goal_watch[chat] = -1.0
             from kiro_crew.dashboard.handlers import swarm as swarm_routes
 
-            await swarm_routes.note_final_goal_total(self.state, self, chat)
+            line = await swarm_routes.note_final_goal_total(self.state, self, chat)
+            if chat in self._own_close:
+                # The orchestrator closed the goal itself: one wake with the figure,
+                # never another (the turn it causes is not an own close).
+                self._own_close.discard(chat)
+                if not line:
+                    line = await asyncio.to_thread(
+                        swarm_routes.current_goal_total_line, self.state, chat
+                    )
+                if line:
+                    await self.wake_orchestrator(
+                        chat,
+                        "Kiro Crew wrote the closed goal's final total to decisions.md: "
+                        + line
+                        + ". Quote it to the person; do not write a total of your own",
+                        urgent=True,
+                    )
+
+    def note_own_goal_close(self, chat: str) -> None:
+        """The orchestrator closed *chat*'s goal itself (``swarm_status close_goal``)."""
+        self._own_close.add(chat)
+        self._goal_watch.setdefault(chat, 0.0)
 
     def close_goal_workers(self, chat: str, keys: list[str]) -> None:
         """Close each of a closed goal's worker sessions (the mail reader and its relay

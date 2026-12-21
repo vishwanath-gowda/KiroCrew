@@ -1264,6 +1264,9 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             closing = str(body.get("close_goal") or "").strip()
             if closing:
                 closed = await close_goal(state, rt, chat, closing[:480])
+                # Its own close: once its turn settles and the line is written, it is
+                # woken once with the figure (internal ac4bbd4, F2).
+                rt.note_own_goal_close(sb.chat_of(chat))
                 if closed.get("refused"):
                     return _refuse("goal_close_incomplete", str(closed["refused"]), 409)
             wanted = str(body.get("orchestrator_model") or "").strip()
@@ -1300,6 +1303,7 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
                                 "plan",
                                 "plan_steps",
                                 "requests",
+                                "closed_requests",
                                 "workers",
                                 "chat_spend",
                             )
@@ -1361,6 +1365,7 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             # is named as the cause (e2e v6, Opus N23).
             view["approval_waits"] = full.get("approval_waits") or []
             view["requests"] = full.get("requests") or []
+            view["closed_requests"] = full.get("closed_requests") or []
             view["plan_steps"] = full.get("plan_steps") or []
             view.update(await _folders(state, root, run=True))
             if decision:
@@ -1989,6 +1994,22 @@ async def note_final_goal_total(state: Any, rt: swarm_runtime.SwarmRuntime, chat
     return line
 
 
+def current_goal_total_line(state: Any, chat: str) -> str:
+    """The newest final-total line Kiro Crew wrote in the chat's decisions.md, ``""``.
+    Blocking."""
+    from kiro_crew import swarm_files
+
+    files = _run_files_root(state, chat)
+    if not files:
+        return ""
+    try:
+        text = (swarm_files.notes_dir(files) / "decisions.md").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    lines = [ln for ln in text.splitlines() if FINAL_GOAL_TOTAL_MARK in ln]
+    return lines[-1].lstrip("- ") if lines else ""
+
+
 def goal_opened_at(files: str) -> float | None:
     """When the chat's current (or just closed) goal opened; ``None`` for the chat's
     first goal, which runs from the chat's start. Blocking."""
@@ -2057,12 +2078,21 @@ def _notes_view(view: dict[str, Any], state: Any, key: str) -> None:
         files = ""
     if not files:
         view["requests"] = []
+        view["closed_requests"] = []
         view["destinations"] = []
         view["goal"] = {}
         view["plan"] = ""
         view["plan_steps"] = []
         return
-    view["requests"] = [r for r in swarm_files.read_requests(files) if r.get("state") == "open"]
+    every = swarm_files.read_requests(files)
+    view["requests"] = [r for r in every if r.get("state") == "open"]
+    # How each closed request closed, and by whom, for the orchestrator to report
+    # (internal ac4bbd4).
+    view["closed_requests"] = [
+        {k: r.get(k) for k in ("id", "what", "state", "answer", "closed_by", "closed_at")}
+        for r in every
+        if r.get("state") != "open"
+    ]
     view["goal"] = swarm_files.read_goal(files)
     view["plan"] = swarm_files.read_plan(files)[:4000]
     view["plan_steps"] = _steps_view(swarm_plan.read(swarm_files.notes_dir(files)))
@@ -2168,7 +2198,7 @@ async def api_chat_swarm_answer(request: web.Request) -> web.Response:
         return _refuse("no_workspace", "this chat has no workspace for its notes folder", 409)
     row = await asyncio.to_thread(
         lambda: swarm_files.close_request(
-            files, rid, answer=answer[:2000], by="the person", now=rt.clock()
+            files, rid, answer=answer[:2000], by="the person (on Status)", now=rt.clock()
         )
     )
     if row is None:

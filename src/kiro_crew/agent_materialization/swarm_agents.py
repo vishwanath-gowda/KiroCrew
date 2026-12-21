@@ -574,7 +574,11 @@ SWARM_WORKER_REPORT_RULE: Final[str] = (
     "**Swarm mode: never end a turn without a work_report.** Before your turn ends, call "
     "work_report: done with the evidence when the acceptance is met, otherwise progress, "
     "blocked or question saying where you stopped. A turn that ends with no work_report "
-    "leaves your item open and keeps the orchestrator's patrol running."
+    "leaves your item open and keeps the orchestrator's patrol running. When your item's "
+    "acceptance is a file under the chat's notes/workers/ folder, Kiro Crew writes that "
+    "file itself from your done report (summary and artifacts): do not write it, do not "
+    "wait for it, and do not read a seed's 'write no file' as a conflict; put the result "
+    "in your done report."
 )
 
 
