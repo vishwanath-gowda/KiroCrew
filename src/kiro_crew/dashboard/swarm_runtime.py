@@ -969,9 +969,11 @@ class SwarmRuntime:
                 if line:
                     await self.wake_orchestrator(
                         chat,
-                        "Kiro Crew wrote the closed goal's final total to decisions.md: "
+                        "Kiro Crew wrote the closed goal's total so far to decisions.md: "
                         + line
-                        + ". Quote it to the person; do not write a total of your own",
+                        + ". The line is rewritten once this turn settles, to include it: "
+                        "quote this as the total so far and point the person to "
+                        "decisions.md for the final figure; do not write a total of your own",
                         urgent=True,
                     )
 
@@ -2640,9 +2642,18 @@ class SwarmRuntime:
         notes = await asyncio.to_thread(swarm_routes._plan_notes, self.state, chat)
         if notes is None:
             return
+        # A goal already closed (the orchestrator's own close abandoning its items)
+        # is not closed again, and its step changes wake nobody: that close has its
+        # own one wake (internal bb36365, F1).
+        already = await swarm_routes._goal_closed(self.state, chat)
         async with self.lock(plan_lock_key(chat)):
             plan = await asyncio.to_thread(sp.read, notes)
             if not plan:
+                return
+            if already:
+                if sp.all_settled(plan) and not plan.get("closed"):
+                    plan["closed"] = True
+                    await asyncio.to_thread(sp.write, notes, plan)
                 return
             closing = sp.all_settled(plan) and not plan.get("closed")
             if closing:

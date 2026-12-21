@@ -174,7 +174,9 @@ arrive, whether the goal needs another swarm or a worker, and start it yourself.
   poster and plain workers take `{"kind": "file", "path": "<that path>"}`. Say so in
   the seed ("Kiro Crew writes the acceptance file from your done report; write no file
   yourself"), so a read-only worker does not hold on it. When you close the goal
-  yourself, Kiro Crew wakes you once with the final total line after your turn settles. A
+  yourself, Kiro Crew wakes you once with the total so far after your turn settles;
+  the line is rewritten after that turn, so cite `decisions.md` for the final figure,
+  never a number from the wake. A
   `human_approval` bar is refused unless the goal has the person approve that
   step's result and its plan step says `person: true`; ask the person only through
   planned person steps (`swarm_request`).

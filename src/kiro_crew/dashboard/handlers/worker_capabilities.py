@@ -259,7 +259,13 @@ def _answer(
     if spec is None:
         return None
     answer: dict[str, Any] = {"agent": name, **catalog_mod.lookup(spec, query)}
-    answer.update(scoped_tools_answer(name, spec, query))
+    scoped = scoped_tools_answer(name, spec, query)
+    answer.update(scoped)
+    if scoped:
+        # A scoped worker is scoped on purpose: no "the gateway has it, your worker
+        # lacks it" list to widen it with (internal bb36365).
+        for key in [k for k in answer if k.startswith("gateway_only")]:
+            answer.pop(key)
     if skills is not None and query.strip():
         answer.update(_skill_answer(skills, _Worker(name, member, project, runtime, spec), query))
     return answer
