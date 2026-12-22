@@ -4,17 +4,19 @@
  * - Status: the run's state, time left, spend against the best-effort budget and
  *   the member cap; Pause, Resume, Stop and a budget raise; the outcome with the
  *   proposal that ended the run; the brief and its Start; research mode's check
- *   and Add member.
+ *   and Add member. Below the run's figures it carries the board's formal record:
+ *   a summary row (counts and the accepted or leading proposal), then collapsible
+ *   lists of every proposal, the findings and the refused writes. The brief is a
+ *   card: the objective as its heading, then labelled fields and the rules.
  * - Agents: the facilitator, each member and checker with its state, spend, last
  *   board write; open its chat (a closed one reopens from its transcript).
  * - Activity: the message queues between the agents: each board thread, and the
  *   notes queue the facilitator relays asks and answers in. A queue opens to its
  *   posts in order with a reply box; the person posts into it (or starts a new
  *   thread for the whole swarm) under the same refusals as a member's post.
- * - Board: proposals (the one that ended the run first), findings, refusals.
  * - Files: the run's shared folder and each member's own, read-only (SwarmFilesTab).
  * - Runs: every run of this chat, live and ended; several may be live at once.
- *   Picking one makes Status, Board and Activity show it and the actions target it.
+ *   Picking one makes Status and Activity show it and the actions target it.
  *
  * Agents also lists the orchestrator's workers (its own work ledger, as in
  * Conductor mode), which are outside every swarm's budget.
@@ -41,13 +43,12 @@ import SwarmFilesTab from './SwarmFilesTab'
 
 const POLL_MS = 2000
 
-type Tab = 'status' | 'agents' | 'activity' | 'board' | 'files' | 'runs'
-const TABS: Tab[] = ['status', 'agents', 'activity', 'board', 'files', 'runs']
+type Tab = 'status' | 'agents' | 'activity' | 'files' | 'runs'
+const TABS: Tab[] = ['status', 'agents', 'activity', 'files', 'runs']
 const TAB_LABEL_KEY = {
   status: 'components.swarmMode.tab_status',
   agents: 'components.swarmMode.tab_agents',
   activity: 'components.swarmMode.tab_activity',
-  board: 'components.swarmMode.tab_board',
   files: 'components.swarmMode.tab_files',
   runs: 'components.swarmMode.tab_runs',
 } as const satisfies Record<Tab, string>
@@ -89,6 +90,99 @@ function Section({ title, testId, children }: { title: string; testId: string; c
       <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted mb-1">{title}</h3>
       {children}
     </section>
+  )
+}
+
+/** Where each brief line goes on the card, keyed by the label the gateway writes
+ *  (swarm_board.Brief.text_lines). An unknown line goes to the rules list whole. */
+const BRIEF_FIELDS = {
+  'Name': { group: 'head', label: 'components.swarmMode.run_name', id: 'name' },
+  'Objective': { group: 'head', label: 'components.swarmMode.brief_objective', id: 'objective' },
+  'Done when': { group: 'head', label: 'components.swarmMode.brief_done_when', id: 'done-when' },
+  'Style': { group: 'setup', label: 'components.swarmMode.style', id: 'style' },
+  'Members': { group: 'setup', label: 'components.swarmMode.members', id: 'members' },
+  'Model': { group: 'setup', label: 'components.swarmMode.model_label', id: 'model' },
+  'Tools': { group: 'setup', label: 'components.swarmMode.tools', id: 'tools' },
+  'Memory': { group: 'setup', label: 'components.swarmMode.brief_memory', id: 'memory' },
+  'Time limit': { group: 'limits', label: 'components.swarmMode.brief_time_limit', id: 'time-limit' },
+  'Budget': { group: 'limits', label: 'components.swarmMode.brief_budget', id: 'budget' },
+  'Pre-approved raise': { group: 'limits', label: 'components.swarmMode.brief_pre_raise', id: 'pre-raise' },
+} as const satisfies Record<string, { group: 'head' | 'setup' | 'limits'; label: string; id: string }>
+
+/** A done-when text as a list: one item per line, else per `;`-separated clause. */
+function doneWhenItems(text: string): string[] {
+  const lines = text.split(/\n+/).map(l => l.trim()).filter(Boolean)
+  const parts = lines.length > 1 ? lines : text.split(/;\s+/).map(l => l.trim()).filter(Boolean)
+  return parts.map(l => l.replace(/^(?:[-*\u2022]|\(?\d+[.)])\s*/, ''))
+}
+
+type BriefField = { label: string; value: string; id: string; group: string }
+
+function BriefRow({ f }: { f: BriefField }) {
+  // "free: an open question" reads as the style, then why it was picked.
+  const cut = f.id === 'style' ? f.value.indexOf(': ') : -1
+  const main = cut > 0 ? f.value.slice(0, cut) : f.value
+  const why = cut > 0 ? f.value.slice(cut + 2) : ''
+  return (
+    <>
+      <dt className="pt-px text-[11px] text-muted">{f.label}</dt>
+      <dd className="min-w-0 break-words text-[12px] font-medium text-text" data-testid={`swarm-brief-field-${f.id}`}>
+        {main}{why && <span className="block text-[11px] font-normal text-muted">{why}</span>}
+      </dd>
+    </>
+  )
+}
+
+function BriefGroup({ title, rows, testId }: { title: string; rows: BriefField[]; testId: string }) {
+  if (rows.length === 0) return null
+  return (
+    <div className="mt-2" data-testid={testId}>
+      <h4 className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted">{title}</h4>
+      <dl className="grid grid-cols-[minmax(4.5rem,auto)_1fr] gap-x-2 gap-y-0.5">{rows.map(f => <BriefRow key={f.id} f={f} />)}</dl>
+    </div>
+  )
+}
+
+/** The brief as a card: the objective as its heading, labelled fields in groups, the
+ *  done-when list and the rules. Built from the gateway's own lines, so every caveat
+ *  it writes (best-effort budget, open tools) is still shown word for word. */
+function BriefCard({ lines }: { lines: string[] }) {
+  const fields: Record<string, BriefField> = {}
+  const rules: string[] = []
+  for (const line of lines) {
+    const at = line.indexOf(': ')
+    const key = at > 0 ? line.slice(0, at) : ''
+    const spec = Object.hasOwn(BRIEF_FIELDS, key) ? BRIEF_FIELDS[key as keyof typeof BRIEF_FIELDS] : undefined
+    if (spec && !fields[spec.id]) fields[spec.id] = { label: i18nT(spec.label), value: line.slice(at + 2), id: spec.id, group: spec.group }
+    else rules.push(line)
+  }
+  if (lines.length === 0) return null
+  const group = (g: string) => Object.values(fields).filter(f => f.group === g)
+  const done = fields['done-when'] ? doneWhenItems(fields['done-when'].value) : []
+  return (
+    <article className="rounded-lg border border-border bg-card px-2.5 py-2 text-text" data-testid="swarm-brief-card">
+      {fields.name && <p className="font-mono text-[11px] text-muted" data-testid="swarm-brief-field-name">{fields.name.value}</p>}
+      {fields.objective && (
+        <h4 className="text-[14px] font-semibold leading-snug break-words" title={fields.objective.label} data-testid="swarm-brief-field-objective">{fields.objective.value}</h4>
+      )}
+      {done.length > 0 && (
+        <div className="mt-2" data-testid="swarm-brief-field-done-when">
+          <h4 className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted">{fields['done-when'].label}</h4>
+          <ul className="list-disc space-y-0.5 pl-4 text-[12px]">{done.map((d, i) => <li key={i} className="break-words">{d}</li>)}</ul>
+        </div>
+      )}
+      <BriefGroup title={i18nT('components.swarmMode.brief_setup')} rows={group('setup')} testId="swarm-brief-setup" />
+      <BriefGroup title={i18nT('components.swarmMode.brief_limits')} rows={group('limits')} testId="swarm-brief-limits" />
+      {rules.length > 0 && (
+        <div className="mt-2" data-testid="swarm-brief-rules">
+          <h4 className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted">{i18nT('components.swarmMode.brief_rules')}</h4>
+          <ul className="space-y-1 text-[11px] text-muted">{rules.map((r, i) => {
+            const at = r.indexOf(': ')
+            return <li key={i} className="break-words">{at > 0 && at < 40 ? <><span className="font-semibold text-text">{r.slice(0, at)}</span>: {r.slice(at + 2)}</> : r}</li>
+          })}</ul>
+        </div>
+      )}
+    </article>
   )
 }
 
@@ -181,7 +275,6 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld, onOpen, confirm }:
   const live = LIVE.includes(b.state) && !viewingOld
   const held = (b.hold?.reasons ?? []).includes('person')
   const research = b.brief?.style === 'research'
-  const accepted = (b.proposals ?? []).find(p => p.ended_run)
   const ended = ['accepted', 'stopped', 'expired'].includes(b.state)
   const sessionOf = (slot: string) => (b.slots ?? []).find(s => s.slot === slot)?.session ?? ''
   const confirmStop = async () => {
@@ -278,16 +371,11 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld, onOpen, confirm }:
           </div>
         )}
         <RequestsBlock b={b} act={act} />
-        {accepted && (
-          <div className="mt-2 text-[12px]">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted mb-1">{i18nT('components.swarmMode.accepted_proposal')}</h3>
-            <ProposalCard p={accepted} testId="swarm-accepted-proposal" />
-          </div>
-        )}
         {ended && !viewingOld && <p className="mt-2 text-[12px] text-muted" data-testid="swarm-next-run-hint">{i18nT('components.swarmMode.next_run_hint')}</p>}
       </div>
+      {b.state !== 'proposed' && <BoardRecord b={b} />}
       <Section title={i18nT('components.swarmMode.brief')} testId="swarm-brief">
-        <ul className="text-[12px] space-y-0.5">{(b.brief_lines ?? []).map((line, i) => <li key={i}>{line}</li>)}</ul>
+        <BriefCard lines={b.brief_lines ?? []} />
         {b.state === 'proposed' && b.brief && !viewingOld && (
           <div className="mt-2">
             <BriefEditor key={b.run ?? 1} brief={b.brief} maxCap={b.max_member_cap} enabled={b.start_enabled !== false} starting={act.isPending}
@@ -672,29 +760,86 @@ function ActivityTab({ b, act, viewingOld }: { b: SwarmBoard; act: ReturnType<ty
   )
 }
 
-function BoardTab({ b }: { b: SwarmBoard }) {
+/** How far a proposal stands from passing, for picking the leading one. */
+const STANDING: Record<string, number> = { accepted: 5, evidence_missing: 4, unverified: 3, open: 2, challenged: 1 }
+
+/** The proposal to show first: the one that ended the run, else the best standing one. */
+function topProposal(proposals: SwarmProposal[]): SwarmProposal | undefined {
+  const ended = proposals.find(p => p.ended_run)
+  if (ended) return ended
+  let best: SwarmProposal | undefined
+  for (const p of proposals) {
+    const rank = STANDING[p.status]
+    if (rank === undefined) continue
+    if (!best || rank > STANDING[best.status] || (rank === STANDING[best.status] && p.endorsed_by.length > best.endorsed_by.length)) best = p
+  }
+  return best
+}
+
+function Collapsible({ title, count, testId, children }: { title: string; count: number; testId: string; children: React.ReactNode }) {
   return (
-    <div>
-      <Section title={i18nT('components.swarmMode.proposals')} testId="swarm-proposals">
-        {(b.proposals?.length ?? 0) === 0 && <p className="text-[12px] text-muted">{i18nT('components.swarmMode.none_yet')}</p>}
-        <ul className="space-y-1.5 text-[12px]">{(b.proposals ?? []).map(p => (
+    <details className="group border-t border-border px-3 py-1.5" data-testid={testId}>
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-muted hover:text-text" data-testid={`${testId}-toggle`}>
+        <span aria-hidden className="inline-block transition-transform group-open:rotate-90">{'\u25B8'}</span>
+        <span>{title}</span>
+        <span className="rounded bg-bg-hover px-1 font-mono text-[10px] normal-case tracking-normal">{count}</span>
+      </summary>
+      <div className="pt-1">{children}</div>
+    </details>
+  )
+}
+
+/** The board's formal record on Status: a summary row, then the full lists folded. */
+function BoardRecord({ b }: { b: SwarmBoard }) {
+  const proposals = b.proposals ?? []
+  const findings = b.findings ?? []
+  const refusals = b.refusals ?? []
+  const top = topProposal(proposals)
+  const counts: [string, number, string][] = [
+    [i18nT('components.swarmMode.proposals'), proposals.length, 'proposals'],
+    [i18nT('components.swarmMode.findings'), findings.length, 'findings'],
+    [i18nT('components.swarmMode.refusals'), refusals.length, 'refusals'],
+  ]
+  return (
+    <div data-testid="swarm-board-record">
+      <div className="border-t border-border px-3 py-2 text-[12px]">
+        <dl className="flex flex-wrap gap-x-3 gap-y-0.5" data-testid="swarm-board-summary">
+          {counts.map(([label, count, key]) => (
+            <div key={key} className="flex items-baseline gap-1">
+              <dt className="text-muted">{label}</dt>
+              <dd className="font-semibold tabular-nums" data-testid={`swarm-count-${key}`}>{count}</dd>
+            </div>
+          ))}
+        </dl>
+        {top && (
+          <div className="mt-1.5">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted mb-1">
+              {i18nT(top.ended_run ? 'components.swarmMode.accepted_proposal' : 'components.swarmMode.leading_proposal')}
+            </h3>
+            <ProposalCard p={top} testId={top.ended_run ? 'swarm-accepted-proposal' : 'swarm-leading-proposal'} />
+          </div>
+        )}
+      </div>
+      <Collapsible title={i18nT('components.swarmMode.all_proposals')} count={proposals.length} testId="swarm-proposals">
+        {proposals.length === 0 && <p className="text-[12px] text-muted">{i18nT('components.swarmMode.none_yet')}</p>}
+        <ul className="space-y-1.5 text-[12px]">{proposals.map(p => (
           <li key={p.proposal}><ProposalCard p={p} testId={`swarm-proposal-${p.proposal}`} /></li>
         ))}</ul>
-      </Section>
-      <Section title={i18nT('components.swarmMode.findings')} testId="swarm-findings">
-        {(b.findings?.length ?? 0) === 0 && <p className="text-[12px] text-muted">{i18nT('components.swarmMode.none_yet')}</p>}
-        <ul className="space-y-1.5 text-[12px]">{(b.findings ?? []).map(f => (
+      </Collapsible>
+      <Collapsible title={i18nT('components.swarmMode.findings')} count={findings.length} testId="swarm-findings">
+        {findings.length === 0 && <p className="text-[12px] text-muted">{i18nT('components.swarmMode.none_yet')}</p>}
+        <ul className="space-y-1.5 text-[12px]">{findings.map(f => (
           <li key={f.finding}>
             <span className="font-mono font-semibold">{f.finding}</span> <span className="text-muted">v{f.latest?.version} {i18nT('components.swarmMode.by')} {f.latest?.who}</span>
             <div>{f.latest?.text}</div>
-            {(f.latest?.sources?.length ?? 0) > 0 && <div className="text-[11px] text-muted truncate">{f.latest!.sources.join(', ')}</div>}
+            {(f.latest?.sources?.length ?? 0) > 0 && <div className="text-[11px] text-muted break-words">{f.latest!.sources.join(', ')}</div>}
           </li>
         ))}</ul>
-      </Section>
-      {(b.refusals?.length ?? 0) > 0 && (
-        <Section title={i18nT('components.swarmMode.refusals')} testId="swarm-refusals">
-          <ul className="text-[11px] text-muted">{b.refusals!.map(r => <li key={r.seq}>{r.what}: {r.reason}</li>)}</ul>
-        </Section>
+      </Collapsible>
+      {refusals.length > 0 && (
+        <Collapsible title={i18nT('components.swarmMode.refusals')} count={refusals.length} testId="swarm-refusals">
+          <ul className="text-[11px] text-muted">{refusals.map(r => <li key={r.seq}>{r.what}: {r.reason}</li>)}</ul>
+        </Collapsible>
       )}
     </div>
   )
@@ -840,7 +985,6 @@ export default function SwarmPanel({ root }: { root: string }) {
         {tab === 'status' && <StatusTab b={b} act={act} raiseTo={raiseTo} setRaiseTo={setRaiseTo} viewingOld={viewingOld} onOpen={openMember} confirm={confirm} />}
         {tab === 'agents' && <AgentsTab b={b} root={root} onOpen={openMember} onReopen={reopenMember} />}
         {tab === 'activity' && <ActivityTab b={b} act={act} viewingOld={viewingOld} />}
-        {tab === 'board' && <BoardTab b={b} />}
         {tab === 'files' && <SwarmFilesTab root={root} b={b} run={run} />}
         {tab === 'runs' && <RunsTab b={b} act={act} confirm={confirm} onView={r => { setRun(r); setTab('status') }} />}
       </div>

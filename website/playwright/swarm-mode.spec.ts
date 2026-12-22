@@ -137,13 +137,20 @@ function memberRow(page: Page, slot: string): Locator {
   return page.getByTestId(`swarm-member-${slot}`)
 }
 
-type PanelTab = 'status' | 'agents' | 'activity' | 'board' | 'runs'
+type PanelTab = 'status' | 'agents' | 'activity' | 'runs'
 
 /** Open one of the Swarm panel's tabs. */
 async function tab(page: Page, name: PanelTab) {
   const t = page.getByTestId(`swarm-tab-${name}`)
   await t.click()
   await expect(t).toHaveAttribute('aria-selected', 'true')
+}
+
+/** Unfold one of Status's collapsible board lists (`swarm-proposals`, `swarm-findings`, ...). */
+async function openSection(page: Page, testId: string) {
+  const section = page.getByTestId(testId)
+  if ((await section.getAttribute('open')) === null) await page.getByTestId(`${testId}-toggle`).click()
+  await expect(section).toHaveAttribute('open', '')
 }
 
 /** Every listed member row reads `closed`, has no Open button and offers Read. */
@@ -230,9 +237,12 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     // 4. The brief and its editor.
     await recordBrief(page, root, { members_at_start: 3, member_cap: 4 })
     const brief = page.getByTestId('swarm-brief')
-    await expect(brief).toContainText(/style: free/i)
+    await expect(page.getByTestId('swarm-brief-card')).toBeVisible()
+    await expect(page.getByTestId('swarm-brief-field-objective')).toHaveText('Which caching strategy should the session list API use?')
+    await expect(page.getByTestId('swarm-brief-field-style')).toContainText(/^free/i)
     await expect(brief).toContainText(/best-effort/i)
     await expect(brief).toContainText(/at most \d+ live/i)
+    if (process.env.SWARM_BRIEF_SHOT) await page.getByTestId('swarm-brief').screenshot({ path: process.env.SWARM_BRIEF_SHOT })
     await expect(page.getByTestId('swarm-brief-style')).toHaveValue('free')
     await expect(page.getByTestId('swarm-brief-tools')).toHaveValue('read-only')
     await expect(page.getByTestId('swarm-brief-at-start')).toHaveValue('3')
@@ -342,7 +352,12 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await page.getByTestId('swarm-new-thread-send').click()
     await expect(page.getByTestId('swarm-queue-t-everyone-keep-cost-in-the')).toContainText('Everyone: keep cost in the answer', STATE_WAIT)
 
-    await tab(page, 'board')
+    // The board's record sits on Status: a summary row, then folded lists.
+    await expect(page.getByTestId('swarm-tab-board')).toHaveCount(0)
+    await tab(page, 'status')
+    await expect(page.getByTestId('swarm-count-findings')).toHaveText('2', STATE_WAIT)
+    await openSection(page, 'swarm-findings')
+    await openSection(page, 'swarm-proposals')
     const findings = page.getByTestId('swarm-findings')
     await expect(findings).toContainText('etag-hit-rate')
     await expect(findings).toContainText('v1')
@@ -363,7 +378,8 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(page.getByTestId('swarm-status')).not.toContainText('Held')
 
     // 10. A new finding version, an answering proposal and endorsements: accepted.
-    await tab(page, 'board')
+    await openSection(page, 'swarm-findings')
+    await openSection(page, 'swarm-proposals')
     await memberPost(keys.m1, { kind: 'finding', finding: 'etag-hit-rate', text: 'Re-ran with 20 tabs: 89% 304s.', sources: ['trace: 20 tabs'] })
     await expect(findings).toContainText('v2', STATE_WAIT)
     await expect(findings).toContainText('Re-ran with 20 tabs')
@@ -378,6 +394,8 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await expect(page.getByTestId('swarm-proposal-p2')).toContainText(/endorsed: .*grace/)
     await expect(page.getByTestId('swarm-proposal-p2')).toContainText('ended the run')
     await expect(page.getByTestId('swarm-proposals').locator('[data-testid^="swarm-proposal-p"]').first()).toHaveAttribute('data-testid', 'swarm-proposal-p2')
+    await expect(page.getByTestId('swarm-accepted-proposal')).toContainText('ended the run')
+    if (process.env.SWARM_STATUS_SHOT) await page.getByTestId('swarm-tabpanel-status').screenshot({ path: process.env.SWARM_STATUS_SHOT })
     await tab(page, 'status')
     await expect(page.getByTestId('swarm-accepted-proposal')).toContainText('Use ETag revalidation (89-92% 304s')
     await expect(page.getByTestId('swarm-pause')).toHaveCount(0)
@@ -489,7 +507,8 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
 
     // The passing proposal is re-checked before the run ends.
     await expectState(page, 'verifying')
-    await tab(page, 'board')
+    await tab(page, 'status')
+    await openSection(page, 'swarm-proposals')
     await expect(page.getByTestId('swarm-proposal-p1')).toContainText('verifying')
     await tab(page, 'agents')
     await expect(page.getByTestId('swarm-member-c1')).toBeVisible()
@@ -606,7 +625,7 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     await turnOnSwarm(page)
     const runName = `e2e-cache-${Date.now()}`
     await recordBrief(page, root, { name: runName, model: 'model-a', member_models: ['model-b', 'model-a'], members_at_start: 2, member_cap: 2 })
-    await expect(page.getByTestId('swarm-brief')).toContainText(`Name: ${runName}`)
+    await expect(page.getByTestId('swarm-brief-field-name')).toHaveText(runName)
     await page.getByTestId('swarm-start').click()
     await expectState(page, 'running')
     await expect(page.getByTestId('swarm-run-name')).toHaveText(runName)

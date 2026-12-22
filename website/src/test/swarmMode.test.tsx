@@ -135,7 +135,7 @@ describe('SwarmPanel', () => {
     expect(await screen.findByTestId('swarm-spend-estimated')).toHaveTextContent('estimated')
   })
 
-  it('shows the proposal that ended the run on Status and first on Board', async () => {
+  it('shows the proposal that ended the run on Status, then every proposal folded below', async () => {
     const prop = (id: string, status: string, ended: boolean) => ({
       proposal: id, by: 'm1', text: `text ${id}`, cites: { f1: 1 }, status, endorsed_by: ['m2'], open_challenges: [], live_voters: ['m2', 'm3'],
       need_majority: 2, need_quiet: 1, quiet_deadline: 0, stale_cites: [], verdict: '', ended_run: ended,
@@ -147,9 +147,54 @@ describe('SwarmPanel', () => {
     })
     expect(await screen.findByTestId('swarm-accepted-proposal')).toHaveTextContent('text p5')
     expect(screen.getByTestId('swarm-next-run-hint')).toBeTruthy()
-    fireEvent.click(screen.getByTestId('swarm-tab-board'))
+    expect(screen.queryByTestId('swarm-tab-board')).toBeNull()
+    expect(screen.getByTestId('swarm-count-proposals')).toHaveTextContent('2')
+    expect(screen.getByTestId('swarm-proposals').tagName).toBe('DETAILS')
     expect(screen.getByTestId('swarm-proposal-p5')).toHaveTextContent('ended the run')
     expect(screen.getByTestId('swarm-proposal-p6')).toHaveTextContent('also passed')
+  })
+
+  it('leads Status with the best standing proposal and folds findings and refusals', async () => {
+    const prop = (id: string, status: string, endorsed: string[]) => ({
+      proposal: id, by: 'm1', text: `text ${id}`, cites: { f1: 1 }, status, endorsed_by: endorsed, open_challenges: [], live_voters: ['m2', 'm3'],
+      need_majority: 2, need_quiet: 1, quiet_deadline: 0, stale_cites: [], verdict: '',
+    })
+    renderPanel({
+      exists: true, state: 'running', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, slots: [],
+      proposals: [prop('p1', 'challenged', ['m2', 'm3']), prop('p2', 'open', ['m2']), prop('p3', 'withdrawn', [])],
+      findings: [{ finding: 'f1', versions: [], latest: { version: 2, who: 'm2', text: 'hit rate 89%', sources: ['trace: 20 tabs'], seq: 4 } }],
+      refusals: [{ seq: 9, what: 'post', reason: 'not a member' }],
+    })
+    expect(await screen.findByTestId('swarm-leading-proposal')).toHaveTextContent('text p2')
+    expect(screen.queryByTestId('swarm-accepted-proposal')).toBeNull()
+    expect(screen.getByTestId('swarm-count-findings')).toHaveTextContent('1')
+    expect(screen.getByTestId('swarm-count-refusals')).toHaveTextContent('1')
+    expect(screen.getByTestId('swarm-findings')).toHaveTextContent(/f1\s*v2 by m2/)
+    expect(screen.getByTestId('swarm-findings')).toHaveTextContent('trace: 20 tabs')
+    expect(screen.getByTestId('swarm-refusals')).toHaveTextContent('post: not a member')
+  })
+
+  it('shows the brief as a card with the objective as its heading and labelled fields', async () => {
+    renderPanel({
+      exists: true, state: 'proposed', brief: BRIEF, start_enabled: true,
+      brief_lines: [
+        'Name: cache-1', 'Objective: Which cache?', 'Done when: one proposal passes; findings cite traces',
+        'Style: free: an open question', 'Members: 3 at start, cap 5 (at most 5 live, 10 sessions over the run)',
+        'Time limit: 30 minutes from Start', 'Budget: 40 credits (best-effort: a running turn can go over it)',
+        'Tools: read-only', 'Memory: none', "Model: the gateway's default",
+        'Research mode: an accepted proposal is re-checked by up to 2 independent checkers (10 min each); only you add members.',
+      ],
+    })
+    const card = await screen.findByTestId('swarm-brief-card')
+    expect(screen.getByTestId('swarm-brief-field-objective').tagName).toBe('H4')
+    expect(screen.getByTestId('swarm-brief-field-objective')).toHaveTextContent('Which cache?')
+    expect(screen.getByTestId('swarm-brief-field-name')).toHaveTextContent('cache-1')
+    expect(screen.getByTestId('swarm-brief-field-done-when').querySelectorAll('li')).toHaveLength(2)
+    expect(screen.getByTestId('swarm-brief-field-style')).toHaveTextContent('freean open question')
+    expect(screen.getByTestId('swarm-brief-setup')).toHaveTextContent('Members')
+    expect(screen.getByTestId('swarm-brief-limits')).toHaveTextContent(/Budget\s*40 credits \(best-effort/)
+    expect(screen.getByTestId('swarm-brief-rules')).toHaveTextContent(/Research mode: an accepted proposal/)
+    expect(card).toHaveTextContent('Which cache?')
   })
 
   it('posts into a queue and starts a new thread from Activity', async () => {
