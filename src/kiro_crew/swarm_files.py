@@ -17,6 +17,7 @@ ends and are deleted with the chat.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 from pathlib import Path
@@ -29,6 +30,13 @@ SHARED_DIR_NAME: Final[str] = "shared"
 MEMBERS_DIR_NAME: Final[str] = "members"
 #: The two write scopes a member spec grants, relative to the member's own folder.
 MEMBER_WRITE_SCOPES: Final[tuple[str, ...]] = (".", f"../../{SHARED_DIR_NAME}")
+#: The run's board copy folder (``swarm_board_log.BOARD_DIR_NAME``), relative to the
+#: member's own folder: no member writes it, whatever its approval mode.
+BOARD_DIR_NAME: Final[str] = "board"
+MEMBER_DENIED_SCOPES: Final[tuple[str, ...]] = (
+    f"../../{BOARD_DIR_NAME}",
+    f"../../{BOARD_DIR_NAME}/**",
+)
 
 _SAFE_RE: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9_.-]")
 _RUN_RE: Final[re.Pattern[str]] = re.compile(r"^run-\d{1,6}$")
@@ -248,6 +256,11 @@ def delete_chat_files(chat: str, roots: list[str]) -> list[str]:
         except OSError:
             continue
         try:
+            # The run's board copy folder is left read-only (``swarm_board_log``):
+            # open it to its owner first, or the files in it cannot be unlinked.
+            board = p / "board"
+            if board.is_dir() and not board.is_symlink():
+                os.chmod(board, 0o755)
             shutil.rmtree(p)
         except OSError:
             logger.warning("swarm: run folder %s not removed", p, exc_info=True)

@@ -102,7 +102,7 @@ def test_mentions_and_wakes_use_the_chosen_name(tmp_path: Path) -> None:
     ev, events = sb.post(ROOT, "m1", "post", {"thread": "t1", "text": "@grace look"}, home=tmp_path)
     targets = sb.wake_targets(events, ev)
     assert set(targets) == {"m2"}
-    assert targets["m2"][0] == "ada mentioned you in post t1"
+    assert targets["m2"][0] == f"ada mentioned you in post t1 (#{ev['seq']})"
     ev, events = sb.post(ROOT, "m1", "post", {"thread": "t2", "text": "@m3 look"}, home=tmp_path)
     assert set(sb.wake_targets(events, ev)) == {"m3"}  # a slot id still reaches an unnamed one
 

@@ -43,6 +43,8 @@ from typing import Any, Final
 from aiohttp import web
 
 from kiro_crew import swarm_board as sb
+from kiro_crew import swarm_board_views as sbv
+from kiro_crew import swarm_board_log as board_log
 from kiro_crew import swarm_mode, swarm_plan
 from kiro_crew.dashboard import swarm_runtime
 from kiro_crew.dashboard.swarm_runtime import audit
@@ -1128,6 +1130,162 @@ def _final_by(key: str) -> dict[str, float]:
 # ── MCP routes ────────────────────────────────────────────────────────────
 
 
+async def _formula_fields(brief: sb.Brief) -> dict[str, Any]:
+    """``budget_credits`` and ``budget_basis`` from the formula, for a brief with no
+    budget (``swarm_sizing.formula_budget``, never below the start floor)."""
+    from kiro_crew import swarm_sizing
+
+    def _formula() -> tuple[float, str]:
+        models = [
+            swarm_runtime._resolve_model(brief.model_for(f"m{i}"))
+            for i in range(1, brief.members_at_start + 1)
+        ]
+        for m in dict.fromkeys(models):
+            swarm_runtime.seed_model_turns(m)
+        floor = swarm_runtime.smallest_budget(
+            brief, 0.0, swarm_runtime.model_rate(swarm_runtime._resolve_model(brief.model))
+        )
+        return swarm_sizing.formula_budget(
+            models, brief.time_limit_min, swarm_runtime.member_minute_rate, floor
+        )
+
+    budget, working = await asyncio.to_thread(_formula)
+    return {"budget_credits": budget, "budget_basis": f"formula: {working}"}
+
+
+async def _sized_brief(
+    slot: Any, brief: sb.Brief, rt: swarm_runtime.SwarmRuntime
+) -> sb.Brief | web.Response:
+    """*brief* with its model and budget admitted by source (owner ruling R1).
+
+    A model the brief names must be one the person named in this chat (or the
+    gateway default), and a budget a number the person gave; otherwise refused, so
+    a value taken from memory never starts a run, auto-start included. With no
+    budget, Kiro Crew sets the formula's (``swarm_sizing.formula_budget``) and writes
+    its working into the brief.
+    """
+    from kiro_crew import swarm_sizing
+    from kiro_crew.history_schema import HUMAN_TURN_META_KEY
+
+    texts = swarm_sizing.person_texts(
+        list(getattr(slot, "messages", []) or []), HUMAN_TURN_META_KEY
+    )
+    default = await asyncio.to_thread(swarm_runtime._resolve_model, "")
+    for model in brief.models():
+        if model != default and not swarm_sizing.named_by_person(model, texts):
+            return _refuse(
+                "model_not_named",
+                f"model {model} was not named by the person in this chat. A run's model is "
+                "the person's choice, never one from memory or an earlier chat: omit model "
+                "(the gateway default"
+                + (f", {default}" if default else "")
+                + ") or ask the person which model to use.",
+                409,
+            )
+    source = (
+        "named by the person"
+        if any(m and m != default for m in brief.models())
+        else "the gateway default"
+    )
+    update: dict[str, Any] = {"model_source": source}
+    if brief.budget_credits is not None:
+        if not swarm_sizing.budget_named_by_person(brief.budget_credits, texts):
+            return _refuse(
+                "budget_not_named",
+                f"a budget of {brief.budget_credits:g} credits was not given by the person in "
+                "this chat. A run's budget is the person's number, never one from memory: "
+                "omit budget_credits and Kiro Crew sets it from members x credits per "
+                "member-minute x minutes x 0.5, with the working shown in the brief.",
+                409,
+            )
+        update["budget_basis"] = "named by the person"
+    else:
+        update.update(await _formula_fields(brief))
+    return brief.model_copy(update=update)
+
+
+#: Where the orchestrator's own read mark is kept in a run's ``reads.json``.
+FACILITATOR_MARK: Final[str] = sb.FACILITATOR
+#: The lists a status reply gives up first when it is too long, oldest entries
+#: first; proposals, checks and asks go last and are returned newest first.
+_STATUS_FIT_ORDER: Final[list[str]] = [
+    "threads",
+    "findings",
+    "notes",
+    "cite_reads",
+    "refusals",
+    "recruits",
+    "budget_changes",
+    "closed_requests",
+    "runs",
+    # ``members`` and ``checkers`` repeat ``slots``: they go before anything unique.
+    "members",
+    "checkers",
+    "changes",
+    "slots",
+    "asks",
+    "checks",
+    "proposals",
+]
+
+
+async def _fitted_status(
+    root: str, view: dict[str, Any], events: list[dict[str, Any]], body: dict[str, Any]
+) -> dict[str, Any]:
+    """``swarm_status`` as valid JSON under :data:`sbv.READ_REPLY_CHARS` (handoff Q5).
+
+    The changes since the orchestrator's own last status read (its mark in
+    ``reads.json``, advanced by this read) come first; proposals, checks and asks are
+    newest first and the last to lose entries; threads and findings give way first,
+    and ``trimmed`` names what was left out. ``section=`` returns one section.
+    """
+    section = str(body.get("section") or "").strip()
+    since = body.get("since")
+    since_seq = int(since) if isinstance(since, int) and not isinstance(since, bool) else 0
+    view = {k: v for k, v in view.items() if k != "brief_lines"}
+    view["board"] = sbv.board_paths(events)
+    if section:
+        items = sbv.section_items(view, section, since_seq)
+        out = board_log.fit(
+            {
+                "run": view.get("run"),
+                "state": view.get("state"),
+                "section": section,
+                "since": since_seq,
+                "items": items,
+                "board": view["board"],
+            },
+            sbv.READ_REPLY_CHARS,
+            ["items"],
+        )
+        return out
+    upto = await asyncio.to_thread(sb.read_mark, root, FACILITATOR_MARK)
+    changes, left_out = sbv.changes_since(events, upto)
+    newest = int(events[-1]["seq"]) if events else 0
+    try:
+        await asyncio.to_thread(sb.mark_read, root, FACILITATOR_MARK, newest)
+    except (OSError, sb.SwarmError):
+        logger.debug("swarm: the orchestrator's read mark for %s not kept", root, exc_info=True)
+    view["changes"] = changes
+    if left_out:
+        view["changes_left_out"] = left_out
+    view["read_mark"] = {"from": upto, "to": newest}
+    for run in view.get("runs") or []:
+        if isinstance(run.get("objective"), str) and len(run["objective"]) > 200:
+            run["objective"] = run["objective"][:200] + "..."
+    out = board_log.fit(view, sbv.READ_REPLY_CHARS, _STATUS_FIT_ORDER)
+    for key in ("proposals", "checks", "asks"):
+        if isinstance(out.get(key), list):
+            out[key] = out[key][::-1]
+    out["order"] = "proposals, checks and asks are newest first"
+    if out.get("trimmed"):
+        out["next"] = (
+            "older entries were left out to keep this reply whole; read them with "
+            "section=<name> since=N or from the board log"
+        )
+    return out
+
+
 async def api_swarm_facilitator(request: web.Request) -> web.Response:
     """POST /api/swarm/facilitator -- the facilitator's start (record), status, stop."""
     from kiro_crew.dashboard.handlers.work_ledger import _caller_key
@@ -1155,6 +1313,11 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             run = body.pop("run", None)
             reason = str(body.pop("reason", "") or "").strip()
             step_id = str(body.pop("step", "") or "").strip()
+            set_by_crew = sorted(sb.BRIEF_SOURCE_FIELDS & set(body))
+            if set_by_crew:
+                return _refuse(
+                    "invalid_value", f"{', '.join(set_by_crew)} is written by Kiro Crew", 400
+                )
             brief = sb.parse_brief(body)
             step_refused = await plan_start_refusal(state, root, step_id)
             if step_refused:
@@ -1168,6 +1331,13 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             if bad_model is not None:
                 audit(root, "brief", "denied", "model_unavailable")
                 return bad_model
+            # The model's and the budget's source (owner ruling R1), before anything is
+            # recorded: one rule for a proposed brief and an auto-start alike.
+            sized = await _sized_brief(slot, brief, rt)
+            if isinstance(sized, web.Response):
+                audit(root, "brief", "denied", "sizing_source")
+                return sized
+            brief = sized
             async with admission() as admitted:  # a check only: a brief commits nothing
                 why = (
                     await ceiling_refusal(
@@ -1379,7 +1549,7 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             view.update(await _folders(state, root, run=True))
             if decision:
                 await _note_decision(state, chat, f"{decision} [{_chat_total_text(chat_spend)}]")
-            return _json(view)
+            return _json(await _fitted_status(root, view, events, body))
         if op == "request":
             return await _facilitator_request(state, rt, root, body)
         if op == "stop":
@@ -1391,6 +1561,32 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
         audit(root, f"facilitator_{op}", "denied", exc.code)
         return _swarm_error(exc)
     return _refuse("invalid_value", "op must be start, status or stop")
+
+
+async def _member_read(
+    rt: swarm_runtime.SwarmRuntime,
+    root: str,
+    sid: str,
+    row: dict[str, Any],
+    body: dict[str, Any],
+) -> dict[str, Any]:
+    """A member's ``swarm_read`` (:func:`sbv.member_view`); a plain read advances the
+    member's read mark, a ``section=`` read does not."""
+    events = await rt.events(root)
+    section = str(body.get("section") or "").strip()
+    since = body.get("since")
+    since_seq = int(since) if isinstance(since, int) and not isinstance(since, bool) else 0
+    upto = await asyncio.to_thread(sb.read_mark, root, sid)
+    view = await asyncio.to_thread(
+        sbv.member_view, events, sid, upto, rt.clock(), section=section, since=since_seq
+    )
+    if not section:
+        newest = int(events[-1]["seq"]) if events else 0
+        try:
+            await asyncio.to_thread(sb.mark_read, root, sid, newest)
+        except (OSError, sb.SwarmError):
+            logger.debug("swarm: read mark for %s not kept", sid, exc_info=True)
+    return view
 
 
 async def api_swarm_member(request: web.Request) -> web.Response:
@@ -1453,41 +1649,7 @@ async def api_swarm_member(request: web.Request) -> web.Response:
         row = await rt.call(root, sb.join, skey)
         sid = row["slot"]
         if op == "read":
-            events = await rt.events(root)
-            view = sb.board_view(events, rt.clock())
-            upto = await asyncio.to_thread(sb.read_mark, root, sid)
-            changes = sb.changes_for(events, sid, upto)
-            newest = int(events[-1]["seq"]) if events else 0
-            try:
-                await asyncio.to_thread(sb.mark_read, root, sid, newest)
-            except (OSError, sb.SwarmError):
-                logger.debug("swarm: read mark for %s not kept", sid, exc_info=True)
-            view.pop("brief_lines", None)
-            me = sb.names_of(events).get(sid) or sid
-            mine_row: dict[str, Any] = next(
-                (r for r in view.get("slots") or [] if r["slot"] == sid), {}
-            )
-            state_now = sb.run_state(events, rt.clock())
-            budget_now = sb.budget_of(events)
-            return _json(
-                {
-                    # The run's state now: what a member acts on. Older budget_reached
-                    # entries in the threads or changes are history after a raise.
-                    "run_state": (
-                        "held at its budget (budget_reached): stop spending until the "
-                        "person raises it"
-                        if state_now == sb.STATE_BUDGET
-                        else state_now
-                    )
-                    + (f"; budget {budget_now:g} credits" if budget_now is not None else ""),
-                    "you": me,
-                    "role": row["role"],
-                    "your_folder": mine_row.get("folder", ""),
-                    "shared_folder": view.get("shared_folder", ""),
-                    "changes": changes,
-                    **view,
-                }
-            )
+            return _json(await _member_read(rt, root, sid, row, body))
         if op == "post":
             kind = str(body.pop("kind", "") or "")
             async with rt.lock(root):
@@ -1774,9 +1936,21 @@ async def api_chat_swarm_start(request: web.Request) -> web.Response:
             events = await rt.events(root)
             if sb.run_state(events) != sb.STATE_PROPOSED:
                 raise sb.SwarmError("not_proposed", "no brief waits for Start")
-            before = (sb.brief_of(events) or {}).get("budget_credits")
-            merged = {**(sb.brief_of(events) or {}), **body["brief"]}
+            stored = sb.brief_of(events) or {}
+            before = stored.get("budget_credits")
+            change = {
+                k: v for k, v in dict(body["brief"]).items() if k not in sb.BRIEF_SOURCE_FIELDS
+            }
+            merged = {**stored, **change}
+            # The person's own edit on the panel is the person's choice (R1).
+            if "budget_credits" in change and change["budget_credits"] != before:
+                merged["budget_basis"] = "set by the person on the Swarm panel"
+            if any(k in change and change[k] != stored.get(k) for k in ("model", "member_models")):
+                merged["model_source"] = "set by the person on the Swarm panel"
             edited = sb.parse_brief(merged)
+            if edited.budget_credits is None:
+                # A budget the person cleared: the formula's (R1), shown with its working.
+                edited = edited.model_copy(update=await _formula_fields(edited))
             over = swarm_mode.member_cap_refusal(edited.member_cap)
             if over:
                 return _refuse("invalid_value", over, 400)

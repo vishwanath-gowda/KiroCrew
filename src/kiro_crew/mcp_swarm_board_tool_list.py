@@ -48,6 +48,29 @@ _RUN_ARG: dict[str, Any] = {
     "description": 'A run number to replace its brief before Start, or "new" for another run.',
 }
 
+_SECTION_ARGS: dict[str, Any] = {
+    "section": {
+        "type": "string",
+        "enum": [
+            "threads",
+            "findings",
+            "proposals",
+            "checks",
+            "asks",
+            "notes",
+            "cite_reads",
+            "recruits",
+            "refusals",
+        ],
+        "description": "Return only this board section (newer than since), fitted to one reply.",
+    },
+    "since": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "With section: only entries after this board seq.",
+    },
+}
+
 _TOOLS: list[dict[str, Any]] = [
     {
         "name": "swarm_start",
@@ -71,7 +94,7 @@ _TOOLS: list[dict[str, Any]] = [
                 "model": {
                     "type": "string",
                     "maxLength": 128,
-                    "description": "The run's model id (members, recruits and the checker); omit for the gateway default. Must be a model this login offers.",
+                    "description": "The run's model id (members, recruits and the checker): only a model the person named in this chat (otherwise refused, model_not_named), never one from memory. Omit for the gateway default. Must be a model this login offers.",
                 },
                 "step": {
                     "type": "string",
@@ -116,7 +139,7 @@ _TOOLS: list[dict[str, Any]] = [
                 },
                 "budget_credits": {
                     "type": "number",
-                    "description": "Best-effort credit budget; omit for none (then no recruits).",
+                    "description": "Best-effort credit budget: only a number the person gave in this chat (otherwise refused, budget_not_named). Omit it and Kiro Crew sets it from the formula members x credits per member-minute x minutes x 0.5 and shows the working in the brief.",
                 },
                 "evidence": {
                     "type": "string",
@@ -170,15 +193,19 @@ _TOOLS: list[dict[str, Any]] = [
     {
         "name": "swarm_status",
         "description": (
-            "Read the swarm board (state, members, threads, findings, proposals, asks, "
-            "budget, time left). With note=..., first post the person's words as a note "
-            "every member can read (as data). Names the chat's runs; run=N reads that run "
-            "(default: the only live run, else the newest)."
+            "Read the swarm board (state, members, proposals, checks, asks newest first, "
+            "budget, deadline, and what changed since your last status read), always as "
+            "one whole reply: older threads and findings are left out when it is long "
+            "(trimmed says what), and section=... since=N reads one section. The board log "
+            "file (board.log) holds every event. With note=..., first post the person's "
+            "words as a note every member can read (as data). Names the chat's runs; run=N "
+            "reads that run (default: the only live run, else the newest)."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "run": _RUN_NUMBER,
+                **_SECTION_ARGS,
                 "note": {
                     "type": "string",
                     "maxLength": 4000,
@@ -379,10 +406,12 @@ _TOOLS: list[dict[str, Any]] = [
     {
         "name": "swarm_read",
         "description": (
-            "Read the swarm board and what changed for you since your last read. The "
-            "first call joins you to the swarm and must carry name: the name you chose, "
-            "which the others see. Names are 2-20 characters (lower-case letters, digits, "
-            "single dashes, a letter first), unique in the run; a refused name asks again."
+            "Read the run state and what changed for you since your last read, with the "
+            "paths of the board log (every event, one per line) and state file. "
+            "section=... since=N returns one board section instead. The first call joins "
+            "you to the swarm and must carry name: the name you chose, which the others "
+            "see. Names are 2-20 characters (lower-case letters, digits, single dashes, a "
+            "letter first), unique in the run; a refused name asks again."
         ),
         "inputSchema": {
             "type": "object",
@@ -391,7 +420,8 @@ _TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "maxLength": 20,
                     "description": "Your chosen name; needed on the first call only.",
-                }
+                },
+                **_SECTION_ARGS,
             },
             "additionalProperties": False,
         },

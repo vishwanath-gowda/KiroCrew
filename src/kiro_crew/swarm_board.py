@@ -282,6 +282,11 @@ class Brief(BaseModel):
     #: The run's name ("" = none): unique among the chat's runs, live or ended, so a
     #: compaction or reset cannot start the same piece of work twice.
     name: str = ""
+    #: Where the model and the budget came from, written by Kiro Crew at admission
+    #: (owner ruling R1: the person's message or the defaults, never memory). Never
+    #: taken from ``swarm_start`` arguments (``BRIEF_SOURCE_FIELDS``).
+    model_source: str = ""
+    budget_basis: str = ""
 
     def model_for(self, slot: str, role: str = "member") -> str:
         """The model slot *slot* runs on: its roster entry, else the run's model."""
@@ -313,6 +318,7 @@ class Brief(BaseModel):
             f"(at most {self.member_cap} live, {2 * self.member_cap} sessions over the run)",
             f"Time limit: {self.time_limit_min} minutes from Start",
             f"Budget: {budget}",
+            *([f"Budget basis: {self.budget_basis}"] if self.budget_basis else []),
             *(
                 [
                     f"Pre-approved raise: up to {self.pre_approved_raise:g} credits, once, "
@@ -334,7 +340,8 @@ class Brief(BaseModel):
             f"Memory: {self.memory}",
             "Model: "
             + (self.model or "the gateway's default")
-            + (f"; members in turn: {', '.join(self.member_models)}" if self.member_models else ""),
+            + (f"; members in turn: {', '.join(self.member_models)}" if self.member_models else "")
+            + (f" ({self.model_source})" if self.model_source else ""),
         ]
         if self.tools == TOOLS_OPEN:
             lines.append(
@@ -463,7 +470,17 @@ def parse_brief(args: dict[str, Any]) -> Brief:
         name=_run_name(args.get("name")),
         servers=servers,
         member_models=_model_list(args.get("member_models")),
+        model_source=_text(
+            args.get("model_source") or None, "model_source", MAX_TITLE_CHARS * 2, required=False
+        ),
+        budget_basis=_text(
+            args.get("budget_basis") or None, "budget_basis", MAX_TITLE_CHARS * 4, required=False
+        ),
     )
+
+
+#: Brief fields only Kiro Crew writes: a ``swarm_start`` or panel edit naming one is refused.
+BRIEF_SOURCE_FIELDS: Final[frozenset[str]] = frozenset({"model_source", "budget_basis"})
 
 
 #: A model id's shape: what the model pickers and kiro-cli ids use.
@@ -830,6 +847,13 @@ def append(
             _emit(event)
         for ev in follow:
             _emit(ev)
+        if written:
+            from kiro_crew import swarm_board_views
+
+            restored = swarm_board_views.publish_copy(path, events, t)
+            if restored:
+                _emit({"kind": "board_copy_restored", "who": KIRO_CREW})
+                swarm_board_views.publish_copy(path, events, t)
     return written, events
 
 
@@ -1435,6 +1459,19 @@ def _relevant(
     before: list[dict[str, Any]],
     names: dict[str, str] | None = None,
 ) -> tuple[str, bool]:
+    """:func:`_why` with the event's board seq added (``... (#523)``), for a wake."""
+    why, exempt = _why(ev, slot, before, names)
+    if why and isinstance(ev.get("seq"), int):
+        why = f"{why} (#{ev['seq']})"
+    return why, exempt
+
+
+def _why(
+    ev: dict[str, Any],
+    slot: str,
+    before: list[dict[str, Any]],
+    names: dict[str, str] | None = None,
+) -> tuple[str, bool]:
     """Why *ev* concerns member *slot* and whether it is cap-exempt; ``("", False)`` if not.
 
     Only ids, kinds and members' validated names go into the reason, never a
@@ -1503,7 +1540,9 @@ def _relevant(
                 False,
             )
     if kind == "propose":
-        return f"{who} proposed {ev.get('proposal')}: endorse, challenge or leave it", False
+        # Exempt: a proposal is what the completion rule waits on, and a voter that is
+        # never told of it cannot pass it (handoff Q4: run 4's p2 reached 5 of 8).
+        return f"{who} proposed {ev.get('proposal')}: endorse, challenge or leave it", True
     if kind == "challenge":
         mine = any(
             e.get("kind") == "propose"
@@ -1559,7 +1598,7 @@ def changes_for(events: list[dict[str, Any]], slot: str, upto: int = 0) -> list[
             continue
         if ev.get("kind") == "budget_reached" and int(ev.get("seq") or 0) < last_raise:
             continue
-        why, _ = _relevant(ev, slot, events[:i], names)
+        why, _ = _why(ev, slot, events[:i], names)
         if why:
             out.append(f"#{ev.get('seq')} {why}")
     return out
@@ -2678,6 +2717,7 @@ def member_prompt(
     scratch: str = "",
     shared: str = "",
     read_only: bool = True,
+    board: dict[str, str] | None = None,
 ) -> str:
     """The ONE starting message every member gets (5.2): no role, no plan, no leader.
 
@@ -2701,7 +2741,8 @@ def member_prompt(
         f"Tools: {brief.get('tools', TOOLS_READ_ONLY)}.",
         "",
         "How the swarm works:",
-        "- Call swarm_read first: it joins you and shows the board and what changed for you.",
+        "- Call swarm_read first: it joins you and shows the run state and what changed for "
+        "you since your last read.",
         "- swarm_post kind=post opens or joins a thread (thread id, text): agree how to split "
         "the work, share partial results, argue.",
         "- kind=finding publishes a finding with sources; the same finding id again is a new "
@@ -2763,6 +2804,31 @@ def member_prompt(
                 "the person's approval rules."
             ),
             "- The board (swarm_read / swarm_post) stays the record of the run.",
+        ]
+    if board:
+        lines += [
+            "",
+            "Reading the board:",
+            f"- The board log, {board['log']}: every board event, one JSON object per line, "
+            "oldest first; line N is the event with seq N. Kiro Crew is its only writer: read "
+            "it, never write it. Its current state (proposals with endorsement counts, checks "
+            f"with their verdicts, asks, members, budget, deadline_at) is in {board['state']}.",
+            "- Each line has v, seq, at (epoch seconds) and kind, who (a slot id such as m3, "
+            "person, facilitator or kiro-crew), plus fields by kind: post (thread, title, "
+            "text), finding (finding, version, text, sources), propose (proposal, text, "
+            "cites, voters), endorse / challenge / withdraw (proposal, text), check and "
+            "check_result (proposal, result, text: the checker's reason), ask, note, named "
+            "(name: the slot's chosen name), slot (slot, to), spend (settled, by).",
+            "- A wake names the seq of what changed (#523). Read only the lines after the last "
+            "seq you read, not the whole log: "
+            + (
+                "with fs_read on line ranges, or grep for a kind, e.g. " '"kind":"check_result".'
+                if read_only
+                else "for example jq -c 'select(.seq > 500)' on the log, or "
+                "jq -c 'select(.kind == \"check_result\")' for every check and its reason."
+            ),
+            "- swarm_read section=<threads|findings|proposals|checks|asks|notes> since=N "
+            "returns one section in one reply.",
         ]
     lines += [
         "",

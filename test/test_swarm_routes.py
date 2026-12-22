@@ -29,6 +29,15 @@ class _Slot:
         self.memory_mode = "persistent"
         self.running = False
         self._queue: list[Any] = []
+        # What the person typed in the chat: the models and budgets these tests name
+        # (owner ruling R1 admits only those).
+        self.messages: list[dict[str, Any]] = [
+            {
+                "role": "user",
+                "content": "Use model-a with model-b. Budget 50 credits, or 4 or 8.",
+                "meta": {"human": True},
+            }
+        ]
 
 
 class _State:

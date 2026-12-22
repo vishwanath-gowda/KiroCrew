@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from kiro_crew import swarm_board as sb
+from kiro_crew import swarm_board_views as sbv
 from kiro_crew import swarm_hold, swarm_mode
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,25 @@ def model_rate(model: str) -> float:
     credits = sum((i + 1) * c for i, (_, c, _s) in enumerate(recent))
     secs = sum((i + 1) * d for i, (_, _c, d) in enumerate(recent))
     return credits / secs if secs > 0 else _table_rate(model)
+
+
+def member_minute_rate(model: str) -> tuple[float, str]:
+    """``(credits per active member-turn-minute, source)`` for *model* (``swarm_sizing``).
+
+    Learned: :func:`model_rate` x 60 once a member turn of *model* has settled on this
+    gateway (member turns only, keyed by the model each member ran on). Before that,
+    the owner's table prior (``swarm_sizing.MEMBER_MINUTE_PRIOR``), else this module's
+    per-second table x 60. Never blocks (*model* already resolved and seeded).
+    """
+    from kiro_crew import swarm_sizing
+
+    recent = sorted((_MODEL_TURNS.get(model) or {}).values())[-RATE_RECENT_TURNS:]
+    if recent:
+        return model_rate(model) * 60.0, f"learned from {len(recent)} member turns"
+    prior = swarm_sizing.prior_rate(model)
+    if prior is not None:
+        return prior, "table prior"
+    return _table_rate(model) * 60.0, "table prior"
 
 
 #: Models already seeded from this gateway's past member turns (``seed_model_turns``).
@@ -290,15 +310,18 @@ WAKE_PREFIX: Final[str] = "[Swarm update]"
 _SAFE_REASON_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9 :;,.@()#_-]{1,200}$")
 
 
-def wake_text(reasons: list[str]) -> str:
+def wake_text(reasons: list[str], board: str = "") -> str:
     """The one wake formatter (5.6): Kiro Crew's words plus validated ids only.
 
     A reason that is not plain id text is dropped, so no member's free text can reach
-    another member's prompt even if a caller passed one.
+    another member's prompt even if a caller passed one. Each reason names the event's
+    board seq (``#523``); *board*, the run's board log copy Kiro Crew wrote, is named
+    so the member can read those lines (it is Kiro Crew's own path, never member text).
     """
     safe = [r for r in reasons if isinstance(r, str) and _SAFE_REASON_RE.match(r)]
     body = "; ".join(dict.fromkeys(safe)) or "the board changed"
-    return f"{WAKE_PREFIX} {body}. Call swarm_read for the board and what changed for you."
+    where = f" or read those lines in the board log {board}" if board else ""
+    return f"{WAKE_PREFIX} {body}. Call swarm_read for the run state and what changed{where}."
 
 
 #: What a facilitator wake keeps of its reasons; anything else becomes a space.
@@ -642,8 +665,17 @@ class SwarmRuntime:
         self.budgets: dict[str, _Budget] = {}
         self._dispatching: set[tuple[str, str]] = set()
         self._retry_at: dict[tuple[str, str], float] = {}
-        self._wake_pending: dict[str, list[tuple[str, bool]]] = {}
+        #: Pending wake reasons per session: ``(reason, exempt)``, or
+        #: ``(reason, exempt, True)`` once the hourly cap has held it back.
+        self._wake_pending: dict[str, list[tuple[Any, ...]]] = {}
+        #: Per run: the board log copy members read (``sbv.publish_board``).
+        self.board_paths: dict[str, str] = {}
         self._wake_sent: dict[str, list[float]] = {}
+        #: When each session last got a wake that only non-exempt reasons caused: what
+        #: the hourly cap counts (an exempt wake never uses up the cap).
+        self._wake_capped: dict[str, list[float]] = {}
+        #: Per run: wake reasons the hourly cap held back for later (never deleted).
+        self.wakes_deferred: dict[str, int] = {}
         self._draining: dict[str, float] = {}
         #: Ended roots whose members are already closed, waiting for the final settle.
         self._ended: set[str] = set()
@@ -1116,12 +1148,12 @@ class SwarmRuntime:
             if row["status"] != "evidence_missing" or mark in self._evidence_told:
                 continue
             self._evidence_told.add(mark)
+            # Ids and counts only: a citation path is member text and fails the wake
+            # formatter, which then dropped this whole reason.
             await self._wake_all(
                 root,
-                f"proposal {pid} has its endorsements but cannot pass: "
-                + "; ".join(gaps)
-                + ". Cite each source as {path, lines} and have a member other than its "
-                "author read those lines and post kind=cite_read",
+                f"proposal {pid} cannot pass yet: {len(gaps)} cited sources lack lines or a "
+                "read by another member; see its evidence_missing in swarm_read",
                 exempt=True,
             )
 
@@ -1315,7 +1347,7 @@ class SwarmRuntime:
             root, str(cur["slot"]), str(slot_row.get("session") or ""), [(sb.SLOT_CLOSED, {})]
         ):
             return  # the result is recorded once the checker is closed
-        await self.call(
+        written = await self.call(
             root,
             sb.system,
             "check_result",
@@ -1325,6 +1357,7 @@ class SwarmRuntime:
             result=result,
             text=text,
         )
+        at = f" (#{written['seq']})" if isinstance(written, dict) and written.get("seq") else ""
         audit(root, "check_result", "ok", f"{cur['proposal']} {result}")
         if result == "pass":
             await self.finish(
@@ -1336,9 +1369,13 @@ class SwarmRuntime:
             )
         else:
             await self._wake_all(
-                root, f"the check of proposal {cur['proposal']} ended: fail", exempt=True
+                root, f"the check of proposal {cur['proposal']} ended: fail{at}", exempt=True
             )
-            await self.wake_facilitator(root, f"the check of proposal {cur['proposal']} failed")
+            await self.wake_facilitator(
+                root,
+                f"the check of proposal {cur['proposal']} failed{at}: read its reason in the "
+                "board log or swarm_status section=checks and relay it",
+            )
 
     # ── dispatcher (5.3 step 4, 5.3a) ─────────────────────────────────────
 
@@ -1768,6 +1805,7 @@ class SwarmRuntime:
                 scratch=mine,
                 shared=shared,
                 read_only=brief.get("tools") != sb.TOOLS_OPEN,
+                board=sbv.board_paths(events),
             )
             if row.get("name"):
                 # A replacement keeps its slot's name: say it, so its first read uses it.
@@ -2262,29 +2300,61 @@ class SwarmRuntime:
         await self._flush_wakes(root)
 
     async def _flush_wakes(self, root: str) -> None:
+        """Deliver each pending wake of run *root* that its pacing allows.
+
+        A wake waits for the 60 s gap after the session's last wake, and a wake caused
+        only by non-exempt reasons also waits while the session has had
+        :data:`WAKE_MAX_PER_HOUR` such wakes in the last hour. Past the cap the reasons
+        stay pending and go out with the next wake that may be sent (an exempt one, or
+        the first non-exempt one once the hour frees a place): no reason is deleted
+        (handoff Q4, run 4: 23 of p2's 24 wakes were deleted here).
+        """
         now = self.clock()
+        await self._publish_board(root)
         for key in [k for k in self._wake_pending if self.index.get(k) == root]:
             pending = self._wake_pending.get(key) or []
             if not pending:
                 continue
             sent = [t for t in self._wake_sent.get(key, []) if now - t < 3600]
-            exempt = any(ex for _, ex in pending)
+            capped = [t for t in self._wake_capped.get(key, []) if now - t < 3600]
+            self._wake_sent[key] = sent
+            self._wake_capped[key] = capped
+            exempt = any(p[1] for p in pending)
             if not exempt:
                 if sent and now - sent[-1] < WAKE_MIN_GAP_SECS:
                     continue
-                if len(sent) >= WAKE_MAX_PER_HOUR:
-                    # Past the cap the change stays on the board for the next read.
-                    self._wake_pending[key] = [p for p in pending if p[1]]
+                if len(capped) >= WAKE_MAX_PER_HOUR:
+                    fresh = [p for p in pending if len(p) < 3]
+                    if fresh:
+                        self.wakes_deferred[root] = self.wakes_deferred.get(root, 0) + len(fresh)
+                        self._wake_pending[key] = [
+                            (p[0], p[1], True) if len(p) < 3 else p for p in pending
+                        ]
                     continue
-            reasons = [r for r, _ in pending]
+            reasons = [p[0] for p in pending]
             self._wake_pending.pop(key, None)
             if swarm_hold.holds_key(key):
                 for r in reasons:
                     await asyncio.to_thread(swarm_hold.add_pending, root, key, r)
                 continue
             sent.append(now)
-            self._wake_sent[key] = sent
-            await self._deliver(root, key, wake_text(reasons))
+            if not exempt:
+                capped.append(now)
+            await self._deliver(root, key, wake_text(reasons, self.board_paths.get(root, "")))
+
+    async def _publish_board(self, root: str) -> None:
+        """Make run *root*'s board log copy and state file current before a wake goes out.
+
+        ``sb.append`` publishes both under the board lock; this re-checks them (and
+        repairs a copy a member changed) so a wake never points at a line the copy lacks.
+        """
+        try:
+            path = await asyncio.to_thread(sbv.publish_board, root, self.clock())
+        except Exception:
+            logger.warning("swarm: board copy of %s not published", root, exc_info=True)
+            return
+        if path:
+            self.board_paths[root] = path
 
     async def wake_facilitator(self, root: str, reason: str, *, urgent: bool = False) -> None:
         """Wake the orchestrator about run *root*, at most once per ``WAKE_MIN_GAP_SECS``.
@@ -2926,6 +2996,19 @@ class SwarmRuntime:
         stamps: dict[str, list[float]] = {}
 
         run_model = ledger.model
+        # The model each member session ran on: a mixed roster teaches each model its
+        # own rate (handoff (b), GPT M3).
+        try:
+            brief_obj: sb.Brief | None = sb.parse_brief(sb.brief_of(events) or {})
+        except sb.SwarmError:
+            brief_obj = None
+        key_models: dict[str, str] = {}
+        for r in sb.slots_of(events).values():
+            if r["session"]:
+                named = str(r.get("model") or "")
+                if not named and brief_obj is not None:
+                    named = brief_obj.model_for(str(r["slot"]), str(r["role"]))
+                key_models[str(r["session"])] = named or run_model
 
         def _sum() -> dict[str, float]:
             from kiro_crew.dashboard.handlers.usage_spend import slot_turn_usage
@@ -2951,12 +3034,11 @@ class SwarmRuntime:
                         stamps.setdefault(key, []).append(t)
                         d = row.get("duration_ms")
                         if key != sb.chat_of(root) and isinstance(d, (int, float)):
-                            # A member turn teaches the run model's rate; the
-                            # orchestrator's never does. shortcut: a mixed
-                            # member_models roster is learned under the run's
-                            # model; key by row model if rosters become common.
+                            # A member turn teaches the rate of the model it ran on
+                            # (its usage row's, else its slot's, else the run's); the
+                            # orchestrator's never does.
                             record_member_turn(
-                                run_model,
+                                str(row.get("model") or key_models.get(key) or run_model),
                                 key,
                                 str(ts),
                                 t,
@@ -3530,7 +3612,9 @@ class SwarmRuntime:
                 continue
             # A member whose stopped turn was just continued carries on in that turn.
             if reasons and member not in continued:
-                await self._deliver(root, member, wake_text(reasons))
+                await self._deliver(
+                    root, member, wake_text(reasons, self.board_paths.get(root, ""))
+                )
 
     # ── the end (5.7) ──────────────────────────────────────────────────────
 

@@ -125,7 +125,11 @@ def _member_write_settings(confined: bool) -> dict[str, Any]:
     gate refuses, every other write on every approval mode); the open member writes
     there with no prompt and elsewhere under the person's approval rules.
     """
-    out: dict[str, Any] = {"allowedPaths": list(swarm_files.MEMBER_WRITE_SCOPES)}
+    out: dict[str, Any] = {
+        "allowedPaths": list(swarm_files.MEMBER_WRITE_SCOPES),
+        # The run's board copy (``swarm_board_log``): Kiro Crew is its only writer.
+        "deniedPaths": list(swarm_files.MEMBER_DENIED_SCOPES),
+    }
     if confined:
         out["fallbackAction"] = "deny"
     return out
@@ -151,9 +155,12 @@ remove the goal's wakes and call autonudge_stop to end this chat's patrol. Keep 
 the chat's operator notes (swarm_status names the folder: runs.json, decisions.md, \
 requests.md, permissions.md): read them on each wake. Kiro Crew writes decisions.md \
 from swarm_start reason=... and swarm_status decision=...; your workers write the rest.
-- Pick each run's model, members and budget from the models and credits the goal \
-allows, and vary the model across runs when the goal asks for independent proof; \
-pass the reason as swarm_start reason=....
+- A run's model is the one the person named, else omit it (the gateway default); its \
+budget is the person's number, else omit it (Kiro Crew's formula sets it and shows the \
+working). Never take a model or a budget from memory or an earlier chat: Kiro Crew \
+refuses one the person did not name. Pick members from how wide the question is, vary \
+the model across runs (among models the person named) when the goal asks for \
+independent proof, and pass the reason as swarm_start reason=....
 - A swarm is for an open question that gains from contrasting ideas. Help the person \
 write its brief: objective, done-when, style and a one-line reason, members at start \
 and the cap, time limit, budget (best-effort: a running turn can go over it), tools \

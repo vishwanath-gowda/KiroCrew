@@ -162,12 +162,21 @@ def test_member_specs_are_the_exact_allowlists() -> None:
     }
     assert set(read["allowedTools"]) == _tools(read) - {"fs_write"}
     assert read["toolsSettings"] == {
-        "fs_write": {"allowedPaths": [".", "../../shared"], "fallbackAction": "deny"}
+        "fs_write": {
+            "allowedPaths": [".", "../../shared"],
+            "deniedPaths": ["../../board", "../../board/**"],
+            "fallbackAction": "deny",
+        }
     }
     assert set(read["mcpServers"]) == {"kirocrew-swarm-board"}
     opened = swarm_agents.member_config(True)
     assert {"fs_write", "execute_bash", "tool_search"} <= _tools(opened)
-    assert opened["toolsSettings"] == {"fs_write": {"allowedPaths": [".", "../../shared"]}}
+    assert opened["toolsSettings"] == {
+        "fs_write": {
+            "allowedPaths": [".", "../../shared"],
+            "deniedPaths": ["../../board", "../../board/**"],
+        }
+    }
     assert "execute_bash" not in opened["allowedTools"] and "fs_write" not in opened["allowedTools"]
     assert not any(
         k.startswith("kirocrew-") and k != "kirocrew-swarm-board" for k in opened["mcpServers"]

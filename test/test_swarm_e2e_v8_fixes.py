@@ -103,7 +103,9 @@ def test_members_are_told_once_which_citation_is_missing(
     monkeypatch.setattr(rt, "_wake_all", wake_all)
     _run(rt._completion(ROOT, _events(), 1e12))
     _run(rt._completion(ROOT, _events(), 1e12))
-    assert len(told) == 1 and "a.md has no line range" in told[0]
+    # Ids and a count only: a citation path is member text the wake formatter drops.
+    assert len(told) == 1 and "proposal p1 cannot pass yet: 1 cited sources" in told[0]
+    assert srt._SAFE_REASON_RE.match(told[0])
     assert sb.run_state(_events()) == sb.STATE_RUNNING
 
 
