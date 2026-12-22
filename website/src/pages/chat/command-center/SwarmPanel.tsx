@@ -107,6 +107,7 @@ const BRIEF_FIELDS = {
   'Time limit': { group: 'limits', label: 'components.swarmMode.brief_time_limit', id: 'time-limit' },
   'Budget': { group: 'limits', label: 'components.swarmMode.brief_budget', id: 'budget' },
   'Pre-approved raise': { group: 'limits', label: 'components.swarmMode.brief_pre_raise', id: 'pre-raise' },
+  'AWS': { group: 'setup', label: 'components.swarmMode.brief_aws', id: 'aws' },
 } as const satisfies Record<string, { group: 'head' | 'setup' | 'limits'; label: string; id: string }>
 
 /** A done-when text as a list: one item per line, else per `;`-separated clause. */
@@ -196,6 +197,7 @@ function BriefEditor({ brief, onStart, starting, enabled, maxCap = 60 }: {
   const [budget, setBudget] = useState(brief.budget_credits === null ? '' : String(brief.budget_credits))
   const [tools, setTools] = useState(brief.tools)
   const [preRaise, setPreRaise] = useState(brief.pre_approved_raise ? String(brief.pre_approved_raise) : '')
+  const [blockAws, setBlockAws] = useState(Boolean(brief.block_aws))
   const field = 'w-full rounded border border-border bg-bg px-1.5 py-0.5 text-[12px]'
   return (
     <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[12px]" data-testid="swarm-brief-editor">
@@ -226,6 +228,10 @@ function BriefEditor({ brief, onStart, starting, enabled, maxCap = 60 }: {
       <label className="col-span-2">{i18nT('components.swarmMode.pre_approved_raise')}
         <input className={field} type="number" min={0} value={preRaise} placeholder="0" onChange={e => setPreRaise(e.target.value)} data-testid="swarm-brief-pre-raise" />
       </label>
+      <label className="col-span-2 flex items-center gap-1.5">
+        <input type="checkbox" checked={blockAws} onChange={e => setBlockAws(e.target.checked)} data-testid="swarm-brief-block-aws" />
+        {i18nT('components.swarmMode.block_aws')}
+      </label>
       <button
         type="button"
         className="col-span-2 mt-1 rounded-lg bg-accent px-3 py-1.5 text-[13px] font-semibold text-white disabled:opacity-50 cursor-pointer"
@@ -236,6 +242,7 @@ function BriefEditor({ brief, onStart, starting, enabled, maxCap = 60 }: {
           style, members_at_start: atStart, member_cap: cap, time_limit_min: minutes, tools,
           budget_credits: budget === '' ? null : Number(budget),
           pre_approved_raise: preRaise === '' ? 0 : Number(preRaise),
+          block_aws: blockAws,
         })}
       >{starting ? i18nT('components.swarmMode.starting') : i18nT('components.swarmMode.start')}</button>
     </div>

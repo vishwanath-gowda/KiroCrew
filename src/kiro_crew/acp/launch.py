@@ -1301,6 +1301,68 @@ def resolve_session_masks(
     return hidden, tuple(dict.fromkeys(readonly))
 
 
+def resolve_swarm_masks(
+    identity: SpawnIdentity, mode: str, harness_hidden: tuple[str, ...] = (), cwd: str = ""
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]] | None:
+    """A swarm member's ``(hidden, readonly, writable, files)`` masks, ``None`` otherwise.
+
+    ``swarm_sandbox.session_masks`` answers only for a session on a swarm member spec,
+    and fails closed itself (everything hidden). Here the answer is held to the same
+    rules :func:`resolve_session_masks` holds an edition to: hidden folders exist;
+    each re-opened folder sits strictly inside a hidden one and clear of every harness
+    mask, else it stays hidden; and a tier that cannot apply masks refuses the spawn.
+    Blocking.
+    """
+    from kiro_crew import swarm_sandbox
+    from kiro_crew.sandbox import credential_mask_applies
+
+    try:
+        masks = swarm_sandbox.session_masks(identity.session_key, cwd)
+    except Exception as exc:
+        raise SessionMaskRefused(
+            "the swarm member's sandbox could not be resolved, so it was not started"
+        ) from exc
+    if masks is None:
+        return None
+    hidden = tuple(dict.fromkeys(os.path.realpath(p) for p in masks.hidden_dirs))
+    if not hidden or not all(os.path.isabs(p) and os.path.isdir(p) for p in hidden):
+        raise SessionMaskRefused(
+            "a swarm member must run with its home folder and data home hidden, and they "
+            "could not be named, so it was not started"
+        )
+    harness = tuple(os.path.realpath(p) for p in harness_hidden)
+
+    def inside(path: str) -> bool:
+        return any(path.startswith(h.rstrip(os.sep) + os.sep) for h in hidden) and not any(
+            path == h or path.startswith(h.rstrip(os.sep) + os.sep) or h.startswith(path + os.sep)
+            for h in harness
+        )
+
+    def keep(paths: tuple[str, ...], is_file: bool = False) -> tuple[str, ...]:
+        out = []
+        for raw in paths:
+            real = os.path.realpath(raw) if isinstance(raw, str) and os.path.isabs(raw) else ""
+            ok = os.path.isfile(real) if is_file else os.path.isdir(real)
+            if real and ok and inside(real):
+                out.append(real)
+            else:
+                logger.warning("swarm member: not re-opening %r: outside its hidden folders", raw)
+        return tuple(dict.fromkeys(out))
+
+    if not credential_mask_applies(mode):
+        raise SessionMaskRefused(
+            "a swarm member must run with folders hidden, but its sandbox cannot hide them "
+            "(agent.sandbox is 'off', this host has no sandbox backend, or the gateway "
+            "already runs inside a Kiro Crew sandbox), so it was not started"
+        )
+    return (
+        hidden,
+        keep(masks.readonly_dirs),
+        keep(masks.private_dirs),
+        keep(masks.expose_files, is_file=True),
+    )
+
+
 @dataclass(frozen=True)
 class LaunchedProcess:
     """A created, still-suspended host process, and what its launch decided."""
@@ -1453,6 +1515,24 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
             "sandbox, but kiro-cli's own sandbox is on and the two cannot nest; turn "
             "kiro-cli's sandbox off so Kiro Crew's sandbox owns isolation, then start "
             "the session again"
+        )
+    # A swarm member's own masks (``swarm_sandbox``; handoff D3): ``None`` for every
+    # other session, so its spawn is unchanged. They join the edition's like any
+    # session mask, and add writable windows and read-only files of their own.
+    swarm = await asyncio.to_thread(
+        resolve_swarm_masks,
+        request.identity,
+        request.sandbox_mode,
+        tuple(request.extra_hidden_dirs),
+        str(getattr(host, "_spawn_work_dir", "") or ""),
+    )
+    if swarm is not None:
+        session_hidden = tuple(dict.fromkeys((*session_hidden, *swarm[0])))
+        session_readonly = tuple(dict.fromkeys((*session_readonly, *swarm[1])))
+        request = dataclasses.replace(
+            request,
+            extra_private_dirs=tuple(dict.fromkeys((*request.extra_private_dirs, *swarm[2]))),
+            extra_expose_files=tuple(dict.fromkeys((*request.extra_expose_files, *swarm[3]))),
         )
     if session_hidden:
         request = dataclasses.replace(

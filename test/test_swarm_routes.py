@@ -67,6 +67,8 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(routes, "daily_spend", lambda *a, **k: 0.0)
     # The ceiling is off unless a test turns it on (its own tests are in test_swarm_v1_fixes).
     monkeypatch.setattr(routes, "daily_ceiling", lambda **k: 0.0)
+    # This host's sandbox is the test's input (test_swarm_board_gate2 covers it).
+    monkeypatch.setattr(routes, "member_sandbox_refusal", lambda: "")
     srt.reset_for_tests()
     state = _State()
     rt = srt.get(state)
@@ -102,6 +104,9 @@ def _req(
         return json.loads(payload)
 
     req.json = _json  # type: ignore[method-assign]
+    # The kernel peer check attested the declared session (token_auth); the
+    # unattested case has its own tests (test_swarm_board_gate2).
+    req["peer_verified"] = True
     return req
 
 

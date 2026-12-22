@@ -287,6 +287,13 @@ class Brief(BaseModel):
     #: taken from ``swarm_start`` arguments (``BRIEF_SOURCE_FIELDS``).
     model_source: str = ""
     budget_basis: str = ""
+    #: Block AWS access (owner ruling R4): off by default, so members reach AWS through
+    #: creds-agent and the profiles in ``~/.aws/config``; on, the run's own member spec
+    #: denies creds-agent and shell AWS profile use. Production denies hold either way.
+    block_aws: bool = False
+    #: Folders members may read beyond their own and the run's (handoff D8), read-only.
+    #: A path the member sandbox hides (``swarm_sandbox.input_refusal``) is refused.
+    inputs: tuple[str, ...] = ()
 
     def model_for(self, slot: str, role: str = "member") -> str:
         """The model slot *slot* runs on: its roster entry, else the run's model."""
@@ -338,10 +345,22 @@ class Brief(BaseModel):
             f"Tools: {self.tools}"
             + (f" (servers: {', '.join(self.servers)})" if self.servers else ""),
             f"Memory: {self.memory}",
+            "AWS: "
+            + (
+                "blocked for members (Block AWS access): no creds-agent, no AWS profiles"
+                if self.block_aws
+                else "open: creds-agent and the profiles in ~/.aws/config (production "
+                "profiles stay denied; ~/.aws/credentials is hidden)"
+            ),
+            *([f"Inputs (read-only): {', '.join(self.inputs)}"] if self.inputs else []),
             "Model: "
             + (self.model or "the gateway's default")
             + (f"; members in turn: {', '.join(self.member_models)}" if self.member_models else "")
-            + (f" ({self.model_source})" if self.model_source else ""),
+            + (
+                f" ({self.model_source})"
+                if self.model_source and (self.model or self.member_models)
+                else ""
+            ),
         ]
         if self.tools == TOOLS_OPEN:
             lines.append(
@@ -470,6 +489,8 @@ def parse_brief(args: dict[str, Any]) -> Brief:
         name=_run_name(args.get("name")),
         servers=servers,
         member_models=_model_list(args.get("member_models")),
+        block_aws=_flag(args.get("block_aws"), "block_aws"),
+        inputs=_input_list(args.get("inputs")),
         model_source=_text(
             args.get("model_source") or None, "model_source", MAX_TITLE_CHARS * 2, required=False
         ),
@@ -477,6 +498,38 @@ def parse_brief(args: dict[str, Any]) -> Brief:
             args.get("budget_basis") or None, "budget_basis", MAX_TITLE_CHARS * 4, required=False
         ),
     )
+
+
+def _flag(value: Any, field: str) -> bool:
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise SwarmError("invalid_value", f"{field} must be true or false")
+    return value
+
+
+#: The most input folders a brief names.
+MAX_INPUTS: Final[int] = 20
+
+
+def _input_list(value: Any) -> tuple[str, ...]:
+    """``inputs``: absolute folder paths, at most :data:`MAX_INPUTS`. Whether each may be
+    opened to members is decided where the run starts (``swarm_sandbox``)."""
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)) or len(value) > MAX_INPUTS:
+        raise SwarmError("invalid_value", f"inputs is a list of at most {MAX_INPUTS} folders")
+    out: list[str] = []
+    for item in value:
+        if (
+            not isinstance(item, str)
+            or not item.startswith("/")
+            or len(item) > MAX_CITATION_PATH_CHARS
+            or "\x00" in item
+        ):
+            raise SwarmError("invalid_value", "each input is an absolute folder path")
+        out.append(os.path.normpath(item))
+    return tuple(dict.fromkeys(out))
 
 
 #: Brief fields only Kiro Crew writes: a ``swarm_start`` or panel edit naming one is refused.
@@ -2805,6 +2858,17 @@ def member_prompt(
             ),
             "- The board (swarm_read / swarm_post) stays the record of the run.",
         ]
+    if brief.get("inputs"):
+        lines.append(
+            "- Inputs you may read (read-only): " + ", ".join(map(str, brief["inputs"])) + ". "
+            "Other folders of this host's home and data home read as empty."
+        )
+    lines.append(
+        "- AWS access is blocked for this run: creds-agent and AWS profiles are refused."
+        if brief.get("block_aws")
+        else "- AWS: get credentials with creds-agent, or use a profile in ~/.aws/config. "
+        "Production profiles are denied; ~/.aws/credentials is hidden."
+    )
     if board:
         lines += [
             "",

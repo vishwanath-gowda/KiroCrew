@@ -65,11 +65,8 @@
       "*[ \t\n;&|(`'\"/]codex)*",
       "codex[;&|\n\\]*",
       "*[ \t\n;&|(`'\"/]codex[;&|\n\\]*",
-      "*.aws/config*",
       "*.aws/credentials*",
-      "*AWS_CONFIG_FILE*",
-      "*AWS_SHARED_CREDENTIALS_FILE*",
-      "*credential_process*"
+      "*AWS_SHARED_CREDENTIALS_FILE*"
     ]
   },
   "tools": {

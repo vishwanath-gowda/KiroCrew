@@ -1553,6 +1553,21 @@ class SwarmRuntime:
             )
         # Read before the session exists: its eager spawn starts the member's servers.
         free_before = await asyncio.to_thread(swarm_mode.host_free_gb)
+        # Its first spawn happens inside create_session, before the board names it:
+        # the sandbox finds it by its title (``swarm_sandbox``), so even that spawn
+        # runs with the member's masks (handoff D3).
+        from kiro_crew import swarm_sandbox
+
+        start_ev = sb.start_event(events) or {}
+        swarm_sandbox.expect_member(
+            title,
+            swarm_sandbox.MemberPlace(
+                files=str(start_ev.get("files") or ""),
+                slot=sid,
+                inputs=tuple(brief.get("inputs") or ()),
+                block_aws=bool(brief.get("block_aws")),
+            ),
+        )
         try:
             await sc.prewarm_enabled_check()
             created = await sc.create_session(
@@ -1567,6 +1582,7 @@ class SwarmRuntime:
                 swarm_member_open=True,
             )
         except sc.SessionControlError as exc:
+            swarm_sandbox.forget_member(title)
             await self.call(
                 root,
                 sb.transition,
@@ -1614,7 +1630,10 @@ class SwarmRuntime:
         self.dispatch_refusals.pop((root, sid), None)
         swarm_mode.invalidate_daily(root)
         audit(root, "dispatched", "ok", f"{sid} -> {key} by swarm dispatcher")
-        placed = await self._place(root, sid, key)
+        try:
+            placed = await self._place(root, sid, key)
+        finally:
+            swarm_sandbox.forget_member(title)
         if not placed:
             return
         rec = swarm_hold.record(root)

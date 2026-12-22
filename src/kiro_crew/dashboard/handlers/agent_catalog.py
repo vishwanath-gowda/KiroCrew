@@ -112,7 +112,7 @@ def _is_background_only(agent: AgentInfo) -> bool:
     declare its own ``kirocrew-lite.json`` under ``.kiro/agents`` and that is
     the user's file, an ordinary choice like any other project template.
     """
-    if agent.filename.startswith(swarm_mode.RUN_MEMBER_PREFIX):
+    if agent.filename.startswith((swarm_mode.RUN_MEMBER_PREFIX, swarm_mode.RUN_MEMBER_READ_PREFIX)):
         return True  # a swarm run's own member spec, opened only by the dispatcher
     return agent.kirocrew_owned and agent.filename in _BACKGROUND_ONLY_FILES
 

@@ -359,6 +359,30 @@ def member_config(open_tools: bool, servers_only: tuple[str, ...] | None = None)
 
 #: A run's own open member spec, when its brief names a server allowlist.
 RUN_MEMBER_PREFIX: Final[str] = "kirocrew-swarm-member-open-r"  # swarm_mode's, kept equal
+#: A run's own read-only member spec (a run with Block AWS access on).
+RUN_MEMBER_READ_PREFIX: Final[str] = "kirocrew-swarm-member-read-r"  # swarm_mode's, kept equal
+
+#: What a run with Block AWS access on denies its members, on top of the stock
+#: member profile (owner ruling R4): every creds-agent tool, and shell use of an AWS
+#: profile or credential command. AWS stays open for every other run.
+BLOCK_AWS_MCP_DENIES: Final[tuple[str, ...]] = ("@creds-agent", "@local-creds-agent-mcp")
+BLOCK_AWS_COMMAND_DENIES: Final[tuple[str, ...]] = (
+    "aws",
+    "aws *",
+    "*[ \t\n;&|(`'\"/]aws *",
+    "*--profile*",
+    "*AWS_PROFILE*",
+    "*AWS_CONFIG_FILE*",
+    "*AWS_SHARED_CREDENTIALS_FILE*",
+    "*AWS_ACCESS_KEY_ID*",
+    "*AWS_SESSION_TOKEN*",
+    "*credential_process*",
+    "ada",
+    "ada *",
+    "*[ \t\n;&|(`'\"/]ada *",
+    "*boto3*",
+    "*.aws/*",
+)
 
 
 def person_server_names() -> list[str]:
@@ -366,38 +390,72 @@ def person_server_names() -> list[str]:
     return sorted(k for k in _person_servers() if not is_mail_server(k))
 
 
-def run_member_agent(servers: tuple[str, ...]) -> str:
-    """The name of the open member spec for *servers* (stable for the same list)."""
+def run_member_agent(
+    servers: tuple[str, ...], *, open_tools: bool = True, block_aws: bool = False
+) -> str:
+    """The name of a run's own member spec (stable for the same inputs).
+
+    The digest covers everything that changes the spec or its deny profile (servers,
+    Block AWS access), so two live runs that differ in either never share, and so
+    never overwrite, one spec or profile (review: Opus M5).
+    """
     import hashlib
 
-    digest = hashlib.sha256(",".join(sorted(servers)).encode("utf-8")).hexdigest()[:8]
-    return f"{RUN_MEMBER_PREFIX}{digest}"
+    key = ",".join(sorted(servers)) + ("|block-aws" if block_aws else "")
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
+    return f"{RUN_MEMBER_PREFIX if open_tools else RUN_MEMBER_READ_PREFIX}{digest}"
 
 
-def install_run_member_spec(servers: tuple[str, ...]) -> str:
-    """Write the open member spec carrying only *servers*, and its deny profile; its name.
+def install_run_member_spec(
+    servers: tuple[str, ...], *, open_tools: bool = True, block_aws: bool = False
+) -> str:
+    """Write a run's own member spec and its deny profile; its name.
 
-    The spec is the open member's with the person servers narrowed. The governance
-    profile bound to ``kirocrew-swarm-member-open`` is copied, bound to the new name,
-    so the same denies hold (``mirror_deny_profile``). Raises ``OSError`` or
-    ``ValueError`` when either cannot be written.
+    The spec is the stock member's (open with the person servers narrowed to
+    *servers*, or read-only). The governance profile bound to the stock member is
+    copied and bound to the new name, so the same denies hold (``mirror_deny_profile``);
+    with *block_aws* the copy also denies every creds-agent tool and shell AWS use.
+    Raises ``OSError`` or ``ValueError`` when either cannot be written.
     """
     from kiro_crew.config.loader_snapshots import publish_materialized_agents
-    from kiro_crew.swarm_mode import SWARM_MEMBER_OPEN_AGENT
+    from kiro_crew.swarm_mode import SWARM_MEMBER_OPEN_AGENT, SWARM_MEMBER_READ_AGENT
 
-    name = run_member_agent(servers)
-    config = member_config(True, servers_only=servers)
+    name = run_member_agent(servers, open_tools=open_tools, block_aws=block_aws)
+    config = member_config(open_tools, servers_only=(servers or None) if open_tools else None)
     config["name"] = name
+    if block_aws:
+        policy = dict(config.get("managedToolPolicy") or {})
+        policy["excludeServers"] = sorted(
+            {*policy.get("excludeServers", []), "creds-agent", "local-creds-agent-mcp"}
+        )
+        config["managedToolPolicy"] = policy
+        for server in ("creds-agent", "local-creds-agent-mcp"):
+            config["mcpServers"].pop(server, None)
+        config["tools"] = [t for t in config["tools"] if not t.startswith("@creds-agent")]
     agent_mod.kiro_agents_dir_path().mkdir(parents=True, exist_ok=True)
     path = agent_mod.kiro_agents_dir_path() / f"{name}.json"
     auto_approve.write_governed_spec(path, config, source="install_run_member_spec")
-    mirror_deny_profile(SWARM_MEMBER_OPEN_AGENT, name)
+    base = SWARM_MEMBER_OPEN_AGENT if open_tools else SWARM_MEMBER_READ_AGENT
+    mirror_deny_profile(
+        base,
+        name,
+        extra_mcp=BLOCK_AWS_MCP_DENIES if block_aws else (),
+        extra_commands=BLOCK_AWS_COMMAND_DENIES if block_aws else (),
+    )
     publish_materialized_agents([name])
     return name
 
 
-def mirror_deny_profile(base_agent: str, agent: str) -> None:
-    """Copy the profile bound to *base_agent* as one bound to *agent* (same denies)."""
+def mirror_deny_profile(
+    base_agent: str,
+    agent: str,
+    *,
+    extra_mcp: tuple[str, ...] = (),
+    extra_commands: tuple[str, ...] = (),
+) -> None:
+    """Copy the profile bound to *base_agent* as one bound to *agent* (same denies),
+    with *extra_mcp* and *extra_commands* added to its ``mcp`` and ``commands`` deny
+    lists. A profile whose lists are not deny lists is refused (``ValueError``)."""
     import json
     import os
 
@@ -413,7 +471,15 @@ def mirror_deny_profile(base_agent: str, agent: str) -> None:
         raise ValueError(f"{stem}.json is not a profile")
     data["bind"] = {"type": "task", "id": agent}
     data["name"] = agent
-    target = directory / f"{stem}-{agent.removeprefix(RUN_MEMBER_PREFIX)}.json"
+    for section, extra in (("mcp", extra_mcp), ("commands", extra_commands)):
+        if not extra:
+            continue
+        block = data.get(section)
+        if not isinstance(block, dict) or block.get("mode") != "deny":
+            raise ValueError(f"{stem}.json has no {section} deny list to add to")
+        block["deny"] = list(dict.fromkeys([*(block.get("deny") or []), *extra]))
+    suffix = agent.removeprefix(RUN_MEMBER_PREFIX).removeprefix(RUN_MEMBER_READ_PREFIX)
+    target = directory / f"{stem}-{suffix}.json"
     text = json.dumps(data, indent=2) + "\n"
     try:
         if target.read_text(encoding="utf-8") == text:

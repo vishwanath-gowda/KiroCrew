@@ -73,6 +73,12 @@ def _session_masks_need_cold_start(key: str) -> bool:
     from kiro_crew.platform.interfaces import SpawnIdentity
 
     try:
+        from kiro_crew import swarm_sandbox
+
+        # A swarm member is always masked (``swarm_sandbox``): never a pooled process
+        # spawned for no session (review: Opus M1). ``None`` for every other key.
+        if swarm_sandbox.member_place(key) is not None:
+            return True
         ask = getattr(current_context().sandbox, "session_masks", None)
         return bool(ask(SpawnIdentity(key)).hidden_dirs) if ask is not None else False
     except PlatformCompositionError:

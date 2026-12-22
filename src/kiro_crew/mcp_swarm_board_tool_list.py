@@ -141,6 +141,16 @@ _TOOLS: list[dict[str, Any]] = [
                     "type": "number",
                     "description": "Best-effort credit budget: only a number the person gave in this chat (otherwise refused, budget_not_named). Omit it and Kiro Crew sets it from the formula members x credits per member-minute x minutes x 0.5 and shows the working in the brief.",
                 },
+                "block_aws": {
+                    "type": "boolean",
+                    "description": "Block AWS access for this run's members (default false: AWS is open through creds-agent and the profiles in ~/.aws/config, production profiles always denied). Only when the person asks.",
+                },
+                "inputs": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "items": {"type": "string", "maxLength": 400},
+                    "description": "Absolute folders members may read (read-only) beyond their own and the run's folders: earlier runs' files, deliverables, data the objective names. Members cannot read other folders of this host's data home or home folder; a folder holding something hidden (sessions, other chats, credentials) is refused.",
+                },
                 "evidence": {
                     "type": "string",
                     "enum": ["none", "lines"],

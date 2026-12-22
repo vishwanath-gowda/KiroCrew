@@ -60,9 +60,10 @@ _LAUNCH_COMMANDS = [
     "sh -c 'kirocrew cron add --every 60'",
     "$(which kiro-cli) chat x",
     "codex exec x",
-    "cat ~/.aws/config",
-    "AWS_CONFIG_FILE=/tmp/c aws s3 ls",
-    "grep credential_process /etc/aws",
+    # The credentials file stays denied; ~/.aws/config, AWS_CONFIG_FILE and
+    # credential_process are open (owner ruling R4: _AWS_CONFIG_COMMANDS).
+    "cat ~/.aws/credentials",
+    "AWS_SHARED_CREDENTIALS_FILE=/tmp/c aws s3 ls",
 ]
 _WRITE_COMMANDS = [
     "cr --parent HEAD^",
@@ -73,6 +74,9 @@ _WRITE_COMMANDS = [
 ]
 _READ_COMMANDS = [
     "ls -la",
+    "cat ~/.aws/config",
+    "AWS_CONFIG_FILE=/tmp/c aws s3 ls",
+    "grep credential_process /etc/aws",
     "raw read /Some/Page",
     "aws s3 ls --profile dev",
     "ls /w/kirocrew-dev/swarm-runs/run-1",

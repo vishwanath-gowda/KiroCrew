@@ -292,6 +292,16 @@ def chat_runtime_cap(*, sharing_enabled: bool, configured: int) -> int:
     return max(CHAT_RUNTIME_CAP, int(configured))
 
 
+def _is_swarm_member(session_key: str) -> bool:
+    """Whether *session_key* is a swarm member session (always cold-started, masked)."""
+    try:
+        from kiro_crew import swarm_sandbox
+
+        return swarm_sandbox.member_place(session_key) is not None
+    except Exception:
+        return False
+
+
 def chat_sharing_ineligible_reason(
     *,
     session_key: str | None,
@@ -329,6 +339,9 @@ def chat_sharing_ineligible_reason(
     """
     if not sharing_enabled:
         return "sharing_disabled"
+    if session_key and _is_swarm_member(session_key):
+        # Its masks are its own (``swarm_sandbox``): never another session's process.
+        return "swarm_member_sandbox"
     if backend not in ACP_BACKENDS_CHAT_RUNTIME_SHARING:
         return "backend_not_chat_shareable"
     if not harness_enabled:

@@ -54,6 +54,8 @@ export interface SwarmBrief {
   members_at_start: number; member_cap: number; time_limit_min: number; budget_credits: number | null; pre_approved_raise?: number
   memory: string; tools: string; quiet_secs: number; max_checks: number; check_limit_min: number
   model?: string; member_models?: string[]; name?: string
+  /** Block AWS access for this run's members (default off: AWS open, production denied). */
+  block_aws?: boolean; inputs?: string[]
 }
 export interface SwarmBoard {
   exists: boolean

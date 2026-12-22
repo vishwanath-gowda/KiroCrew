@@ -1331,6 +1331,10 @@ async def api_swarm_facilitator(request: web.Request) -> web.Response:
             if bad_model is not None:
                 audit(root, "brief", "denied", "model_unavailable")
                 return bad_model
+            bad_input = await asyncio.to_thread(inputs_refusal, brief)
+            if bad_input:
+                audit(root, "brief", "denied", "input_hidden")
+                return _refuse("input_refused", bad_input, 409)
             # The model's and the budget's source (owner ruling R1), before anything is
             # recorded: one rule for a proposed brief and an auto-start alike.
             sized = await _sized_brief(slot, brief, rt)
@@ -1589,6 +1593,28 @@ async def _member_read(
     return view
 
 
+#: Rollback lever for the attested-caller rule below, read per request: set
+#: ``KIROCREW_SWARM_MEMBER_ATTEST=0`` in the gateway's environment to admit an
+#: unattested member call again (the board then trusts the declared key, as before).
+MEMBER_ATTEST_ENV: Final[str] = "KIROCREW_SWARM_MEMBER_ATTEST"
+
+
+def member_caller_attested(request: web.Request) -> bool:
+    """Whether the member call's declared session is attested, not only declared.
+
+    Over the unix socket the kernel peer check must have verified the declared key
+    as the peer process's own session (``peer_verified``); over TCP loopback a
+    verified ``X-Session-Token`` must bind it (``unattested_session_key`` False). A
+    peer whose tenancy is unknown (a process detached from its session's tree) is
+    refused, where other internal routes still admit it.
+    """
+    import os
+
+    if os.environ.get(MEMBER_ATTEST_ENV, "1") == "0":
+        return True
+    return request.get("peer_verified") is True or request.get("unattested_session_key") is False
+
+
 async def api_swarm_member(request: web.Request) -> web.Response:
     """POST /api/swarm/member -- a member's (or checker's) read and post."""
     from kiro_crew.dashboard.handlers.work_ledger import _caller_key
@@ -1600,6 +1626,17 @@ async def api_swarm_member(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     assert key is not None
+    if not member_caller_attested(request):
+        # Kiro Crew is the board's only writer, and it stamps each event with the
+        # caller's identity: a key only the caller's own word vouches for is refused,
+        # so a member's shell cannot post as another member (review: Opus M2).
+        audit(key, "member_call", "denied", "caller_unattested")
+        return _refuse(
+            "caller_unattested",
+            "this call's session is not attested by the kernel peer check or a verified "
+            "session token, so the swarm board does not take it",
+            403,
+        )
     state = request.app["state"]
     rt = _runtime(request)
     slot = state.get_slot(key)
@@ -1796,7 +1833,46 @@ async def _start_gates(state: Any, chat: str, operation: str) -> web.Response | 
     if why:
         audit(chat, operation, "denied", "backend")
         return _refuse("backend_not_accepted", why, 409)
+    why = await asyncio.to_thread(member_sandbox_refusal)
+    if why:
+        audit(chat, operation, "denied", "sandbox_required")
+        return _refuse("sandbox_required", why, 409)
     return None
+
+
+def member_sandbox_refusal() -> str:
+    """Why this host cannot run swarm members, or ``""`` (handoff D3).
+
+    Every member runs with its home folder and data home hidden; a host whose sandbox
+    tier or backend cannot hide them would refuse each member's spawn, so Start is
+    refused up front with the reason. Blocking.
+    """
+    from kiro_crew.sandbox import credential_mask_applies
+    from kiro_crew.sandbox_tiers import configured_sandbox_mode
+
+    try:
+        mode = configured_sandbox_mode()
+        applies = credential_mask_applies(mode)
+    except Exception:
+        return "the sandbox could not be checked, so no member could be started hidden"
+    if applies:
+        return ""
+    return (
+        "swarm members run with the home folder and data home hidden, and this host's "
+        f"sandbox (agent.sandbox: {mode}) cannot hide folders: turn the sandbox on, or run "
+        "the swarm on a host whose sandbox works"
+    )
+
+
+def inputs_refusal(brief: sb.Brief, files: str = "") -> str:
+    """The first of *brief*'s inputs members may not read, as a refusal, or ``""``."""
+    from kiro_crew import swarm_sandbox
+
+    for path in brief.inputs:
+        why = swarm_sandbox.input_refusal(path, files)
+        if why:
+            return why
+    return ""
 
 
 def _run_files_root(state: Any, key: str) -> str:
@@ -1821,25 +1897,39 @@ def _member_spec_for(brief: sb.Brief) -> tuple[dict[str, Any], str]:
     from kiro_crew.agent_materialization import swarm_agents
 
     if brief.tools != sb.TOOLS_OPEN:
-        return {"servers": [], "servers_scope": "none (read-only run)"}, ""
+        extra: dict[str, Any] = {"servers": [], "servers_scope": "none (read-only run)"}
+        if not brief.block_aws:
+            return extra, ""
+        try:
+            agent = swarm_agents.install_run_member_spec((), open_tools=False, block_aws=True)
+        except (OSError, ValueError) as exc:
+            return {}, f"the run's member spec could not be written: {exc}"
+        why = deny_profile_refusal_for([agent])
+        return ({**extra, "member_agent": agent}, "") if not why else ({}, why)
     have = swarm_agents.person_server_names()
-    if not brief.servers:
-        # An empty list means every configured server: say so where it is recorded,
-        # so it is not read as "none" (e2e v4, GPT m1).
-        return {"servers": have, "servers_scope": f"all configured servers ({len(have)})"}, ""
     unknown = [s for s in brief.servers if s not in have]
     if unknown:
         return {}, (
             f"servers names {', '.join(unknown)}, which the person's merged agent spec does "
             f"not have (it has: {', '.join(have) or 'none'})"
         )
+    if not brief.servers and not brief.block_aws:
+        # An empty list means every configured server: say so where it is recorded,
+        # so it is not read as "none" (e2e v4, GPT m1).
+        return {"servers": have, "servers_scope": f"all configured servers ({len(have)})"}, ""
     try:
-        agent = swarm_agents.install_run_member_spec(brief.servers)
+        agent = swarm_agents.install_run_member_spec(brief.servers, block_aws=brief.block_aws)
     except (OSError, ValueError) as exc:
         return {}, f"the run's member spec could not be written: {exc}"
     why = deny_profile_refusal_for([agent])
     if why:
         return {}, why
+    if not brief.servers:
+        return {
+            "servers": have,
+            "servers_scope": f"all configured servers ({len(have)})",
+            "member_agent": agent,
+        }, ""
     return {
         "servers": list(brief.servers),
         "servers_scope": f"named in the brief ({len(brief.servers)})",
@@ -1874,6 +1964,10 @@ async def _start_run(
         audit(key, "auto_start" if auto else "start", "denied", "servers")
         return _refuse("unknown_server", bad, 409)
     files = await asyncio.to_thread(_run_files_root, state, key)
+    bad_input = await asyncio.to_thread(inputs_refusal, brief, files)
+    if bad_input:
+        audit(key, "auto_start" if auto else "start", "denied", "input_hidden")
+        return _refuse("input_refused", bad_input, 409)
     # One admission at a time on the gateway: the ceiling check and the start append
     # are one step, so no Start, auto-start or dispatch passes against the same spend.
     async with admission() as admitted:

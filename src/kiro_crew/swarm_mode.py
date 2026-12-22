@@ -496,11 +496,14 @@ def worker_agent_for(state: Any, caller_key: str, agent: str, agent_kind: str) -
 
 #: The name prefix of a run's own open member spec (a brief with a server allowlist).
 RUN_MEMBER_PREFIX: Final[str] = "kirocrew-swarm-member-open-r"
+RUN_MEMBER_READ_PREFIX: Final[str] = "kirocrew-swarm-member-read-r"
 
 
 def is_member_agent(name: object) -> bool:
     """Whether *name* is a swarm member spec: the two stock ones or a run's own."""
-    return isinstance(name, str) and (name in MEMBER_AGENTS or name.startswith(RUN_MEMBER_PREFIX))
+    return isinstance(name, str) and (
+        name in MEMBER_AGENTS or name.startswith((RUN_MEMBER_PREFIX, RUN_MEMBER_READ_PREFIX))
+    )
 
 
 def member_keys_of_root(state: Any, root: str) -> list[str]:
