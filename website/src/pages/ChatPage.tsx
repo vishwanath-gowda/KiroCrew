@@ -37,6 +37,7 @@ import { useSwarmModeSwitch } from './chat/page/swarmModeSwitch'
 import { SwarmModeChip } from '../components/SwarmModeChip'
 import ConductorModeEffect from '../components/crew/ConductorModeEffect'
 import { crewModeRoot, crewRootOf, mateRootOf, showsAsCrewMode } from '../lib/crewMode'
+import { swarmRootOf } from '../lib/swarmMode'
 import { useCrewMode } from '../hooks/usePreviewFlag'
 import { useCrewRoot } from '../components/crew/useCrewRoot'
 import { useSteerDelivery, useRefusedPress, useRegenerate } from './chat/page/turnActions'
@@ -758,7 +759,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const currentCrewRoot = crewRootOf(currentSlot)
   // ChatTitleOverlay shows the worker breadcrumb for a Crew worker and for a
   // crewmate's session, which its Bot's Sessions tab lists.
-  const workerBreadcrumb = !!currentCrewRoot || !!mateRootOf(currentSlot)
+  // A Swarm mode member's session shows its breadcrumb back to its Swarm mode chat.
+  const workerBreadcrumb = !!currentCrewRoot || !!mateRootOf(currentSlot) || !!swarmRootOf(currentSlot)
   const { rootClosed: crewRootClosedRaw } = useCrewRoot(currentCrewRoot)
   const crewRootClosed = !!currentCrewRoot && crewRootClosedRaw
   // From the chip press to the first message the transcript shows the Crew Mode

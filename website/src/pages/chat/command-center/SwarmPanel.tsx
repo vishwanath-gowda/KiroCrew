@@ -22,11 +22,11 @@
  * Its own component: `ConductorModeCrewPanel` is not edited. It calls only the
  * swarm routes (`GET/POST /api/chat/slots/{slot}/swarm...`).
  */
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../../api/client'
 import type { SwarmBoard, SwarmBrief, SwarmPost, SwarmProposal, SwarmRun, SwarmSlot, SwarmWorker } from '../../../types/swarm'
-import { accentFor, groupByAuthor, roleOf } from './swarmAttribution'
+import { accentFor, authorId, capNames, groupByAuthor, roleOf } from './swarmAttribution'
 import type { SwarmAuthorRole } from './swarmAttribution'
 import { useAppDispatch, useAppStore } from '../../../store'
 import { i18nT } from '../../../i18n/t'
@@ -35,6 +35,7 @@ import { useConfirm } from '../../../components/ConfirmDialog'
 import type { ConfirmOptions } from '../../../components/ConfirmDialog'
 import { errMessage } from '../../../utils/thunkError'
 import { timeAgo } from '../../../utils/timeAgo'
+import { compareText, fmtDateTime, fmtTime } from '../../../i18n/format'
 import { openCrewSession, reopenCrewSession } from './CrewWorkerList'
 import SwarmFilesTab from './SwarmFilesTab'
 
@@ -455,10 +456,21 @@ function RoleChip({ id, roles }: { id: string; roles: Roles }) {
   return <span className="rounded border border-border px-1 text-[10px] leading-4 text-muted shrink-0" data-testid="swarm-msg-role">{roleLabel[roleOf(id, roles)]()}</span>
 }
 
+/** A message's own post time: the clock time (with the date when not today), the full ISO time in the tooltip. */
+function MsgTime({ at }: { at: number }) {
+  const d = new Date(at * 1000)
+  const iso = d.toISOString()
+  const today = d.toDateString() === new Date().toDateString()
+  const text = today
+    ? fmtTime(d)
+    : fmtDateTime(d)
+  return <time className="text-[10px] tabular-nums text-muted" dateTime={iso} title={`${iso} (${timeAgo(at)})`} data-testid="swarm-msg-time">{text}</time>
+}
+
 /** One author's run of consecutive messages: one header, then a row per message. */
 function MessageGroup({ id, posts, roles }: { id: string; posts: Post[]; roles: Roles }) {
   const person = id === 'person'
-  const accent = `var(${accentFor(id)})`
+  const accent = accentFor(id)
   return (
     <li className={`rounded border-l-[3px] px-2 py-1 ${person ? 'bg-accent-subtle ml-4' : 'bg-bg'}`} style={{ borderLeftColor: accent }}
       data-testid={`swarm-msg-group-${id}`} data-author-role={roleOf(id, roles)}>
@@ -472,8 +484,8 @@ function MessageGroup({ id, posts, roles }: { id: string; posts: Post[]; roles: 
           <li key={p.seq} className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]" data-testid={`swarm-msg-${p.seq}`}>
             {(p.tag || p.at) && (
               <span className="mr-1.5 inline-flex items-center gap-1 align-middle">
+                {p.at ? <MsgTime at={p.at} /> : null}
                 {p.tag && <span className="rounded bg-bg-hover px-1 text-[10px] leading-4 text-muted" data-testid="swarm-msg-tag">{p.tag}</span>}
-                {p.at ? <time className="text-[10px] text-muted" dateTime={new Date(p.at * 1000).toISOString()} title={new Date(p.at * 1000).toLocaleString()}>{timeAgo(p.at)}</time> : null}
               </span>
             )}
             {p.text}
@@ -484,24 +496,39 @@ function MessageGroup({ id, posts, roles }: { id: string; posts: Post[]; roles: 
   )
 }
 
-function QueueView({ q, open, onToggle, canPost, onPost, posting, roles }: {
-  q: Queue; open: boolean; onToggle: () => void; canPost: boolean; onPost: (text: string) => Promise<void>; posting: boolean; roles: Roles
+function QueueView({ q, total, open, onToggle, canPost, onPost, posting, roles }: {
+  q: Queue; total: number; open: boolean; onToggle: () => void; canPost: boolean; onPost: (text: string) => Promise<void>; posting: boolean; roles: Roles
 }) {
   const [text, setText] = useState('')
   const [sent, setSent] = useState(false)
   const last = q.posts[q.posts.length - 1]
-  const people = [...new Set(q.posts.map(p => who(p.who)))]
+  const people = capNames([...new Set(q.posts.map(p => who(p.who)))])
   const lastAt = q.posts.reduce((m, p) => Math.max(m, p.at ?? 0), 0)
+  // The open card's own scroller starts at the newest message and follows new
+  // ones while the person is at the bottom; scrolled up, it stays where they are.
+  const scroller = useRef<HTMLDivElement | null>(null)
+  const atBottom = useRef(true)
+  useLayoutEffect(() => {
+    if (!open) { atBottom.current = true; return }
+    const el = scroller.current
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight
+  }, [open, q.posts.length])
   return (
     <li className="rounded-md border border-border bg-card text-card-fg shadow-sm" data-testid={`swarm-queue-${q.id}`}>
       <button type="button" className="w-full rounded-md text-left px-2.5 py-2 cursor-pointer hover:bg-bg-hover" onClick={onToggle} aria-expanded={open} data-testid={`swarm-queue-toggle-${q.id}`}>
         <div className="flex items-start gap-2">
           <svg aria-hidden="true" viewBox="0 0 10 10" className={`mt-1 h-2.5 w-2.5 shrink-0 fill-current text-muted ${open ? 'rotate-90' : ''}`}><path d="M3 1l5 4-5 4z" /></svg>
           <span className="font-semibold break-words [overflow-wrap:anywhere] min-w-0" data-testid={`swarm-queue-title-${q.id}`}>{q.title}</span>
-          <span className="ml-auto text-[11px] text-muted shrink-0" data-testid={`swarm-queue-count-${q.id}`}>{q.posts.length} {i18nT('components.swarmMode.messages')}</span>
+          <span className="ml-auto text-[11px] text-muted shrink-0" data-testid={`swarm-queue-count-${q.id}`}>
+            {total === q.posts.length ? `${q.posts.length} ${i18nT('components.swarmMode.messages')}` : i18nT('components.swarmMode.messages_filtered', { n: q.posts.length, total })}
+          </span>
         </div>
         <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-muted">
-          {people.length > 0 && <span className="break-words min-w-0" data-testid={`swarm-queue-people-${q.id}`}>{people.join(', ')}</span>}
+          {people.shown.length > 0 && (
+            <span className="break-words min-w-0" data-testid={`swarm-queue-people-${q.id}`}>
+              {people.shown.join(', ')}{people.more > 0 ? ` ${i18nT('components.swarmMode.and_more', { n: people.more })}` : ''}
+            </span>
+          )}
           {lastAt > 0 && <span className="shrink-0">{i18nT('components.swarmMode.last_activity')}: {timeAgo(lastAt)}</span>}
         </div>
         {!open && last && (
@@ -512,9 +539,15 @@ function QueueView({ q, open, onToggle, canPost, onPost, posting, roles }: {
       </button>
       {open && (
         <div className="border-t border-border px-2.5 pt-2 pb-2" data-testid={`swarm-queue-posts-${q.id}`}>
-          <ol className="space-y-1.5">
-            {groupByAuthor(q.posts as Post[]).map(g => <MessageGroup key={g.posts[0].seq} id={g.id} posts={g.posts} roles={roles} />)}
-          </ol>
+          {/* Bounded: a long thread scrolls inside its card, so the other cards and the reply box stay on screen. */}
+          <div ref={scroller} tabIndex={0} role="region" aria-label={i18nT('components.swarmMode.thread_messages', { t: q.title })}
+            className="max-h-[60cqh] min-h-[6rem] overflow-y-auto overscroll-contain pr-1 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+            onScroll={e => { const el = e.currentTarget; atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24 }}
+            data-testid={`swarm-queue-scroll-${q.id}`}>
+            <ol className="space-y-1.5">
+              {groupByAuthor(q.posts as Post[]).map(g => <MessageGroup key={g.posts[0].seq} id={g.id} posts={g.posts} roles={roles} />)}
+            </ol>
+          </div>
           {canPost && (
             <form className="mt-2 flex gap-1" onSubmit={e => { e.preventDefault(); if (!text.trim()) return; void onPost(text.trim()).then(() => { setText(''); setSent(true) }) }}>
               <input className="min-w-0 flex-1 rounded border border-border bg-bg px-1.5 py-0.5 text-[12px]" value={text} onChange={e => { setText(e.target.value); setSent(false) }}
@@ -529,16 +562,85 @@ function QueueView({ q, open, onToggle, canPost, onPost, posting, roles }: {
   )
 }
 
+interface Author { id: string; name: string }
+
+/** Everyone who wrote in *queues*: the person, then the facilitator, then the rest by slot. */
+function activityAuthors(queues: Queue[]): Author[] {
+  const names = new Map<string, string>()
+  for (const q of queues) for (const p of q.posts) names.set(authorId(p), who(p.who))
+  const rank = (id: string) => (id === 'person' ? 0 : roleOf(id, {}) === 'facilitator' ? 1 : 2)
+  return [...names].map(([id, name]) => ({ id, name }))
+    .sort((x, y) => rank(x.id) - rank(y.id) || compareText(x.id, y.id))
+}
+
+/**
+ * Activity's filter by author: a button opens a checkbox per author (the person
+ * and the facilitator included); picking any narrows every queue to those
+ * authors' messages and hides queues with none. Clear drops the filter. Escape
+ * closes the list and returns focus to its button.
+ */
+function AuthorFilter({ authors, picked, onChange, roles }: {
+  authors: Author[]; picked: ReadonlySet<string>; onChange: (next: ReadonlySet<string>) => void; roles: Roles
+}) {
+  const [open, setOpen] = useState(false)
+  const toggleRef = useRef<HTMLButtonElement | null>(null)
+  const flip = (id: string) => {
+    const next = new Set(picked)
+    if (next.has(id)) next.delete(id); else next.add(id)
+    onChange(next)
+  }
+  const names = authors.filter(a => picked.has(a.id)).map(a => a.name)
+  const btn = 'rounded border border-border px-2 py-0.5 text-[12px] cursor-pointer hover:bg-bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent'
+  return (
+    <div className="mb-2" data-testid="swarm-filter">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button ref={toggleRef} type="button" className={btn} aria-expanded={open} aria-controls="swarm-filter-list" onClick={() => setOpen(!open)} data-testid="swarm-filter-toggle">
+          {i18nT('components.swarmMode.filter_by_agent')}{picked.size > 0 ? ` (${picked.size})` : ''}
+        </button>
+        {picked.size > 0 && (
+          <>
+            <span className="min-w-0 truncate text-[11px] text-muted" data-testid="swarm-filter-summary" title={names.join(', ')}>
+              {i18nT('components.swarmMode.filter_showing', { names: capNames(names, 3).shown.join(', ') + (names.length > 3 ? ` ${i18nT('components.swarmMode.and_more', { n: names.length - 3 })}` : '') })}
+            </span>
+            <button type="button" className={btn} onClick={() => onChange(new Set())} data-testid="swarm-filter-clear">{i18nT('components.swarmMode.filter_clear')}</button>
+          </>
+        )}
+      </div>
+      {open && (
+        <fieldset id="swarm-filter-list" className="mt-1 flex max-h-48 flex-wrap gap-x-3 gap-y-1 overflow-y-auto rounded border border-border bg-card px-2 py-1.5" data-testid="swarm-filter-list"
+          onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); toggleRef.current?.focus() } }}>
+          <legend className="sr-only">{i18nT('components.swarmMode.filter_by_agent')}</legend>
+          {authors.map(a => (
+            <label key={a.id} className="inline-flex items-center gap-1 cursor-pointer" data-testid={`swarm-filter-option-${a.id}`}>
+              <input type="checkbox" checked={picked.has(a.id)} onChange={() => flip(a.id)} data-testid={`swarm-filter-${a.id}`} />
+              <span aria-hidden="true" className="inline-block h-2 w-2 rounded-full shrink-0" style={{ background: accentFor(a.id) }} />
+              <span className="font-semibold">{a.name}</span>
+              <span className="text-[10px] text-muted">{roleLabel[roleOf(a.id, roles)]()}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+    </div>
+  )
+}
+
 function ActivityTab({ b, act, viewingOld }: { b: SwarmBoard; act: ReturnType<typeof useAct>; viewingOld: boolean }) {
   const [openId, setOpenId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const canPost = ['running', 'verifying'].includes(b.state) && !viewingOld
-  const queues: Queue[] = (b.threads ?? []).map(t => ({ id: `t-${t.thread}`, title: t.title, posts: t.posts }))
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
+  const all: Queue[] = (b.threads ?? []).map(t => ({ id: `t-${t.thread}`, title: t.title, posts: t.posts }))
   const notes = [
     ...(b.asks ?? []).map(a => ({ ...a, tag: i18nT('components.swarmMode.tag_ask') })),
     ...(b.notes ?? []).map(x => ({ ...x, tag: i18nT('components.swarmMode.tag_note') })),
   ].sort((x, y) => x.seq - y.seq)
-  queues.push({ id: 'notes', title: i18nT('components.swarmMode.queue_notes'), posts: notes, note: true })
+  all.push({ id: 'notes', title: i18nT('components.swarmMode.queue_notes'), posts: notes, note: true })
+  const authors = activityAuthors(all)
+  // A pick that no longer writes here (another run on screen) filters nothing.
+  const active = new Set([...picked].filter(id => authors.some(a => a.id === id)))
+  const queues = active.size === 0 ? all
+    : all.map(q => ({ ...q, posts: q.posts.filter(p => active.has(authorId(p))) })).filter(q => q.posts.length > 0)
+  const totals = new Map(all.map(q => [q.id, q.posts.length]))
   const post = async (q: Queue, text: string) => {
     if (q.note) await act.mutateAsync({ action: 'post', body: { note: text } })
     else await act.mutateAsync({ action: 'post', body: { thread: q.id.slice(2), text } })
@@ -547,8 +649,10 @@ function ActivityTab({ b, act, viewingOld }: { b: SwarmBoard; act: ReturnType<ty
   return (
     <div className="px-3 py-2 text-[12px]" data-testid="swarm-threads">
       {act.isError && <ErrorNotice variant="inline" message={errMessage(act.error)} />}
+      {authors.length > 1 && <AuthorFilter authors={authors} picked={active} onChange={setPicked} roles={b} />}
+      {active.size > 0 && queues.length === 0 && <p className="text-muted" data-testid="swarm-filter-empty">{i18nT('components.swarmMode.filter_empty')}</p>}
       <ul className="space-y-2" data-testid="swarm-asks">
-        {queues.map(q => <QueueView key={q.id} q={q} open={openId === q.id} onToggle={() => setOpenId(openId === q.id ? null : q.id)}
+        {queues.map(q => <QueueView key={q.id} q={q} total={totals.get(q.id) ?? q.posts.length} open={openId === q.id} onToggle={() => setOpenId(openId === q.id ? null : q.id)}
           canPost={canPost} posting={act.isPending} onPost={text => post(q, text)} roles={b} />)}
       </ul>
       {canPost && (
@@ -731,7 +835,8 @@ export default function SwarmPanel({ root }: { root: string }) {
           ))}
         </div>
       </div>
-      <div className="flex-1 overflow-y-auto" role="tabpanel" data-testid={`swarm-tabpanel-${tab}`}>
+      {/* A size container, so an open Activity card can cap its height at a share of the panel (60cqh). */}
+      <div className="flex-1 overflow-y-auto [container-type:size]" role="tabpanel" data-testid={`swarm-tabpanel-${tab}`}>
         {tab === 'status' && <StatusTab b={b} act={act} raiseTo={raiseTo} setRaiseTo={setRaiseTo} viewingOld={viewingOld} onOpen={openMember} confirm={confirm} />}
         {tab === 'agents' && <AgentsTab b={b} root={root} onOpen={openMember} onReopen={reopenMember} />}
         {tab === 'activity' && <ActivityTab b={b} act={act} viewingOld={viewingOld} />}

@@ -40,3 +40,9 @@ export function isSwarmRoot(slot: object | null | undefined): boolean {
   if (row.agent_kind === 'member' || typeof row.agent !== 'string') return false
   return row.agent === (facilitator || 'kirocrew-swarm') && swarmAgents.has(row.agent)
 }
+
+/** The Swarm mode chat `row` belongs to (a member, checker or worker it created):
+ *  the server's `swarm_root` stamp (`swarm_mode.stamp_member_rows`), `''` otherwise. */
+export function swarmRootOf(row: { swarm_root?: string | null } | null | undefined): string {
+  return row?.swarm_root || ''
+}

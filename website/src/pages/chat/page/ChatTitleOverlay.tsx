@@ -23,6 +23,8 @@ import { useLabelTip } from '../../../components/InstantTip'
 import { i18nT } from '../../../i18n/t'
 import { uiLocation } from '../../../uiLocations/uiLocation'
 import { crewRootOf, mateRootOf } from '../../../lib/crewMode'
+import { swarmRootOf } from '../../../lib/swarmMode'
+import { SwarmMemberBreadcrumb } from '../../../components/SwarmMemberBreadcrumb'
 import { platformShortcut } from '../../../utils/platform'
 import { historySearchHint } from '../../../components/chatHistorySearch/searchShortcut'
 
@@ -115,6 +117,10 @@ export default function ChatTitleOverlay({
   // breadcrumb, back to the mate.
   const currentMateRoot = currentCrewRoot ? '' : mateRootOf(currentSlot)
   const breadcrumbRoot = currentCrewRoot || currentMateRoot
+  // A Swarm mode member, checker or worker: its own breadcrumb in the same spot,
+  // back to its Swarm mode chat. Only on a row with neither Crew Mode stamp.
+  const currentSwarmRoot = breadcrumbRoot ? '' : swarmRootOf(currentSlot)
+  const crumbRoot = breadcrumbRoot || currentSwarmRoot
   const searchHint = historySearchHint()
   // The chat's history search, the shortcut's visible way in.
   const searchButton = (
@@ -158,10 +164,12 @@ export default function ChatTitleOverlay({
         {/* A Crew Mode worker in the main pane: the breadcrumb replaces the title
             row on every width (on a phone it sits under the shell bar), so whose
             worker this is and the way back are always on screen. */}
-        {breadcrumbRoot && currentSlot && (
+        {crumbRoot && currentSlot && (
           <div className={`relative pr-4 ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : 'pl-4'} pt-[9px] pb-2 flex items-center bg-bg border-b border-border`} data-testid="crew-worker-header">
             {/* Keyed by member: a reopen-failed notice belongs to the member it was about. */}
-            <CrewWorkerBreadcrumb key={currentSlot.key} root={breadcrumbRoot} worker={currentSlot} mate={!!currentMateRoot} />
+            {breadcrumbRoot
+              ? <CrewWorkerBreadcrumb key={currentSlot.key} root={breadcrumbRoot} worker={currentSlot} mate={!!currentMateRoot} />
+              : <SwarmMemberBreadcrumb key={currentSlot.key} root={currentSwarmRoot} member={currentSlot} />}
             {/* A phone has Search in the shell bar's ⋯ menu (MobileTopBar). */}
             {!isMobile && <span className="ml-1.5 flex shrink-0">{searchButton}</span>}
             {/* The panel's open control, which the title row carries and the
@@ -179,7 +187,7 @@ export default function ChatTitleOverlay({
             )}
           </div>
         )}
-        {!titleInTopbar && !breadcrumbRoot && (
+        {!titleInTopbar && !crumbRoot && (
         <div style={headerColorStyle} className={`@container/chathead relative pr-1.5 pt-[9px] pb-2 flex items-center gap-2 bg-bg pointer-events-none ${headerColorStyle && headerBand ? 'chat-header-colored' : ''} transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : isMobile ? (embedMode === 'chat' ? 'pl-4' : 'pl-3') : 'pl-5'}`}>
           {/* Divider between toggle and title — ALWAYS mounted and
               absolute (zero width, no flex-gap participation) so it can

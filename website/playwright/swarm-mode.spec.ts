@@ -646,6 +646,89 @@ test.describe('Swarm mode', { tag: '@swarm-mode' }, () => {
     expect(JSON.stringify(early.json)).toContain('waits on S1')
   })
 
+  test('member breadcrumb back to the Swarm chat; Activity times, bounded cards, author filter', async () => {
+    test.setTimeout(RUN_TIMEOUT_MS)
+    const root = await openNewChat(page)
+    await turnOnSwarm(page)
+    await recordBrief(page, root, { members_at_start: 3, member_cap: 3 })
+    await page.getByTestId('swarm-start').click()
+    await expectState(page, 'running')
+    const keys = await joinWhenDispatched(page, root, ['m1', 'm2', 'm3'])
+    // One long thread, as on a live 26-member run, and a short one.
+    const order = ['m1', 'm2', 'm3'] as const
+    for (let i = 0; i < 60; i++) {
+      const s = order[i % 3]
+      await memberPost(keys[s], { kind: 'post', thread: 'long', title: 'A long thread', text: `Point ${i + 1} from ${s}.` })
+    }
+    await memberPost(keys.m2, { kind: 'post', thread: 'short', title: 'A short thread', text: 'Only grace here.' })
+    await memberPost(keys.m3, { kind: 'ask', text: 'Should the answer cover the mobile app?' })
+
+    // Ask 2 and 3: every message has its own time; the open card scrolls inside itself.
+    await tab(page, 'activity')
+    await expect(page.getByTestId('swarm-queue-count-t-long')).toContainText('60', STATE_WAIT)
+    await page.getByTestId('swarm-queue-toggle-t-long').click()
+    const longPosts = page.getByTestId('swarm-queue-posts-t-long')
+    const times = longPosts.getByTestId('swarm-msg-time')
+    await expect(times).toHaveCount(60)
+    for (const i of [0, 1, 30, 59]) {
+      await expect(times.nth(i)).toHaveAttribute('datetime', /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/)
+      await expect(times.nth(i)).toHaveText(/\d/)
+    }
+    await expect(times.nth(1)).toHaveAttribute('title', /^\d{4}-\d\d-\d\dT.*Z \(/)
+    const scroller = page.getByTestId('swarm-queue-scroll-t-long')
+    const tabpanel = page.getByTestId('swarm-tabpanel-activity')
+    const [sb, pb] = [await scroller.boundingBox(), await tabpanel.boundingBox()]
+    expect(sb!.height).toBeLessThanOrEqual(pb!.height * 0.61)
+    expect(await scroller.evaluate(el => el.scrollHeight > el.clientHeight + 100)).toBe(true)
+    // It opens at the newest message, and the reply box and the cards after it stay on screen.
+    await expect(longPosts.getByText('Point 60 from m3.')).toBeInViewport()
+    await expect(page.getByTestId('swarm-queue-input-t-long')).toBeInViewport()
+    await expect(page.getByTestId('swarm-queue-t-short')).toBeInViewport()
+    if (process.env.SWARM_UX_ACTIVITY_SHOT) await page.screenshot({ path: process.env.SWARM_UX_ACTIVITY_SHOT })
+
+    // Ask 4: filter by author, by keyboard.
+    const toggle = page.getByTestId('swarm-filter-toggle')
+    await toggle.focus()
+    await page.keyboard.press('Enter')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.getByTestId('swarm-filter-list')).toContainText('grace')
+    await page.getByTestId('swarm-filter-m2').focus()
+    await page.keyboard.press('Space')
+    await expect(page.getByTestId('swarm-filter-m2')).toBeChecked()
+    await expect(page.getByTestId('swarm-queue-count-t-long')).toHaveText('20 of 60 messages')
+    await expect(longPosts.getByTestId('swarm-msg-author')).toHaveText(['grace'])
+    await expect(longPosts.getByTestId('swarm-msg-time')).toHaveCount(20)
+    await expect(page.getByTestId('swarm-queue-t-short')).toBeVisible()
+    // Nothing from grace in the notes queue: it drops out while the filter is on.
+    await expect(page.getByTestId('swarm-queue-notes')).toHaveCount(0)
+    await expect(page.getByTestId('swarm-filter-summary')).toHaveText('Showing grace')
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('swarm-filter-list')).toHaveCount(0)
+    await expect(toggle).toBeFocused()
+    if (process.env.SWARM_UX_FILTER_SHOT) await page.screenshot({ path: process.env.SWARM_UX_FILTER_SHOT })
+    await page.getByTestId('swarm-filter-clear').focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('swarm-queue-count-t-long')).toHaveText('60 messages')
+    await expect(page.getByTestId('swarm-queue-notes')).toBeVisible()
+
+    // Ask 1: Agents > Open shows the member with a breadcrumb back to this chat,
+    // which reopens it with the Swarm panel.
+    await tab(page, 'agents')
+    await page.getByTestId('swarm-open-m1').click()
+    await expect(page).toHaveURL(url => url.searchParams.get('sid') === keys.m1, STATE_WAIT)
+    const crumb = page.getByTestId('swarm-member-breadcrumb')
+    await expect(crumb).toBeVisible(STATE_WAIT)
+    await expect(page.getByTestId('crew-worker-breadcrumb')).toHaveCount(0)
+    await expect(page.getByTestId('swarm-breadcrumb-member')).toHaveAttribute('aria-current', 'page')
+    if (process.env.SWARM_UX_BREADCRUMB_SHOT) await page.screenshot({ path: process.env.SWARM_UX_BREADCRUMB_SHOT })
+    await page.getByTestId('swarm-breadcrumb-root').click()
+    await expect(page).toHaveURL(url => url.searchParams.get('sid') === root, STATE_WAIT)
+    await expect(panel(page)).toBeVisible(STATE_WAIT)
+    await expect(page.getByTestId('swarm-member-breadcrumb')).toHaveCount(0)
+    await stopRun(page)
+    await expectState(page, 'stopped')
+  })
+
   test('Stop ends a running swarm and closes its members', async () => {
     test.setTimeout(RUN_TIMEOUT_MS)
     const root = await openNewChat(page)

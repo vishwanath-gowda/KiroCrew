@@ -9,12 +9,12 @@ import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 
 import { api } from '../api/client'
-import { isSwarmAgent, isSwarmRoot, resetSwarmCatalog, setSwarmCatalog, swarmAgent } from '../lib/swarmMode'
+import { isSwarmAgent, isSwarmRoot, resetSwarmCatalog, setSwarmCatalog, swarmAgent, swarmRootOf } from '../lib/swarmMode'
 import { setCrewModeCatalog, resetCrewModeCatalog, withoutConductors, crewModeView } from '../lib/crewMode'
 import { SwarmModeChip } from '../components/SwarmModeChip'
 import SwarmPanel from '../pages/chat/command-center/SwarmPanel'
 import type { SwarmBoard } from '../types/swarm'
-import { AUTHOR_ACCENTS, accentFor, groupByAuthor, roleOf } from '../pages/chat/command-center/swarmAttribution'
+import { accentFor, capNames, groupByAuthor, hueFor, roleOf } from '../pages/chat/command-center/swarmAttribution'
 
 const AGENTS = ['kirocrew-swarm', 'kirocrew-swarm-member-open', 'kirocrew-swarm-member-read']
 
@@ -478,17 +478,97 @@ describe('swarm message attribution', () => {
     expect(roleOf('person', b)).toBe('person')
     expect(roleOf('w-acme', b)).toBe('worker')
   })
-  it('gives one slot the same theme color every time and distinct members distinct ones', () => {
+  it('gives one slot the same color every time and spreads nearby slots apart', () => {
     expect(accentFor('m1')).toBe(accentFor('m1'))
     expect(accentFor('w-acme')).toBe(accentFor('w-acme'))
-    const members = ['m1', 'm2', 'm3', 'm4', 'm5'].map(accentFor)
-    expect(new Set(members).size).toBe(5)
-    for (const id of ['m1', 'c2', 'w-acme', 'zz']) expect(AUTHOR_ACCENTS).toContain(accentFor(id))
-    expect(accentFor('person')).toBe('--accent')
-    expect(accentFor('m1').startsWith('--')).toBe(true)
+    const ids = Array.from({ length: 26 }, (_, i) => `m${i + 1}`)
+    expect(new Set(ids.map(accentFor)).size).toBe(26)
+    const gap = (a: string, b: string) => { const d = Math.abs(hueFor(a) - hueFor(b)); return Math.min(d, 360 - d) }
+    // The repeats seen live on a 26-member run: m3/m4/m13/m14 now sit well apart.
+    for (const [a, b] of [['m3', 'm4'], ['m4', 'm13'], ['m4', 'm14'], ['m3', 'm13'], ['m13', 'm14']]) expect(gap(a, b)).toBeGreaterThan(30)
+    for (let i = 1; i < 26; i++) expect(gap(`m${i}`, `m${i + 1}`)).toBeGreaterThan(90)
+    expect(hueFor('c1')).not.toBe(hueFor('m1'))
+    expect(accentFor('person')).toBe('var(--accent)')
+    expect(accentFor('facilitator')).toBe('var(--muted-strong)')
+    expect(accentFor('m1')).toContain('var(--text)')
+  })
+  it('caps a name list and counts the rest', () => {
+    expect(capNames(['a', 'b'])).toEqual({ shown: ['a', 'b'], more: 0 })
+    expect(capNames(Array.from({ length: 26 }, (_, i) => `m${i}`))).toEqual({ shown: ['m0', 'm1', 'm2', 'm3', 'm4', 'm5'], more: 20 })
   })
   it('groups consecutive messages from one author', () => {
     const g = groupByAuthor([{ who: 'ada', slot: 'm1' }, { who: 'ada', slot: 'm1' }, { who: 'c1' }, { who: 'ada', slot: 'm1' }])
     expect(g.map(x => [x.id, x.posts.length])).toEqual([['m1', 2], ['c1', 1], ['m1', 1]])
+  })
+})
+
+describe('Swarm member breadcrumb facts', () => {
+  it('names the Swarm mode chat a member row belongs to', () => {
+    expect(swarmRootOf({ swarm_root: 'root-1' })).toBe('root-1')
+    expect(swarmRootOf({ crew_root: 'c' } as never)).toBe('')
+    expect(swarmRootOf(undefined)).toBe('')
+  })
+})
+
+describe('SwarmPanel Activity: times, bounded cards, author filter', () => {
+  const posts = Array.from({ length: 40 }, (_, i) => ({ seq: i + 1, who: `name${(i % 8) + 1}`, slot: `m${(i % 8) + 1}`, text: `msg ${i + 1}`, at: 1_800_000_000 + i * 60 }))
+  const board = (): SwarmBoard => ({
+    exists: true, state: 'running', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 },
+    slots: Array.from({ length: 8 }, (_, i) => ({ slot: `m${i + 1}`, name: `name${i + 1}`, role: 'member' as const, state: 'bound', session: `s${i}`, attempts: 1, replaced: false, reason: '', interrupted: [] })),
+    threads: [
+      { thread: 'big', title: 'Big', posts: [...posts, { seq: 41, who: 'person', slot: 'person', text: 'from me', at: 1_800_003_000 }] },
+      { thread: 'small', title: 'Small', posts: [{ seq: 50, who: 'name2', slot: 'm2', text: 'only m2', at: 1_800_004_000 }] },
+    ],
+    asks: [{ seq: 60, who: 'facilitator', slot: 'facilitator', text: 'relay', at: 1_800_005_000 }], notes: [],
+  })
+
+  it('stamps every message with its own time and caps the participant line', async () => {
+    renderPanel(board())
+    fireEvent.click(await screen.findByTestId('swarm-tab-activity'))
+    expect(screen.getByTestId('swarm-queue-people-t-big')).toHaveTextContent(/^name1, name2, name3, name4, name5, name6 and 3 more$/)
+    fireEvent.click(screen.getByTestId('swarm-queue-toggle-t-big'))
+    const times = within(screen.getByTestId('swarm-queue-posts-t-big')).getAllByTestId('swarm-msg-time')
+    expect(times).toHaveLength(41)
+    expect(times[1].getAttribute('dateTime')).toBe(new Date((1_800_000_000 + 60) * 1000).toISOString())
+    expect(times[1].getAttribute('title')).toContain(new Date((1_800_000_000 + 60) * 1000).toISOString())
+    expect(times[1].textContent).not.toBe('')
+    // The open card scrolls inside itself; the reply box sits outside the scroller.
+    const scroller = screen.getByTestId('swarm-queue-scroll-t-big')
+    expect(scroller.className).toContain('overflow-y-auto')
+    expect(scroller.className).toContain('max-h-[60cqh]')
+    expect(scroller.tabIndex).toBe(0)
+    expect(within(scroller).queryByTestId('swarm-queue-input-t-big')).toBeNull()
+    expect(screen.getByTestId('swarm-queue-input-t-big')).toBeTruthy()
+  })
+
+  it('narrows threads and messages to the picked authors and clears', async () => {
+    renderPanel(board())
+    fireEvent.click(await screen.findByTestId('swarm-tab-activity'))
+    const toggle = screen.getByTestId('swarm-filter-toggle')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+    const options = within(screen.getByTestId('swarm-filter-list')).getAllByRole('checkbox')
+    // The person first, the facilitator next, then members by slot number.
+    expect(screen.getAllByTestId(/^swarm-filter-option-/).map(e => e.getAttribute('data-testid'))).toEqual(
+      ['person', 'facilitator', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8'].map(id => `swarm-filter-option-${id}`))
+    expect(options).toHaveLength(10)
+    fireEvent.click(screen.getByTestId('swarm-filter-m2'))
+    expect(screen.getByTestId('swarm-queue-count-t-big')).toHaveTextContent('5 of 41 messages')
+    expect(screen.getByTestId('swarm-queue-t-small')).toBeTruthy()
+    expect(screen.queryByTestId('swarm-queue-notes')).toBeNull()
+    fireEvent.click(screen.getByTestId('swarm-filter-person'))
+    fireEvent.click(screen.getByTestId('swarm-queue-toggle-t-big'))
+    const open = within(screen.getByTestId('swarm-queue-posts-t-big'))
+    // m2's five messages now run together under one header, each with its own time.
+    expect(open.getAllByTestId('swarm-msg-author').map(e => e.textContent)).toEqual(['name2', 'you'])
+    expect(open.getAllByTestId('swarm-msg-time')).toHaveLength(6)
+    expect(screen.getByTestId('swarm-filter-summary')).toHaveTextContent('Showing you, name2')
+    // Escape closes the list and gives focus back to its button.
+    fireEvent.keyDown(screen.getByTestId('swarm-filter-m2'), { key: 'Escape' })
+    expect(screen.queryByTestId('swarm-filter-list')).toBeNull()
+    expect(document.activeElement).toBe(toggle)
+    fireEvent.click(screen.getByTestId('swarm-filter-clear'))
+    expect(screen.getByTestId('swarm-queue-count-t-big')).toHaveTextContent('41 messages')
+    expect(screen.getByTestId('swarm-queue-notes')).toBeTruthy()
   })
 })
