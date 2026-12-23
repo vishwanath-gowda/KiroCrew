@@ -418,7 +418,6 @@ def install_run_member_spec(
     Raises ``OSError`` or ``ValueError`` when either cannot be written.
     """
     from kiro_crew.config.loader_snapshots import publish_materialized_agents
-    from kiro_crew.swarm_mode import SWARM_MEMBER_OPEN_AGENT, SWARM_MEMBER_READ_AGENT
 
     name = run_member_agent(servers, open_tools=open_tools, block_aws=block_aws)
     config = member_config(open_tools, servers_only=(servers or None) if open_tools else None)
@@ -435,15 +434,35 @@ def install_run_member_spec(
     agent_mod.kiro_agents_dir_path().mkdir(parents=True, exist_ok=True)
     path = agent_mod.kiro_agents_dir_path() / f"{name}.json"
     auto_approve.write_governed_spec(path, config, source="install_run_member_spec")
-    base = SWARM_MEMBER_OPEN_AGENT if open_tools else SWARM_MEMBER_READ_AGENT
+    mirror_run_deny_profile(name, block_aws=block_aws)
+    publish_materialized_agents([name])
+    return name
+
+
+def mirror_run_deny_profile(agent: str, *, block_aws: bool = False) -> bool:
+    """Re-copy a run's own member profile from its stock member, Block AWS denies kept.
+
+    The base is the stock member the run spec was made from (open or read-only, by
+    the spec name's prefix), and *block_aws* adds :data:`BLOCK_AWS_MCP_DENIES` and
+    :data:`BLOCK_AWS_COMMAND_DENIES` again, so a re-copy at dispatch or heartbeat never
+    drops them (B3, smoke on a256c83). ``False`` (nothing written) for a name that is
+    not a run's own spec. Raises as :func:`mirror_deny_profile`.
+    """
+    from kiro_crew.swarm_mode import SWARM_MEMBER_OPEN_AGENT, SWARM_MEMBER_READ_AGENT
+
+    if agent.startswith(RUN_MEMBER_PREFIX):
+        base = SWARM_MEMBER_OPEN_AGENT
+    elif agent.startswith(RUN_MEMBER_READ_PREFIX):
+        base = SWARM_MEMBER_READ_AGENT
+    else:
+        return False
     mirror_deny_profile(
         base,
-        name,
+        agent,
         extra_mcp=BLOCK_AWS_MCP_DENIES if block_aws else (),
         extra_commands=BLOCK_AWS_COMMAND_DENIES if block_aws else (),
     )
-    publish_materialized_agents([name])
-    return name
+    return True
 
 
 def mirror_deny_profile(

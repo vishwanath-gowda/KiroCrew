@@ -63,6 +63,8 @@ export interface SwarmBoard {
   error?: string
   brief?: SwarmBrief
   brief_lines?: string[]
+  /** The brief's AWS line for Block AWS off and on (the card shows the ticked one before Start). */
+  brief_aws_lines?: { open: string; blocked: string }
   started_at?: number
   deadline?: number
   seconds_left?: number | null

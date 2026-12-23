@@ -143,7 +143,7 @@ _TOOLS: list[dict[str, Any]] = [
                 },
                 "block_aws": {
                     "type": "boolean",
-                    "description": "Block AWS access for this run's members (default false: AWS is open through creds-agent and the profiles in ~/.aws/config, production profiles always denied). Only when the person asks.",
+                    "description": "Block AWS access for this run's members (default false: AWS is open through creds-agent, ~/.aws/config readable, production profiles always denied). Only when the person asks.",
                 },
                 "inputs": {
                     "type": "array",

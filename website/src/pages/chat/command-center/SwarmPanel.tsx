@@ -187,8 +187,10 @@ function BriefCard({ lines }: { lines: string[] }) {
   )
 }
 
-function BriefEditor({ brief, onStart, starting, enabled, maxCap = 60 }: {
+function BriefEditor({ brief, onStart, starting, enabled, maxCap = 60, onBlockAws }: {
   brief: SwarmBrief; onStart: (edits: Partial<SwarmBrief>) => void; starting: boolean; enabled: boolean; maxCap?: number
+  /** Told each time the Block AWS box changes, so the card above shows it before Start. */
+  onBlockAws?: (blocked: boolean) => void
 }) {
   const [style, setStyle] = useState(brief.style)
   const [atStart, setAtStart] = useState(brief.members_at_start)
@@ -229,7 +231,7 @@ function BriefEditor({ brief, onStart, starting, enabled, maxCap = 60 }: {
         <input className={field} type="number" min={0} value={preRaise} placeholder="0" onChange={e => setPreRaise(e.target.value)} data-testid="swarm-brief-pre-raise" />
       </label>
       <label className="col-span-2 flex items-center gap-1.5">
-        <input type="checkbox" checked={blockAws} onChange={e => setBlockAws(e.target.checked)} data-testid="swarm-brief-block-aws" />
+        <input type="checkbox" checked={blockAws} onChange={e => { setBlockAws(e.target.checked); onBlockAws?.(e.target.checked) }} data-testid="swarm-brief-block-aws" />
         {i18nT('components.swarmMode.block_aws')}
       </label>
       <button
@@ -284,6 +286,13 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld, onOpen, confirm }:
   const research = b.brief?.style === 'research'
   const ended = ['accepted', 'stopped', 'expired'].includes(b.state)
   const sessionOf = (slot: string) => (b.slots ?? []).find(s => s.slot === slot)?.session ?? ''
+  // The Block AWS box as ticked in the editor, shown on the card before Start (F5): the
+  // card is the brief as recorded, and this is the one pending edit it reflects.
+  const [pendingAws, setPendingAws] = useState<{ run: number; blocked: boolean } | null>(null)
+  const awsLines = b.brief_aws_lines
+  const pending = pendingAws && pendingAws.run === (b.run ?? 1) && b.state === 'proposed' ? pendingAws : null
+  const briefLines = (b.brief_lines ?? []).map(line =>
+    pending && awsLines && line.startsWith('AWS: ') ? (pending.blocked ? awsLines.blocked : awsLines.open) : line)
   const confirmStop = async () => {
     const spent = n((b.spend?.settled ?? 0) + (b.spend?.in_flight ?? 0))
     const ok = await confirm({
@@ -382,10 +391,11 @@ function StatusTab({ b, act, raiseTo, setRaiseTo, viewingOld, onOpen, confirm }:
       </div>
       {b.state !== 'proposed' && <BoardRecord b={b} />}
       <Section title={i18nT('components.swarmMode.brief')} testId="swarm-brief">
-        <BriefCard lines={b.brief_lines ?? []} />
+        <BriefCard lines={briefLines} />
         {b.state === 'proposed' && b.brief && !viewingOld && (
           <div className="mt-2">
             <BriefEditor key={b.run ?? 1} brief={b.brief} maxCap={b.max_member_cap} enabled={b.start_enabled !== false} starting={act.isPending}
+              onBlockAws={blocked => setPendingAws({ run: b.run ?? 1, blocked })}
               onStart={edits => act.mutate({ action: 'start', body: { brief: edits } })} />
           </div>
         )}

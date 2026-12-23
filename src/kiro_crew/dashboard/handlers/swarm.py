@@ -1142,8 +1142,9 @@ async def _formula_fields(brief: sb.Brief) -> dict[str, Any]:
         ]
         for m in dict.fromkeys(models):
             swarm_runtime.seed_model_turns(m)
+        run_model = swarm_runtime._resolve_model(brief.model)
         floor = swarm_runtime.smallest_budget(
-            brief, 0.0, swarm_runtime.model_rate(swarm_runtime._resolve_model(brief.model))
+            brief, 0.0, swarm_runtime.model_rate(run_model), run_model
         )
         return swarm_sizing.formula_budget(
             models, brief.time_limit_min, swarm_runtime.member_minute_rate, floor
@@ -1604,15 +1605,32 @@ def member_caller_attested(request: web.Request) -> bool:
 
     Over the unix socket the kernel peer check must have verified the declared key
     as the peer process's own session (``peer_verified``); over TCP loopback a
-    verified ``X-Session-Token`` must bind it (``unattested_session_key`` False). A
-    peer whose tenancy is unknown (a process detached from its session's tree) is
-    refused, where other internal routes still admit it.
+    verified ``X-Session-Token`` must bind it (``unattested_session_key`` False); and
+    a call from a pooled board server (one gatewayd backend serving every member's
+    stub) carries the calling member's signed per-session token in its caller block,
+    which must verify to the declared key (``session_key_is_attested``). Without the
+    last arm only the member whose stub spawned its own backend was attested (B2,
+    smoke on a256c83). A peer with none of these is refused, where other internal
+    routes still admit it. Blocking on the token arm (a file read): call it off the
+    event loop.
     """
     import os
 
+    from kiro_crew.session_token_sig import verify_session_token
+
     if os.environ.get(MEMBER_ATTEST_ENV, "1") == "0":
         return True
-    return request.get("peer_verified") is True or request.get("unattested_session_key") is False
+    if request.get("peer_verified") is True or request.get("unattested_session_key") is False:
+        return True
+    declared = request.headers.get("X-Session-Key", "")
+    token = request.headers.get("X-Session-Token", "")
+    if not isinstance(declared, str) or not isinstance(token, str) or not token:
+        return False
+    declared = declared.strip().removeprefix("dashboard:")
+    # The token is minted for the provider's key; the fold is the lossless
+    # ``dashboard:`` strip ``_caller_key`` applies, so both spellings of one session match.
+    attested = verify_session_token(token).removeprefix("dashboard:")
+    return bool(declared) and attested == declared
 
 
 async def api_swarm_member(request: web.Request) -> web.Response:
@@ -1626,7 +1644,7 @@ async def api_swarm_member(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     assert key is not None
-    if not member_caller_attested(request):
+    if not await asyncio.to_thread(member_caller_attested, request):
         # Kiro Crew is the board's only writer, and it stamps each event with the
         # caller's identity: a key only the caller's own word vouches for is refused,
         # so a member's shell cannot post as another member (review: Opus M2).
@@ -1800,7 +1818,8 @@ async def start_floor_refusal(brief: sb.Brief, rt: swarm_runtime.SwarmRuntime) -
     if brief.budget_credits is None:
         return ""
     rate = await asyncio.to_thread(swarm_runtime.model_rate_prior, brief.model, rt.clock())
-    floor = swarm_runtime.smallest_budget(brief, 0.0, rate)
+    model = await asyncio.to_thread(swarm_runtime._resolve_model, brief.model)
+    floor = swarm_runtime.smallest_budget(brief, 0.0, rate, model)
     if brief.budget_credits >= floor:
         return ""
     return (

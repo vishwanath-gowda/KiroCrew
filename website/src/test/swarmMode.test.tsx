@@ -197,6 +197,23 @@ describe('SwarmPanel', () => {
     expect(card).toHaveTextContent('Which cache?')
   })
 
+  it('shows AWS blocked on the card as soon as Block AWS is ticked, before Start (F5)', async () => {
+    const open = 'AWS: open: members get credentials through creds-agent'
+    const blocked = 'AWS: blocked for members (Block AWS access): no creds-agent, no AWS profiles'
+    const action = renderPanel({
+      exists: true, state: 'proposed', brief: BRIEF, start_enabled: true, run: 1,
+      brief_lines: ['Objective: o', open], brief_aws_lines: { open, blocked },
+    })
+    const aws = () => screen.getByTestId('swarm-brief-field-aws')
+    expect(await screen.findByTestId('swarm-brief-card')).toBeTruthy()
+    expect(aws()).toHaveTextContent(/^open: members get credentials through creds-agent/)
+    fireEvent.click(screen.getByTestId('swarm-brief-block-aws'))
+    expect(aws()).toHaveTextContent(/^blocked for members \(Block AWS access\)/)
+    fireEvent.click(screen.getByTestId('swarm-brief-block-aws'))
+    expect(aws()).toHaveTextContent(/^open:/)
+    expect(action).not.toHaveBeenCalled()
+  })
+
   it('posts into a queue and starts a new thread from Activity', async () => {
     const action = renderPanel({
       exists: true, state: 'running', brief: BRIEF, brief_lines: [], hold: { reasons: [], owed: 0 }, slots: [],

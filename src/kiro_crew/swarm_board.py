@@ -246,6 +246,19 @@ class _NoWrite(Exception):
 # ── the brief ──────────────────────────────────────────────────────────────
 
 
+def aws_line(block_aws: bool) -> str:
+    """The brief's AWS line, for a run with Block AWS access on or off (the panel shows
+    the line for the box as ticked before Start, F5). Members get AWS credentials
+    through creds-agent (owner ruling R4); ``credential_process`` profiles do not work
+    inside a member's sandbox, so the line does not offer them."""
+    return "AWS: " + (
+        "blocked for members (Block AWS access): no creds-agent, no AWS profiles"
+        if block_aws
+        else "open: members get credentials through creds-agent; ~/.aws/config is readable "
+        "(production profiles stay denied; ~/.aws/credentials is hidden)"
+    )
+
+
 class Brief(BaseModel):
     """What the person approves before Start. No member can change it."""
 
@@ -345,13 +358,7 @@ class Brief(BaseModel):
             f"Tools: {self.tools}"
             + (f" (servers: {', '.join(self.servers)})" if self.servers else ""),
             f"Memory: {self.memory}",
-            "AWS: "
-            + (
-                "blocked for members (Block AWS access): no creds-agent, no AWS profiles"
-                if self.block_aws
-                else "open: creds-agent and the profiles in ~/.aws/config (production "
-                "profiles stay denied; ~/.aws/credentials is hidden)"
-            ),
+            aws_line(self.block_aws),
             *([f"Inputs (read-only): {', '.join(self.inputs)}"] if self.inputs else []),
             "Model: "
             + (self.model or "the gateway's default")
@@ -1820,6 +1827,7 @@ def board_view(events: list[dict[str, Any]], now: float) -> dict[str, Any]:
         "name": brief.get("name") or "",
         "brief": brief,
         "brief_lines": Brief(**brief).text_lines() if brief else [],
+        "brief_aws_lines": {"open": aws_line(False), "blocked": aws_line(True)},
         "started_at": start.get("at"),
         "deadline": deadline,
         "downtime_secs": downtime_of(events),
@@ -2866,8 +2874,10 @@ def member_prompt(
     lines.append(
         "- AWS access is blocked for this run: creds-agent and AWS profiles are refused."
         if brief.get("block_aws")
-        else "- AWS: get credentials with creds-agent, or use a profile in ~/.aws/config. "
-        "Production profiles are denied; ~/.aws/credentials is hidden."
+        else "- AWS: get credentials through creds-agent (get_aws_creds for the account and "
+        "role you need); that is the one route that works here. ~/.aws/config is readable to "
+        "look up accounts and roles, but its credential_process profiles do not work inside "
+        "a member. Production profiles are denied; ~/.aws/credentials is hidden."
     )
     if board:
         lines += [

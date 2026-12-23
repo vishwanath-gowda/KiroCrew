@@ -49,7 +49,7 @@ def test_the_rate_is_the_model_default_until_its_member_turns_settle(
 ) -> None:
     monkeypatch.setattr(srt, "_MODEL_TURNS", {})
     assert srt.model_rate("claude-opus-4.5") >= 0.08
-    assert srt.model_rate_prior("claude-haiku-4.5", 0.0) == pytest.approx(0.015)
+    assert srt.model_rate_prior("claude-haiku-4.5", 0.0) == pytest.approx(0.006)
     assert srt.model_rate("some-new-model") == srt.SPEND_RATE_PRIOR
     # Short (wake or idle) turns and turns with no credits teach nothing.
     srt.record_member_turn("claude-opus-4.5", "m1", "t0", 1.0, 0.2, 5.0)

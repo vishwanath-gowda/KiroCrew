@@ -238,6 +238,89 @@ def _host_extra(data: str, key: str) -> list[str]:
     return [os.path.expanduser(v) for v in value if isinstance(v, str)]
 
 
+#: At most this many folders :func:`_import_roots` names.
+IMPORT_ROOTS_MAX: Final[int] = 1024
+
+
+def _import_roots() -> list[str]:
+    """Folders this interpreter imports and loads libraries from, as real paths.
+
+    Each ``sys.path`` and ``LD_LIBRARY_PATH`` folder, the folder each link inside one
+    leads to, and every folder a link on the way sits in (:func:`_link_dirs`): a venv
+    or a packaged runtime farm is a folder of links into a package cache, often
+    through more links. Members run Kiro Crew's own MCP servers on this interpreter,
+    so with those folders hidden Python found no standard library and the board
+    server could not start (live check on the swarm host, after B1 made the masks
+    apply). Protected paths still never reopen (:func:`_keep`), and a folder that
+    is the home folder itself stays hidden. shortcut: capped at
+    :data:`IMPORT_ROOTS_MAX`; a layout past it adds folders through the host file.
+    """
+    home, data, kiro = _homes()
+
+    def usable(path: str) -> bool:
+        # Never the data home or anything in it (the gateway's working folder, which
+        # ``python -m`` puts on sys.path, is the data home's workspace), nor a folder
+        # holding the home folder or the data home.
+        return not any(_within(path, d) or _within(d, path) for d in (data, kiro)) and not (
+            _within(home, path)
+        )
+
+    out: dict[str, None] = {}
+    folders = [p for p in sys.path if p]
+    folders += [p for p in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep) if p]
+    for folder in folders:
+        if len(out) >= IMPORT_ROOTS_MAX:
+            break
+        real = _real(folder)
+        if not os.path.isdir(real) or not usable(real):
+            continue
+        for d in (real, *_link_dirs(folder)):
+            if usable(d):
+                out[d] = None
+        try:
+            with os.scandir(real) as entries:
+                for entry in entries:
+                    if len(out) >= IMPORT_ROOTS_MAX:
+                        break
+                    if entry.is_symlink():
+                        for d in (os.path.dirname(_real(entry.path)), *_link_dirs(entry.path)):
+                            if usable(d):
+                                out[d] = None
+        except OSError:
+            continue
+    return list(out)
+
+
+def _link_dirs(path: str, max_hops: int = 40) -> list[str]:
+    """The real folders each link met while resolving *path* sits in.
+
+    A path resolves only if every link on the way can be read, so each such folder
+    must be visible too, not only where the path ends. Never raises.
+    """
+    out: list[str] = []
+    rest = os.path.abspath(path).split(os.sep)
+    here, hops = os.sep, 0
+    while rest and hops <= max_hops:
+        name = rest.pop(0)
+        if name in ("", "."):
+            continue
+        if name == "..":
+            here = os.path.dirname(here)
+            continue
+        step = os.path.join(here, name)
+        try:
+            link = os.readlink(step)
+        except OSError:
+            here = step  # not a link (or unreadable): walk on
+            continue
+        hops += 1
+        out.append(here)
+        if os.path.isabs(link):
+            here = os.sep
+        rest = link.split(os.sep) + rest
+    return list(dict.fromkeys(out))
+
+
 def _runtime_dirs(home: str, data: str, kiro: str) -> tuple[list[str], list[str]]:
     """``(read-only, writable)`` folders the agent runtime needs (existing ones only)."""
     readonly = [os.path.join(home, p) for p in HOME_READONLY]
@@ -248,6 +331,7 @@ def _runtime_dirs(home: str, data: str, kiro: str) -> tuple[list[str], list[str]
     # Every PATH folder and the interpreter and package this gateway runs from.
     readonly += [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
     readonly += [sys.prefix, sys.base_prefix, str(Path(__file__).resolve().parent.parent)]
+    readonly += _import_roots()
     try:
         from kiro_crew import agent as agent_mod
 
@@ -347,6 +431,10 @@ def member_place(session_key: str) -> MemberPlace | None:
         from kiro_crew.dashboard import swarm_runtime as srt
 
         rt = srt._RUNTIME
+        # The spawn identity carries the provider's key (``dashboard:<slot>``); the
+        # slot table, the runtime index and the board name the bare slot (B1, smoke
+        # on a256c83: masks were never applied because the prefixed key found no slot).
+        session_key = (session_key or "").removeprefix("dashboard:")
         if rt is None or not session_key:
             return None
         slot = rt.state.get_slot(session_key)

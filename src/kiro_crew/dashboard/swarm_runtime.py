@@ -68,7 +68,10 @@ MODEL_RATE_TABLE: Final[tuple[tuple[str, float], ...]] = (
     ("gpt-5", 0.07),
     ("grok", 0.06),
     ("sonnet", 0.05),
-    ("haiku", 0.015),
+    # Haiku members measured 0.0034/s (0.204 credits per member-minute over 8 turns,
+    # smoke on a256c83); 0.015 was 4x that and held a fresh gateway's 5-credit run on
+    # its in-flight estimate (B4). Still about 2x the measurement.
+    ("haiku", 0.006),
 )
 #: A settled member turn shorter than this is a wake or an idle read, not work: it
 #: teaches no rate.
@@ -449,15 +452,56 @@ def raise_floor(needed: float) -> float:
 START_TURN_SECS: Final[float] = 60.0
 
 
-def smallest_budget(brief: sb.Brief, allowance: float, rate: float | None = None) -> float:
+def model_reserve(
+    model: str,
+    margin_floor: float,
+    rate_floor: float,
+    *,
+    rate: float | None = None,
+    margin_seen: float = 0.0,
+    rate_seen: float = 0.0,
+) -> float:
+    """The reserve ``R`` for one running member turn on *model* (5.4): what it may still
+    bill after a stop. An estimate, not a bound (the budget is best-effort).
+
+    For a known model the rate part is the model's measured :func:`model_rate` (or
+    *rate*, when the caller already holds it, so a start floor reads one figure) and
+    the margin (one call step) at most one of its settled turns
+    (:func:`model_turn_cost`, else its rate over :func:`model_turn_secs`). The brief's
+    floors (0.5 + 0.05/s, R = 1.3) stay the cap: before, they applied to every model,
+    so 3 Haiku members (about 0.2 credits a turn, 0.0034/s) reserved 3.9 and a
+    5-credit run was held before its seed turns ended (B4, smoke on a256c83).
+    shortcut: a model dearer than the floors (Opus) keeps R = 1.3 as before; let the
+    measured rate raise it too if Opus holds come late. A streaming backend's observed
+    step and rate (*margin_seen*, *rate_seen*) still raise it. With no model the
+    brief's floors apply as before.
+    """
+    if not model:
+        margin, step_rate = margin_floor, rate_floor
+    else:
+        step_rate = model_rate(model) if rate is None else rate
+        turn = model_turn_cost(model)
+        if turn is None:
+            turn = step_rate * model_turn_secs(model)
+        margin = min(margin_floor, turn)
+        step_rate = min(rate_floor, step_rate)
+    return sb.Reserve(
+        margin=max(margin, margin_seen),
+        rate=max(step_rate, rate_seen),
+        turn_grace=CANCEL_GRACE_SECS,
+    ).value
+
+
+def smallest_budget(
+    brief: sb.Brief, allowance: float, rate: float | None = None, model: str = ""
+) -> float:
     """The smallest budget a run can start on (5.4): the stop rule's own figure
     (:func:`sb.stop_line`) with nothing spent and every member at start running, plus
     one member turn at the run model's rate (*rate*, credits a second, over
     :data:`START_TURN_SECS`). Below it the run is held before any member's first turn
-    can finish (e2e v2: 4 credits for 2 members held at 0.03 spent)."""
-    reserve = sb.Reserve(
-        margin=brief.margin_floor, rate=brief.rate_floor, turn_grace=CANCEL_GRACE_SECS
-    ).value
+    can finish (e2e v2: 4 credits for 2 members held at 0.03 spent). The reserve is
+    the resolved run *model*'s (:func:`model_reserve`), the brief's floors without one."""
+    reserve = model_reserve(model, brief.margin_floor, brief.rate_floor, rate=rate)
     line = sb.stop_line(
         settled=0.0,
         in_flight=(),
@@ -541,6 +585,12 @@ class _Budget:
         self.in_flight: dict[str, float] = {}
         self.margin = float(brief.get("margin_floor") or sb.DEFAULT_MARGIN_FLOOR)
         self.rate = float(brief.get("rate_floor") or sb.DEFAULT_RATE_FLOOR)
+        #: The brief's floors, and the largest call step and rate a streaming backend
+        #: showed (``observe``): what :func:`model_reserve` sizes the reserve from.
+        self.margin_floor = self.margin
+        self.rate_floor = self.rate
+        self.margin_seen = 0.0
+        self.rate_seen = 0.0
         self.last_seen: dict[str, tuple[float, float]] = {}
         self.facilitator_spent_after = 0.0
         self.over = 0.0
@@ -567,7 +617,14 @@ class _Budget:
         self.stamps: dict[str, list[float]] = {}
 
     def reserve(self) -> float:
-        return sb.Reserve(margin=self.margin, rate=self.rate, turn_grace=CANCEL_GRACE_SECS).value
+        """``R`` for one running turn of the run's model (:func:`model_reserve`)."""
+        return model_reserve(
+            self.model,
+            self.margin_floor,
+            self.rate_floor,
+            margin_seen=self.margin_seen,
+            rate_seen=self.rate_seen,
+        )
 
     def spend_rate(self) -> float:
         """Credits per second one running member turn is estimated to bill: the run
@@ -606,6 +663,8 @@ class _Budget:
             dt = max(now - prev[0], 1e-3)
             self.margin = max(self.margin, step)
             self.rate = max(self.rate, step / dt)
+            self.margin_seen = max(self.margin_seen, step)
+            self.rate_seen = max(self.rate_seen, step / dt)
         self.last_seen[key] = (now, credits)
         if waiting:
             self.wait_since.setdefault(key, now)
@@ -1491,19 +1550,19 @@ class SwarmRuntime:
         self.memory_holds.pop(root, None)
         events = await self.events(root)
         run_agent = (sb.start_event(events) or {}).get("member_agent")
-        if (
-            swarm_mode.is_member_agent(run_agent)
-            and run_agent != swarm_mode.SWARM_MEMBER_OPEN_AGENT
-        ):
-            # Each start of a run's own member re-copies the open member's deny profile,
-            # so a profile tightened mid-run reaches the members it opens from then on.
+        if swarm_mode.is_member_agent(run_agent):
+            # Each start of a run's own member re-copies its stock member's deny
+            # profile, so a profile tightened mid-run reaches the members it opens from
+            # then on; the run's Block AWS denies are added back each time (B3).
             from kiro_crew.agent_materialization import swarm_agents
 
             try:
                 await asyncio.to_thread(
-                    swarm_agents.mirror_deny_profile,
-                    swarm_mode.SWARM_MEMBER_OPEN_AGENT,
-                    str(run_agent),
+                    functools.partial(
+                        swarm_agents.mirror_run_deny_profile,
+                        str(run_agent),
+                        block_aws=bool((sb.brief_of(events) or {}).get("block_aws")),
+                    )
                 )
             except (OSError, ValueError):
                 await self._refuse_dispatch(
@@ -1953,26 +2012,28 @@ class SwarmRuntime:
         await self._remirror_run_profiles()
 
     async def _remirror_run_profiles(self) -> None:
-        """Re-copy the open member's deny profile onto every live run's own member spec.
+        """Re-copy each live run's own member profile from its stock member.
 
         The gate reads the profile at each call, so a profile tightened mid-run reaches
-        the run's members within one heartbeat. A copy that cannot be written is logged.
+        the run's members within one heartbeat. The base is the stock member the run
+        spec came from (open or read-only) and a run with Block AWS access keeps its
+        AWS denies (B3, smoke on a256c83). A copy that cannot be written is logged.
         """
         from kiro_crew.agent_materialization import swarm_agents
 
-        agents = set()
+        agents: dict[str, bool] = {}
         for _sig, events in list(self._events.values()):
             if sb.run_state(events) in sb.LIVE_STATES:
                 agent = (sb.start_event(events) or {}).get("member_agent")
-                if (
-                    swarm_mode.is_member_agent(agent)
-                    and agent != swarm_mode.SWARM_MEMBER_OPEN_AGENT
-                ):
-                    agents.add(str(agent))
-        for agent in sorted(agents):
+                if swarm_mode.is_member_agent(agent):
+                    block = bool((sb.brief_of(events) or {}).get("block_aws"))
+                    agents[str(agent)] = agents.get(str(agent), False) or block
+        for agent, block in sorted(agents.items()):
             try:
                 await asyncio.to_thread(
-                    swarm_agents.mirror_deny_profile, swarm_mode.SWARM_MEMBER_OPEN_AGENT, agent
+                    functools.partial(
+                        swarm_agents.mirror_run_deny_profile, agent, block_aws=block
+                    )
                 )
             except (OSError, ValueError):
                 logger.warning("swarm: deny profile for %s not re-copied", agent, exc_info=True)
@@ -3384,12 +3445,20 @@ class SwarmRuntime:
         from kiro_crew.dashboard.chat_handlers import stop_slot_turn
 
         now = self.clock()
+        ledger = self.budgets.get(root)
+        budget = sb.budget_of(await self.events(root)) if ledger is not None else None
         for key in keys:
             if key == sb.chat_of(root):
                 continue
             slot = self.state.get_slot(key)
             if slot is None or not getattr(slot, "running", False):
                 self._draining.pop(key, None)
+                continue
+            if self._seed_turn_spared(ledger, budget, key):
+                # A member's seed turn is never cancelled on an estimate alone (B4): it
+                # finishes and settles, and the hold applies to its next turn. Only a
+                # settled spend at the budget stops it.
+                self._spared.add(key)
                 continue
             if key in self._spared or self.approval_wait(key) is not None:
                 # A turn waiting on a person's card keeps its card and finishes; the
@@ -3406,6 +3475,14 @@ class SwarmRuntime:
                     self._draining.pop(key, None)
             except Exception:
                 logger.warning("swarm drain of %s failed", key, exc_info=True)
+
+    @staticmethod
+    def _seed_turn_spared(ledger: _Budget | None, budget: float | None, key: str) -> bool:
+        """Whether *key*'s running turn is its seed turn (the first this run's ledger
+        saw) and only the estimate, not the settled spend, has reached *budget*."""
+        if ledger is None or budget is None or ledger.settled >= budget:
+            return False
+        return len(ledger.turns.get(key) or ()) == 1
 
     async def raise_budget(
         self, root: str, to: float, *, who: str = sb.PERSON, pre_approved: bool = False
